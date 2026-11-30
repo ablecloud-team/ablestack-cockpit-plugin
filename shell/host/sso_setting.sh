@@ -421,15 +421,32 @@ echo "✅ 인증서 생성 완료: sp.crt, sp.key"
 # 2. KC 메타데이터 파일 복사(뒤에서 컨테이너에 복사)
 curl -s -o ${INSTALL_DIR}/idp_metadata.xml http://"$HOST_IP":7070/realms/saml/protocol/saml/descriptor
 
+# Ceph 관리자 설정은 접근 가능한 SCVM에서 읽는다.
+if [ -n "$SCVM_HOSTS" ]; then
+  GLUE_DASHBOARD_PORT=""
+  for scvm_host in $(awk '{print $2}' <<< "$SCVM_HOSTS"); do
+    if port=$(/usr/libexec/ablestack/node-remote "$scvm_host" timeout 8 ceph config get mgr mgr/dashboard/ssl_server_port) &&
+       [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )); then
+      GLUE_DASHBOARD_PORT=$port
+      break
+    fi
+  done
+  if [ -z "$GLUE_DASHBOARD_PORT" ]; then
+    printf '%s\n' '[ERROR] Glue 대시보드 포트를 확인할 수 없습니다.' >&2
+    exit 1
+  fi
+fi
+
 # 3. 각 scvm에 대해 클라이언트 생성
 echo "$SCVM_HOSTS" | while read -r LINE; do
   SCVM_HOST_IP=$(echo "$LINE" | awk '{print $1}')
   SCVM_HOST_NAME=$(echo "$LINE" | awk '{print $2}')
+  [ -n "$SCVM_HOST_NAME" ] || continue
 
-  CLIENT_ID_GLUE="https://$SCVM_HOST_IP:8443/auth/saml2/metadata"
+  ROOT_URL_GLUE="https://$SCVM_HOST_IP:$GLUE_DASHBOARD_PORT"
+  CLIENT_ID_GLUE="$ROOT_URL_GLUE/auth/saml2/metadata"
   CLIENT_ID_GLUE_2="glue"
-  ROOT_URL_GLUE="https://$SCVM_HOST_IP:8443"
-  REDIRECT_URLS_GLUE="https://$SCVM_HOST_IP:8443/*"
+  REDIRECT_URLS_GLUE="$ROOT_URL_GLUE/*"
 
   echo "[INFO] GLUE 클라이언트 '${SCVM_HOST_IP}, ${SCVM_HOST_NAME}' 생성 중..."
 

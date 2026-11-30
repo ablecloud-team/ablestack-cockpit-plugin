@@ -48,6 +48,7 @@ progress 'Glue 클러스터를 초기화합니다. 모니터·관리자·대시�
 cephadm --image "$image" bootstrap \
         --initial-dashboard-user admin \
         --initial-dashboard-password password \
+        --ssl-dashboard-port 18443 \
         --ssh-private-key /root/.ssh/id_rsa \
         --ssh-public-key /root/.ssh/id_rsa.pub \
         --no-minimize-config \

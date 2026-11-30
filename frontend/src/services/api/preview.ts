@@ -322,7 +322,7 @@ function previewUrl(path: string) {
   const option = normalizeSearch(path).get("option");
   const urls = {
     cloudCenter: "https://10.10.31.10:9090",
-    storageCenter: "https://10.10.12.10:9090",
+    storageCenter: "https://10.10.12.10:18443",
     wallCenter: "https://10.10.32.10:9090",
   };
 

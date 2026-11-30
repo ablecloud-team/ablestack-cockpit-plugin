@@ -12,7 +12,8 @@ import socket
 import logging
 import requests
 import argparse
-from subprocess import check_output
+from subprocess import CalledProcessError, TimeoutExpired, check_output
+from urllib.parse import urlsplit
 from ablestack import *
 
 json_file_path = pluginpath+"/tools/properties/cluster.json"
@@ -97,23 +98,25 @@ def storageCenter(action, H=False):
 
     if action == 'storageCenter':
         try:
-            if os_type == "ablestack-hci" or os_type == "ablestack-hci-filesystem":
-                # 스토리지센터
-                mgr = check_output(['ceph', 'mgr', 'stat'], universal_newlines=True)
-                mgr_json = json.loads(mgr)
+            if os_type in ("ablestack-hci", "ablestack-hci-filesystem"):
+                mgr = json.loads(check_output(['ceph', 'mgr', 'dump', '--format', 'json'], text=True, timeout=10))
+                active_mgr = mgr.get('active_name')
+                dashboard = urlsplit((mgr.get('services') or {}).get('dashboard') or '')
+                if not active_mgr or dashboard.scheme != 'https' or not dashboard.hostname:
+                    return createReturn(code=500, val="스토리지센터 대시보드 주소를 확인할 수 없습니다.\nGlue 관리자와 대시보드 상태를 확인해 주세요.")
 
-                if "active_name" in mgr_json and mgr_json['active_name'] is not None:
-                    mgr_name = mgr_json['active_name'].split('.')
-                    ip = socket.gethostbyname(mgr_name[0]+'-mngt')
-                    value = 'https://'+ip+':8443'
-                else:
-                # ceph 명령어는 정상적으로 전송되지만 ceph mgr module이 활성화되지 않은 경우
-                    return createReturn(code=500, val="ceph mgr module이 활성화되지 않았습니다. <br>mgr 상태를 확인하십시오.")
+                host = active_mgr.split('.', 1)[0]
+                ip = socket.gethostbyname(f'{host}-mngt')
+                port = dashboard.port
+                address = f'{ip}:{port}' if port is not None else ip
+                # Glue API callers append paths such as /api/auth to this base URL.
+                value = dashboard._replace(
+                    netloc=address, path=dashboard.path.rstrip('/'), query='', fragment=''
+                ).geturl()
             elif os_type == "powerflex":
-                    ip = json_data["clusterConfig"]["pfmp"]["ingress_ip"]
-                    value = 'https://'+ip
-        except:
-             # ceph 설치가 되어있지 않은 경우
+                ip = json_data["clusterConfig"]["pfmp"]["ingress_ip"]
+                value = 'https://'+ip
+        except (OSError, CalledProcessError, TimeoutExpired, ValueError, KeyError):
             return createReturn(code=500, val="ceph 명령어 실행에 실패하였습니다. <br>호스트의 ceph 설정 파일을 확인하십시오.")
 
     else:

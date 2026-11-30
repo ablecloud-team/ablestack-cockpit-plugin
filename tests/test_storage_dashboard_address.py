@@ -1,0 +1,73 @@
+"""Exercise dashboard link generation with fixture Ceph output and DNS."""
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import ModuleType
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class StorageDashboardAddressTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        properties = Path(temporary.name) / 'tools/properties'
+        properties.mkdir(parents=True)
+        (properties / 'cluster.json').write_text('{"clusterConfig":{"type":"ablestack-hci"}}')
+
+        ablestack = ModuleType('ablestack')
+        ablestack.pluginpath = temporary.name
+        ablestack.createReturn = lambda **response: json.dumps(response)
+        spec = importlib.util.spec_from_file_location('create_address', ROOT / 'python/url/create_address.py')
+        self.addresses = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'ablestack': ablestack, 'requests': ModuleType('requests')}):
+            spec.loader.exec_module(self.addresses)
+
+    def test_links_follow_the_active_manager_and_keep_the_reported_port(self):
+        for host, port in (('scvm1', 18443), ('scvm2', 8443)):
+            manager = {
+                'active_name': host + '.manager-id',
+                'services': {'dashboard': f'https://{host}:{port}/'},
+            }
+            with self.subTest(host=host, port=port), \
+                 patch.object(self.addresses, 'check_output', return_value=json.dumps(manager)) as ceph, \
+                 patch.object(self.addresses.socket, 'gethostbyname', return_value='192.0.2.10') as resolve:
+                response = json.loads(self.addresses.storageCenter('storageCenter'))
+                self.assertEqual(response['code'], 200)
+                self.assertEqual(response['val'], f'https://192.0.2.10:{port}')
+                ceph.assert_called_once_with(['ceph', 'mgr', 'dump', '--format', 'json'], text=True, timeout=10)
+                resolve.assert_called_once_with(host + '-mngt')
+
+    def test_no_link_is_returned_before_the_dashboard_publishes_an_address(self):
+        manager = {'active_name': 'scvm1.manager-id', 'services': {}}
+        with patch.object(self.addresses, 'check_output', return_value=json.dumps(manager)):
+            response = json.loads(self.addresses.storageCenter('storageCenter'))
+        self.assertEqual(response['code'], 500)
+
+    def test_dashboard_url_prefix_is_kept_as_an_api_base_path(self):
+        manager = {'active_name': 'scvm2.manager-id', 'services': {'dashboard': 'https://scvm2:18443/glue/'}}
+        with patch.object(self.addresses, 'check_output', return_value=json.dumps(manager)), \
+             patch.object(self.addresses.socket, 'gethostbyname', return_value='192.0.2.10'):
+            response = json.loads(self.addresses.storageCenter('storageCenter'))
+        self.assertEqual(response['val'] + '/api/auth', 'https://192.0.2.10:18443/glue/api/auth')
+
+    def test_powerflex_dashboard_uses_its_ingress_address(self):
+        self.addresses.os_type = 'powerflex'
+        self.addresses.json_data['clusterConfig']['pfmp'] = {'ingress_ip': '192.0.2.20'}
+        with patch.object(self.addresses, 'check_output') as ceph:
+            response = json.loads(self.addresses.storageCenter('storageCenter'))
+        self.assertEqual(response['val'], 'https://192.0.2.20')
+        ceph.assert_not_called()
+
+    def test_storage_vm_cockpit_address_still_uses_port_9090(self):
+        with patch.object(self.addresses.socket, 'gethostbyname', return_value='192.0.2.10'):
+            response = json.loads(self.addresses.storageCenter('storageCenterVm'))
+        self.assertEqual(response['val'], 'https://192.0.2.10:9090')
+
+
+if __name__ == '__main__':
+    unittest.main()
