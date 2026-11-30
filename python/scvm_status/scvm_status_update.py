@@ -8,9 +8,15 @@ import json
 import logging
 import os
 import subprocess
+import tempfile
+from pathlib import Path
+from xml.etree.ElementTree import ParseError
 from subprocess import check_output
 from subprocess import call
 from ablestack import *
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vm"))
+from scvm_numa import parse_domain, reserve_scvm_hugepages, resize_scvm_domain, write_domain
 
 env=os.environ.copy()
 env['LANG']="en_US.utf-8"
@@ -40,23 +46,22 @@ def parseArgs():
 함수명 : startStorageVM
 주요 기능 : 스토리지 VM 시작 
 '''
+def virsh(*args):
+    result = subprocess.run(["virsh", *args], text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env={**os.environ, "LC_ALL": "C"})
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or f"virsh {args[0]} 명령이 실패했습니다.")
+    return result.stdout
+
+
 def startStorageVM():
     try:
-        '''스토리지 가상머신 시작 명령 후 리턴값 0은 정상, 아닐경우 비정상'''
-        rc = call(['virsh start scvm'], universal_newlines=True, shell=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)        
-        if rc == 0:                
-            while True:
-                output = check_output(["virsh domstate scvm"], universal_newlines=True, shell=True, env=env)
-                if output.strip() == "running" :
-                    break;                
-            retVal = True
-            retCode = 200                
-        else :
-            retVal = False
-            retCode = 500
-        ret = createReturn(code=retCode, val=retVal, retname='Storage Center VM Start')
-    except Exception as e:
-        ret = createReturn(code=500, val='virsh start error', retname='Storage Center VM Start Error')
+        domain = parse_domain(virsh("dumpxml", "--inactive", "scvm"))
+        with reserve_scvm_hugepages(domain):
+            virsh("start", "scvm")
+        ret = createReturn(code=200, val=True, retname="Storage Center VM Start")
+    except (OSError, ValueError, KeyError, RuntimeError, ParseError) as error:
+        ret = createReturn(code=500, val=str(error), retname="Storage Center VM Start Error")
     return print(json.dumps(json.loads(ret), indent=4))
 
 '''
@@ -115,33 +120,25 @@ def deleteStorageVM():
 함수명 : updateStorageVM
 주요 기능 : 스토리지 VM 자원변경
 '''
+def require_stopped_scvm():
+    if virsh("domstate", "scvm").strip() != "shut off":
+        raise ValueError("스토리지센터 가상머신이 정지된 상태에서 자원을 변경해 주세요.")
+
+
 def updateStorageVM(cpu, memory):
-    '''MiB 형태로 변경'''
-    memory = memory * 1024     
     try:
-        ''' cpu 파라미터 값이 있을경우 ''' 
-        if cpu > 0 :
-            ''' domain xml 의 cpu값 수정 명령 후 리턴값 0이면 정상, 아닐경우 비정상''' 
-            rc = call(['virt-xml scvm --edit --vcpus maxvcpus=' + str(cpu)], universal_newlines=True, shell=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)            
-            if rc == 0:
-                retVal = True
-                retCode = 200
-            else :
-                retVal = False
-                retCode = 500
-        ''' memory 파라미터 값이 있을경우 '''
-        if memory > 0 :
-            ''' domain xml 의 memory값 수정 명령 후 리턴값 0이면 정상, 아닐경우 비정상''' 
-            rc = call(['virt-xml scvm --edit --memory ' + str(memory) + ',maxmemory=' + str(memory)], universal_newlines=True, shell=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)            
-            if rc == 0:
-                retVal = True
-                retCode = 200                
-            else :
-                retVal = False
-                retCode = 500                 
-        ret = createReturn(code=retCode, val=retVal, retname='Storage Center VM UPDATE')
-    except Exception as e:
-        ret = createReturn(code=500, val='virsh destroy, undefine error', retname='Storage Center VM UPDATE Error')    
+        require_stopped_scvm()
+        domain = parse_domain(virsh("dumpxml", "--inactive", "scvm"))
+        placement = resize_scvm_domain(domain, cpu, memory)
+        with tempfile.TemporaryDirectory(prefix="ablestack-scvm-resource-") as directory:
+            candidate = Path(directory) / "scvm.xml"
+            write_domain(domain, candidate)
+            with reserve_scvm_hugepages(domain) as pages:
+                require_stopped_scvm()
+                virsh("define", "--validate", str(candidate))
+        ret = createReturn(code=200, val={**placement, **pages}, retname="Storage Center VM UPDATE")
+    except (OSError, ValueError, KeyError, RuntimeError, ParseError) as error:
+        ret = createReturn(code=500, val=str(error), retname="Storage Center VM UPDATE Error")
     return print(json.dumps(json.loads(ret), indent=4))
 
 if __name__ == '__main__':

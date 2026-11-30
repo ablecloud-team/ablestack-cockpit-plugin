@@ -76,8 +76,13 @@ class OperationTests(unittest.TestCase):
 
     def test_vm_resources_keep_the_existing_cli_contract(self):
         a = adapter()
-        operations.dispatch(a, request('scvm/lifecycle', {'action': 'resource', 'cpu': 8, 'memory': 32}))
+        a.tool.return_value = {'code': 200, 'val': {'numa_nodes': '2', 'numa_cpus': '8-15',
+                                                 'hugepage_size_kib': 2048, 'hugepages_required': 16384}}
+        with patch.object(progress, 'emit') as emit:
+            operations.dispatch(a, request('scvm/lifecycle', {'action': 'resource', 'cpu': 8, 'memory': 32}))
         self.assertEqual(a.tool.call_args.args[:2], ('scvm_status/scvm_status_update.py', ['resource', '--cpu', '8', '--memory', '32']))
+        emit.assert_any_call(a, 'SCVM NUMA 노드 2, CPU 8-15에 배치했습니다.')
+        emit.assert_any_call(a, 'SCVM 메모리에 필요한 2048KiB HugePage 16384개를 확보했습니다.')
 
     def test_migration_uses_target_option_instead_of_nonexistent_node_option(self):
         a = adapter()
@@ -296,12 +301,16 @@ class OperationTests(unittest.TestCase):
                       'disk_passthrough_list': ['/dev/disk/by-id/wwn-fixture'],
                       'management_network_bridge': 'bridge0', 'storage_traffic_network_type': 'bridge',
                       'server_network_bridge': 'storage0', 'replication_network_bridge': 'replica0'}
-        with patch.object(workflows, 'cloudinit'):
+        a.tool.side_effect = [
+            {'code': 200}, {'code': 200, 'val': {'numa_nodes': '2', 'numa_cpus': '8-15'}}, {'code': 200},
+        ]
+        with patch.object(workflows, 'cloudinit'), patch.object(progress, 'emit') as emit:
             workflows.scvm_prepare(a, {'cube1': definition})
         args = a.tool.call_args_list[1].args
         self.assertEqual(args[0], 'vm/create_scvm_xml.py')
         self.assertIn('disk_passthrough', args[1])
         self.assertIn('--disk-passthrough-list', args[1])
+        emit.assert_any_call(a, 'cube1 · SCVM NUMA 노드 2, CPU 8-15에 배치했습니다.')
 
     def test_bootstrap_reuses_jumbo_gate_and_korean_progress_script(self):
         a = adapter()

@@ -10,7 +10,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from operations import atom, checked, choice, flag, host_list, hosts, number, storage_action
-from progress import emit, run
+from progress import emit, report_scvm_placement, run
 
 
 def pcs_hosts(a):
@@ -205,7 +205,8 @@ def scvm_prepare(a, definitions, cloudinit_options=None):
             if definition.get(key):
                 values = definition[key] if isinstance(definition[key], list) else [definition[key]]
                 args += ['--' + key.replace('_', '-'), *map(atom, values)]
-        checked(a, 'vm/create_scvm_xml.py', args, target)
+        result = checked(a, 'vm/create_scvm_xml.py', args, target)
+        report_scvm_placement(a, result, target)
         checked(a, 'vm/setup_storage_vm.py', target=target)
     return {'code': 200}
 

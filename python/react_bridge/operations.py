@@ -11,7 +11,7 @@ import socket
 import tempfile
 import zipfile
 from urllib.parse import parse_qs, urlsplit
-from progress import run, tool_label
+from progress import report_scvm_placement, run, tool_label
 
 PATHS = {
     'nics', 'disk', 'disk/initialize', 'ssh/key', 'downloads', 'cluster/health', 'cluster/apply-local',
@@ -308,7 +308,10 @@ def dispatch(a, request, reporter=None):
         args = [choice(action, ('start', 'stop', 'delete', 'resource'))]
         if action == 'resource':
             args += ['--cpu', number(body['cpu']), '--memory', number(body['memory'])]
-        return checked(a, 'scvm_status/scvm_status_update.py', args)
+        result = checked(a, 'scvm_status/scvm_status_update.py', args)
+        if action == 'resource':
+            report_scvm_placement(a, result)
+        return result
     if path in ('scvm/bootstrap', 'ccvm/bootstrap'):
         from workflows import bootstrap
         return bootstrap(a, path[:4])

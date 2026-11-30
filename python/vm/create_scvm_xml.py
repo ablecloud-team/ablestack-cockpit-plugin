@@ -18,6 +18,7 @@ from pathlib import Path
 import sh
 
 from ablestack import *
+from scvm_numa import configure_storage_numa, storage_pci_address
 
 def createArgumentParser():
     '''
@@ -257,18 +258,13 @@ def createScvmXml(args):
 
                         rpl_txt = ""
                         for rpl in args.raid_passthrough_list:
-                            # rpl 변수의 값 pci 예시는 00:00.0 (bus:slot.function) 규칙으로 입력됨
-                            rpl1 = rpl.split(':') # bus와 slot.function 으로 분리
-                            rpl2 = rpl1[1].split('.') # slot과 function 으로 분리
-
-                            bus_num = rpl1[0]
-                            slot_num = rpl2[0]
-                            fun_num = rpl2[1]
+                            domain_num, bus_num, slot_function = storage_pci_address(rpl).split(':')
+                            slot_num, fun_num = slot_function.split('.')
 
                             rpl_txt += "    <hostdev mode='subsystem' type='pci' managed='yes'>\n"
                             rpl_txt += "      <driver name='vfio'/>\n"
                             rpl_txt += "      <source>\n"
-                            rpl_txt += "        <address domain='0x0000' bus='0x"+ bus_num +"' slot='0x"+ slot_num +"' function='0x"+ fun_num +"'/>\n"
+                            rpl_txt += f"        <address domain='0x{domain_num}' bus='0x{bus_num}' slot='0x{slot_num}' function='0x{fun_num}'/>\n"
                             rpl_txt += "      </source>\n"
                             rpl_txt += "      <alias name='hostdev"+ str(host_dev_num) +"'/>\n"
                             rpl_txt += "      <address type='pci' domain='0x0000' bus='0x00' slot='"+ slot_hex_num.pop(0) +"' function='0x0'/>\n"
@@ -376,9 +372,9 @@ def createScvmXml(args):
                 # 라인 수정
                 sys.stdout.write(line)
 
-        # 작업파일 삭제 및 이름 변경
-        os.system("mv "+pluginpath+"/tools/vmconfig/scvm/scvm-temp.xml "+pluginpath+"/tools/vmconfig/scvm/scvm.xml")
-        os.system("rm -f "+pluginpath+"/tools/vmconfig/scvm/scvm-temp.xml.bak")
+        numa = configure_storage_numa(template_file, args)
+        Path(template_file).replace(Path(template_file).with_name("scvm.xml"))
+        Path(template_file + ".bak").unlink(missing_ok=True)
 
         # 폴더 권한 수정
         os.system("chmod 755 -R "+pluginpath+"/tools/vmconfig/scvm")
@@ -391,12 +387,10 @@ def createScvmXml(args):
         #     " /var/lib/libvirt/qemu/nvram/ablestack-template-scvm_VARS.fd")
 
         # 결과값 리턴
-        return createReturn(code=200, val={})
+        return createReturn(code=200, val=numa)
 
-    except Exception as e:
-        # 결과값 리턴
-        #print(e)
-        return createReturn(code=500, val={})
+    except Exception as error:
+        return createReturn(code=500, val=f"SCVM XML을 생성하지 못했습니다. {error}")
 
 def createHugePageConfig(args):
     try:

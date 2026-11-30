@@ -12,13 +12,16 @@ import logging
 import json
 import sys
 import os
+import subprocess
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
 from deployment_progress import copy_image, progress
 
 from ablestack import *
 from sh import python3
+from scvm_numa import check_numa_hugepages
 
 def createArgumentParser():
     '''
@@ -62,6 +65,11 @@ os_type = json_data["clusterConfig"]["type"]
 def setupStorageVm(args):
 
     success_bool = True
+    xml_path = Path(pluginpath) / "tools/vmconfig/scvm/scvm.xml"
+    try:
+        check_numa_hugepages(xml_path)
+    except (OSError, ValueError, KeyError, ParseError) as error:
+        return createReturn(code=500, val=f"SCVM NUMA 메모리를 확인하지 못했습니다. {error}")
 
     # 스토리지 가상머신용 qcow2 이미지 생성
     source = ('/var/lib/libvirt/images/powerflex-scvm-template.qcow2' if os_type == 'powerflex' else
@@ -81,18 +89,14 @@ def setupStorageVm(args):
     if check_err != 0 :
         success_bool = False
 
-    # virsh 초기화
-    check_err = os.system("virsh define "+pluginpath+"/tools/vmconfig/scvm/scvm.xml > /dev/null")
-    if check_err != 0 :
-        success_bool = False
-
-    check_err = os.system("virsh start scvm > /dev/null")
-    if check_err != 0 :
-        success_bool = False
-
-    check_err = os.system("virsh autostart scvm > /dev/null")
-    if check_err != 0 :
-        success_bool = False
+    try:
+        for command in (("define", str(xml_path)), ("start", "scvm"), ("autostart", "scvm")):
+            subprocess.run(["virsh", *command], check=True, text=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as error:
+        return createReturn(code=500, val=f"SCVM {command[0]} 실패: {error.stderr.strip() or error}")
+    except OSError as error:
+        return createReturn(code=500, val=f"SCVM을 시작하지 못했습니다. {error}")
 
     # 결과값 리턴
     if success_bool:

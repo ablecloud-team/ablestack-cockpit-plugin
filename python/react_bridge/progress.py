@@ -75,6 +75,20 @@ def emit(adapter, message):
     write_progress(getattr(adapter, 'TASK_LOG', None), message)
 
 
+def report_scvm_placement(adapter, result, target=None):
+    placement = result.get('val')
+    if not isinstance(placement, dict):
+        return
+    prefix = f"{target} · " if target else ""
+    if placement.get('numa_warning'):
+        emit(adapter, prefix + placement['numa_warning'])
+    elif placement.get('numa_nodes') and placement.get('numa_cpus'):
+        emit(adapter, prefix + f"SCVM NUMA 노드 {placement['numa_nodes']}, CPU {placement['numa_cpus']}에 배치했습니다.")
+    if placement.get('hugepages_required'):
+        emit(adapter, prefix + f"SCVM 메모리에 필요한 {placement['hugepage_size_kib']}KiB HugePage "
+                     f"{placement['hugepages_required']}개를 확보했습니다.")
+
+
 def run(adapter, label, operation):
     emit(adapter, label + ' 작업을 시작합니다.')
     try:

@@ -194,7 +194,7 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
                 </DropdownGroup>
                 <DropdownGroup label="관리" className="ct-status-card__menu-group">
                   <DropdownItem
-                    isDisabled={isVmRunning}
+                    isDisabled={!isVmStopped}
                     onClick={openResourceUpdateModal}
                   >
                     스토리지센터VM 자원변경

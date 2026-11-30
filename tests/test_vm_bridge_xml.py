@@ -1,7 +1,11 @@
 """Render real VM templates without libvirt, host firewall or remote execution."""
 import ast
+from contextlib import nullcontext, redirect_stdout
 import fileinput
 from functools import partial
+import importlib.util
+import io
+import json
 from pathlib import Path
 import random
 import shlex
@@ -10,9 +14,13 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("scvm_numa", REPO / "python/vm/scvm_numa.py")
+numa = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(numa)
 
 
 class VmBridgeXmlTests(unittest.TestCase):
@@ -30,6 +38,27 @@ class VmBridgeXmlTests(unittest.TestCase):
         self.ovs = False
         self.commands = []
         self.sysfs = self.root / 'sys/class/block'
+        self.host_sysfs = self.root / 'sys'
+
+    def sysfs_value(self, relative, value):
+        path = self.host_sysfs / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(value) + "\n")
+
+    def pci(self, address, node):
+        relative = f"devices/pci{address[:-5]}/{address}"
+        self.sysfs_value(f"{relative}/numa_node", node)
+        link = self.host_sysfs / "bus/pci/devices" / address
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(self.host_sysfs / relative)
+        return link.resolve()
+
+    def attached_disk(self, name, parent, rotational, alias_type):
+        block = parent / name
+        block.mkdir(parents=True, exist_ok=True)
+        self.sysfs.mkdir(parents=True, exist_ok=True)
+        (self.sysfs / name).symlink_to(block)
+        return self.disk(name, rotational, alias_type)
 
     def disk(self, name, rotational, alias_type='by-id'):
         device = self.root / 'dev' / name
@@ -72,6 +101,8 @@ class VmBridgeXmlTests(unittest.TestCase):
         exec(compile(ast.Module(body=functions, type_ignores=[]), name + "-xml.py", "exec"), namespace)
         if name == 'scvm':
             namespace['isNonRotationalDisk'] = partial(namespace['isNonRotationalDisk'], sysfs_root=self.sysfs)
+            namespace['configure_storage_numa'] = partial(numa.configure_storage_numa, sysfs=self.host_sysfs)
+            namespace['storage_pci_address'] = numa.storage_pci_address
         options = dict(cpu=8, memory=16, management_network_bridge="bridge0", service_network_bridge="bridge1",
                        host_names=["cube1 cube2 cube3"], storage_traffic_network_type="bridge",
                        server_network_bridge="storage0", replication_network_bridge="replication0",
@@ -80,6 +111,7 @@ class VmBridgeXmlTests(unittest.TestCase):
         options.update(changes)
         result = namespace[create](SimpleNamespace(**options))
         self.assertEqual(result["code"], 200, result)
+        self.result = result["val"]
         filename = "ccvm-temp.xml" if name == "ccvm" else "scvm.xml"
         return ET.parse(self.root / "tools/vmconfig" / name / filename).getroot()
 
@@ -160,6 +192,225 @@ class VmBridgeXmlTests(unittest.TestCase):
         self.assertEqual([address.get("bus") for address in root.findall("./devices/hostdev/source/address")],
                          ["0x41", "0x42"])
         self.assertFalse(root.findall(".//filterref"))
+
+    def test_raid_pins_all_32_vcpus_to_the_storage_controller_node(self):
+        self.pci('0000:43:00.0', 0)
+        self.pci('0000:41:00.0', 1)
+        self.pci('0000:42:00.0', 1)
+        self.sysfs_value("devices/system/cpu/online", "0-63")
+        self.sysfs_value("devices/system/node/node0/cpulist", "0-15,32-47")
+        root = self.render("scvm", cpu=32, disk_type="raid_passthrough",
+                           raid_passthrough_list=["43:00.0"], storage_traffic_network_type="nic_passthrough")
+        self.assertEqual(root.find('vcpu').attrib, {'placement': 'static'})
+        self.assertEqual([pin.attrib for pin in root.findall("cputune/vcpupin")],
+                         [{"vcpu": str(index), "cpuset": "0-15,32-47"} for index in range(32)])
+        self.assertEqual(root.find("numatune/memory").attrib, {"mode": "strict", "nodeset": "0"})
+        self.assertEqual(self.result, {"numa_nodes": "0", "numa_cpus": "0-15,32-47"})
+        self.assertIsNone(root.find("cputune/iothreadpin"))
+        self.assertIsNone(root.find("cputune/emulatorpin"))
+        self.assertIsNone(root.find("cpu/numa"))
+
+    def test_raid_keeps_nonzero_pci_domain_and_excludes_offline_cpus(self):
+        self.pci('0001:43:00.0', 2)
+        self.sysfs_value("devices/system/cpu/online", "4-6,12-15")
+        self.sysfs_value("devices/system/node/node2/cpulist", "4-7,12-15")
+        root = self.render("scvm", disk_type="raid_passthrough", raid_passthrough_list=["0001:43:00.0"])
+        self.assertEqual(root.find("devices/hostdev/source/address").get("domain"), "0x0001")
+        self.assertEqual(root.find("cputune/vcpupin").get("cpuset"), "4-6,12-15")
+        self.assertEqual(root.find("numatune/memory").get("nodeset"), "2")
+
+    def test_disk_aliases_follow_each_physical_controller_and_pin_iothread(self):
+        hba = self.pci('0000:43:00.0', 1)
+        nvme = self.pci('0000:50:00.0', 3)
+        disks = [
+            self.attached_disk('sdb', hba / 'host1/target1:0:0/1:0:0:0/block', '1', 'by-id'),
+            self.attached_disk('sdc', hba / 'host1/target1:0:1/1:0:1:0/block', '0', 'by-path'),
+            self.attached_disk('nvme0n1', nvme / 'nvme/nvme0', '0', 'by-id'),
+        ]
+        self.sysfs_value("devices/system/cpu/online", "0-63")
+        self.sysfs_value("devices/system/node/node1/cpulist", "8-11,24-27")
+        self.sysfs_value("devices/system/node/node3/cpulist", "12-15,28-31")
+        for cluster_type in ("ablestack-hci", "powerflex"):
+            with self.subTest(cluster_type=cluster_type):
+                root = self.render("scvm", cluster_type=cluster_type,
+                                   disk_type="disk_passthrough", disk_passthrough_list=disks)
+                pins = root.findall("cputune/vcpupin")
+                self.assertEqual(len(pins), 8)
+                self.assertTrue(all(pin.get("cpuset") == "8-15,24-31" for pin in pins))
+                self.assertEqual(root.find("cputune/iothreadpin").attrib, {"iothread": "1", "cpuset": "8-15,24-31"})
+                self.assertEqual(root.find("numatune/memory").attrib, {"mode": "strict", "nodeset": "1,3"})
+                self.assertIsNotNone(root.find("memoryBacking/hugepages"))
+
+    def test_unknown_device_numa_is_reported_without_guessing_node_zero(self):
+        self.pci('0000:43:00.0', 0)
+        self.pci('0000:44:00.0', -1)
+        root = self.render("scvm", disk_type="raid_passthrough", raid_passthrough_list=["43:00.0", "44:00.0"])
+        self.assertIsNone(root.find("cputune"))
+        self.assertIsNone(root.find("numatune"))
+        self.assertIn("44:00.0", self.result["numa_warning"])
+
+    def test_resize_rebuilds_pins_and_memory_using_current_storage_pci_location(self):
+        hba = self.pci("0000:43:00.0", 0)
+        nic = self.pci("0000:41:00.0", 1)
+        (hba / "class").write_text("0x010400\n")
+        (nic / "class").write_text("0x020000\n")
+        self.sysfs_value("devices/system/cpu/online", "0-63")
+        self.sysfs_value("devices/system/node/node0/cpulist", "0-15,32-47")
+        self.sysfs_value("devices/system/node/node1/cpulist", "16-31,48-63")
+        domain = self.render("scvm", disk_type="raid_passthrough", raid_passthrough_list=["43:00.0"])
+        devices = domain.find("devices")
+        ET.SubElement(ET.SubElement(ET.SubElement(devices, "hostdev", type="pci"), "source"), "address",
+                      domain="0x0000", bus="0x41", slot="0x00", function="0x0")
+        ET.SubElement(domain.find("cputune"), "emulatorpin", cpuset="31")
+        (hba / "numa_node").write_text("1\n")
+        for cpu, memory in ((32, 32), (8, 16)):
+            with self.subTest(cpu=cpu):
+                result = numa.resize_scvm_domain(domain, cpu, memory, self.host_sysfs)
+                self.assertEqual(result, {"numa_nodes": "1", "numa_cpus": "16-31,48-63"})
+                self.assertEqual(domain.findtext("vcpu"), str(cpu))
+                self.assertEqual(domain.findtext("memory"), str(memory))
+                self.assertEqual(domain.findtext("currentMemory"), str(memory))
+                self.assertEqual([pin.attrib for pin in domain.findall("cputune/vcpupin")],
+                                 [{"vcpu": str(index), "cpuset": "16-31,48-63"} for index in range(cpu)])
+                self.assertEqual(domain.find("numatune/memory").attrib, {"mode": "strict", "nodeset": "1"})
+                self.assertEqual(domain.find("cputune/emulatorpin").get("cpuset"), "31")
+                self.assertEqual(len(domain.findall("devices/hostdev")), 2)
+
+    def test_resize_updates_existing_disk_iothread_and_honors_a_cpu_only_change(self):
+        disk = self.attached_disk("sdb", self.pci("0000:43:00.0", 1), "0", "by-id")
+        self.sysfs_value("devices/system/cpu/online", "0-15")
+        self.sysfs_value("devices/system/node/node1/cpulist", "8-15")
+        domain = self.render("scvm", disk_type="disk_passthrough", disk_passthrough_list=[disk])
+        self.sysfs_value("devices/system/cpu/online", "0-14")
+        numa.resize_scvm_domain(domain, 16, 0, self.host_sysfs)
+        self.assertEqual(domain.findtext("memory"), "16")
+        self.assertEqual(len(domain.findall("cputune/vcpupin")), 16)
+        self.assertEqual([pin.attrib for pin in domain.findall("cputune/iothreadpin")],
+                         [{"iothread": "1", "cpuset": "8-14"}])
+        self.assertEqual(domain.find("devices/disk[@type='block']/source").get("dev"), disk)
+
+    def test_resize_reserves_only_the_numa_page_deficit_and_rolls_back_on_define_failure(self):
+        domain = ET.fromstring("""
+            <domain><memory unit="KiB">33554432</memory><memoryBacking><hugepages/></memoryBacking>
+            <numatune><memory mode="strict" nodeset="2"/></numatune></domain>
+        """)
+        relative_pool = "devices/system/node/node2/hugepages/hugepages-2048kB"
+        self.sysfs_value(f"{relative_pool}/free_hugepages", 8192)
+        self.sysfs_value(f"{relative_pool}/nr_hugepages", 10000)
+        meminfo = self.root / "meminfo"
+        meminfo.write_text("HugePages_Free: 12000\nHugePages_Rsvd: 0\nHugepagesize: 2048 kB\n")
+        original_write = Path.write_text
+        writes = []
+
+        def write_sysfs(path, content, *args, **kwargs):
+            if path.name == "nr_hugepages":
+                delta = int(content) - int(path.read_text())
+                free = path.with_name("free_hugepages")
+                original_write(free, str(int(free.read_text()) + delta))
+                original_write(meminfo, f"HugePages_Free: {int(free.read_text()) + 3808}\n"
+                               "HugePages_Rsvd: 0\nHugepagesize: 2048 kB\n")
+                writes.append((path, int(content)))
+            return original_write(path, content, *args, **kwargs)
+
+        resize = partial(numa.reserve_scvm_hugepages, domain, self.host_sysfs, meminfo)
+        pool = self.host_sysfs / relative_pool / "nr_hugepages"
+        with patch.object(Path, "write_text", write_sysfs):
+            with self.assertRaisesRegex(RuntimeError, "define failed"), resize() as pages:
+                self.assertEqual(pages, {"hugepage_size_kib": 2048, "hugepages_required": 16384})
+                raise RuntimeError("define failed")
+            self.assertEqual(writes, [(pool, 18192), (pool, 10000)])
+            with resize():
+                self.assertEqual(int(pool.read_text()), 18192)
+            with resize():
+                self.assertEqual(int(pool.read_text()), 18192)
+        self.assertEqual(writes, [(pool, 18192), (pool, 10000), (pool, 18192)])
+
+    def test_resource_cli_uses_one_validated_definition_only_for_a_stopped_scvm(self):
+        source = REPO / "python/scvm_status/scvm_status_update.py"
+        tree = ast.parse(source.read_text())
+        commands = []
+        domain_xml = '<domain><name>scvm</name><memory unit="KiB">16777216</memory><vcpu>8</vcpu></domain>'
+        state = "running"
+
+        def virsh(*args):
+            commands.append(args[0])
+            if args[0] == "domstate":
+                return state
+            if args[0] == "dumpxml":
+                self.assertEqual(args, ("dumpxml", "--inactive", "scvm"))
+                return domain_xml
+            self.assertEqual(args[:2], ("define", "--validate"))
+            candidate = ET.parse(args[2]).getroot()
+            self.assertEqual(candidate.findtext("vcpu"), "16")
+            self.assertEqual(candidate.findtext("memory"), "32")
+            return ""
+
+        namespace = {
+            "Path": Path, "ParseError": ET.ParseError, "json": json, "tempfile": tempfile,
+            "virsh": virsh, "parse_domain": numa.parse_domain, "write_domain": numa.write_domain,
+            "resize_scvm_domain": partial(numa.resize_scvm_domain, sysfs=self.host_sysfs),
+            "reserve_scvm_hugepages": lambda _domain: nullcontext({"hugepages_required": 16384}),
+            "createReturn": lambda **result: json.dumps(result),
+        }
+        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ("require_stopped_scvm", "updateStorageVM")]
+        exec(compile(ast.Module(body=functions, type_ignores=[]), str(source), "exec"), namespace)
+        with redirect_stdout(io.StringIO()) as output:
+            namespace["updateStorageVM"](16, 32)
+        self.assertEqual(json.loads(output.getvalue())["code"], 500)
+        self.assertEqual(commands, ["domstate"])
+        state = "shut off"
+        commands.clear()
+        with redirect_stdout(io.StringIO()) as output:
+            namespace["updateStorageVM"](16, 32)
+        self.assertEqual(json.loads(output.getvalue())["code"], 200)
+        self.assertEqual(commands, ["domstate", "dumpxml", "domstate", "define"])
+
+    def test_custom_numa_policy_in_template_is_preserved(self):
+        template = self.root / "tools/xml-template/scvm-xml-template.xml"
+        template.write_text(template.read_text().replace(
+            "  <os>", '  <numatune><memory mode="preferred" nodeset="1"/></numatune>\n  <os>', 1))
+        root = self.render("scvm", disk_type="raid_passthrough", raid_passthrough_list=["43:00.0"])
+        self.assertEqual(root.find("numatune/memory").attrib, {"mode": "preferred", "nodeset": "1"})
+        self.assertIsNone(root.find("cputune"))
+
+    def test_strict_numa_requires_enough_default_hugepages_on_the_selected_node(self):
+        self.pci('0000:43:00.0', 2)
+        self.sysfs_value("devices/system/cpu/online", "0-15")
+        self.sysfs_value("devices/system/node/node2/cpulist", "8-15")
+        self.render("scvm", disk_type="raid_passthrough", raid_passthrough_list=["43:00.0"])
+        xml_path = self.root / "tools/vmconfig/scvm/scvm.xml"
+        meminfo = self.root / "meminfo"
+        meminfo.write_text("HugePages_Free: 16384\nHugePages_Rsvd: 0\nHugepagesize: 2048 kB\n")
+        free_pages = "devices/system/node/node2/hugepages/hugepages-2048kB/free_hugepages"
+        self.sysfs_value(free_pages, 4096)
+        with self.assertRaisesRegex(ValueError, "노드 2.*필요 8192개, 사용 가능 4096개"):
+            numa.check_numa_hugepages(xml_path, self.host_sysfs, meminfo)
+
+        # The normal deployment entry point must stop before copying or starting the VM.
+        setup_tree = ast.parse((REPO / "python/vm/setup_storage_vm.py").read_text())
+        setup_function = next(node for node in setup_tree.body
+                              if isinstance(node, ast.FunctionDef) and node.name == "setupStorageVm")
+        copy_image = Mock()
+        domain_command = Mock()
+        namespace = {
+            "Path": Path,
+            "ParseError": ET.ParseError,
+            "pluginpath": str(self.root),
+            "check_numa_hugepages": partial(numa.check_numa_hugepages, sysfs=self.host_sysfs, meminfo_path=meminfo),
+            "copy_image": copy_image,
+            "subprocess": domain_command,
+            "createReturn": lambda **result: result,
+        }
+        exec(compile(ast.Module(body=[setup_function], type_ignores=[]), "setup_storage_vm.py", "exec"), namespace)
+        result = namespace["setupStorageVm"](None)
+        self.assertEqual(result["code"], 500)
+        self.assertIn("필요 8192개, 사용 가능 4096개", result["val"])
+        copy_image.assert_not_called()
+        domain_command.run.assert_not_called()
+
+        self.sysfs_value(free_pages, 8192)
+        numa.check_numa_hugepages(xml_path, self.host_sysfs, meminfo)
 
     def test_ovs_management_interfaces_keep_their_virtualport_configuration(self):
         self.ovs = True
