@@ -126,7 +126,7 @@ def storageCenter(action, H=False):
             value = 'https://'+ip
         else:
             ip = socket.gethostbyname('scvm-mngt')
-            value = 'https://'+ip+':9090'
+            value = 'https://'+ip+':19090'
 
     if H:
         return json.dumps(json.loads(createReturn(code=200, val=value, retname=action)), indent=4)

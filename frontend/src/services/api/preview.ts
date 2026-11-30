@@ -323,6 +323,7 @@ function previewUrl(path: string) {
   const urls = {
     cloudCenter: "https://10.10.31.10:9090",
     storageCenter: "https://10.10.12.10:18443",
+    storageCenterVm: "https://10.10.12.10:19090",
     wallCenter: "https://10.10.32.10:9090",
   };
 

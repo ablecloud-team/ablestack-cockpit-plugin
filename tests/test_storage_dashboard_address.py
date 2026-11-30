@@ -63,10 +63,13 @@ class StorageDashboardAddressTests(unittest.TestCase):
         self.assertEqual(response['val'], 'https://192.0.2.20')
         ceph.assert_not_called()
 
-    def test_storage_vm_cockpit_address_still_uses_port_9090(self):
-        with patch.object(self.addresses.socket, 'gethostbyname', return_value='192.0.2.10'):
+    def test_storage_vm_cockpit_address_uses_19090_independently_of_ceph(self):
+        with patch.object(self.addresses.socket, 'gethostbyname', return_value='192.0.2.10') as resolve, \
+             patch.object(self.addresses, 'check_output') as ceph:
             response = json.loads(self.addresses.storageCenter('storageCenterVm'))
-        self.assertEqual(response['val'], 'https://192.0.2.10:9090')
+        self.assertEqual(response['val'], 'https://192.0.2.10:19090')
+        resolve.assert_called_once_with('scvm-mngt')
+        ceph.assert_not_called()
 
 
 if __name__ == '__main__':
