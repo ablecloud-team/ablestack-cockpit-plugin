@@ -4,10 +4,20 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>ABLESTACK</title>
-    <link rel="stylesheet" href="./src/react/index.css">
     <script src="../base1/cockpit.js"></script>
-    <script src="./src/common/privileged.js"></script>
-    <script src="./src/react/index.js" defer></script>
+    <script>
+      if (window.parent !== window && window.name.startsWith("cockpit1:")) {
+        cockpit.transport.wait(() => {
+          const redirect = () => {
+            if (!cockpit.hidden) cockpit.jump("/ablestack/" + window.location.hash);
+          };
+          cockpit.addEventListener("visibilitychange", redirect);
+          redirect();
+        });
+      } else {
+        window.location.replace("./index.html" + window.location.search + window.location.hash);
+      }
+    </script>
   </head>
-  <body><div id="status"></div></body>
+  <body><a href="./index.html">ABLESTACK</a></body>
 </html>

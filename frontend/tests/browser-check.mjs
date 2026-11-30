@@ -116,7 +116,11 @@ try {
           return process;
         }, file(filename) { return { read() { return Promise.resolve(filename.endsWith('cluster.json') ? JSON.stringify({ clusterConfig: { type: 'ablestack-hci', hosts: [{index: '1', hostname: 'ablecube1', ablecube: '10.10.1.1', scvmMngt: '10.10.1.11', ablecubePn: '100.100.1.1', scvm: '100.100.1.11', scvmCn: '100.200.1.11'}], ccvm: {ip:'10.10.1.10'}, mngtNic: {cidr:'24',gw:'10.10.1.254',dns:'8.8.8.8'} } }) : 'fixture'); }, close() {} }; }
       };` }));
-    await page.goto(origin + '/react.html');
+    if (product === 'hci') {
+      await page.goto(origin + '/react.html#bookmark');
+      await page.waitForURL(origin + '/index.html#bookmark');
+    }
+    await page.goto(origin + '/index.html');
     await page.waitForFunction((count) => document.querySelectorAll('.ct-status-card').length === count, expectedCards);
     assert.equal(await page.getByRole('button', { name: '카드 메뉴 열기' }).count(), product === 'scvm' ? 0 : expectedCards, 'host status card operation menus are available');
     await page.getByRole('button', { name: '라이선스 관리', exact: true }).click();

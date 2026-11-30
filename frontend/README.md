@@ -1,8 +1,7 @@
 # ABLESTACK Europa React UI
 
-`ablestack-europa`에서 분기한 `ablestack-europa-react` 브랜치입니다. Cockpit의
-**ABLESTACK** 메뉴는 `react.html`을 엽니다. 별도 ABLESTACK React 메뉴는 만들지
-않습니다. 기존 HTML 화면을 iframe으로 삽입하지 않고 React 컴포넌트로 표시합니다.
+`ablestack-europa` 브랜치에서 React UI를 관리합니다. Cockpit의 **ABLESTACK** 메뉴는
+`/ablestack/`에서 `index.html`을 엽니다. 기존 `/ablestack/react` 주소는 기본 주소로 이동합니다.
 
 화면 구성 요소의 출처와 기준 커밋은 `UPSTREAM.md`, 원본 라이선스는 `LICENSE`에
 기록했습니다. 기존 Europa의 Python·Shell·Cube Agent를 실행하도록 서비스 연결을
@@ -133,7 +132,8 @@ JS·CSS·폰트와 라이선스는 `src/react/`에 생성됩니다. Git에서 �
 먼저 로컬에서 빌드한 뒤 아래 파일을 서버 `/usr/share/cockpit/ablestack/`의 같은 상대
 경로로 함께 복사합니다.
 
-- `react.html`
+- `index.html`
+- `react.html` (기존 주소 호환)
 - `manifest.json`
 - `src/react/` 전체
 - `python/react_bridge/` 전체
@@ -151,6 +151,6 @@ JS·CSS·폰트와 라이선스는 `src/react/`에 생성됩니다. Git에서 �
 실제 클러스터의 배포·스토리지·Mold 작업은 시험 장비에서 별도 검증해야 합니다.
 모의 브라우저·단위 검사는 하드웨어 연결과 제품별 버전 호환성을 검증하지 않습니다.
 
-`react.html?preview=1&product=hci`는 호스트 화면 미리보기입니다. 제품 값은 `hci`,
+`index.html?preview=1&product=hci`는 호스트 화면 미리보기입니다. 제품 값은 `hci`,
 `filesystem`, `ablestack-vm`, `standalone`입니다. 미리보기 데이터로 장비 상태를
 판단하지 마세요. `preview=1`·`mock=1`이 없으면 기존 백엔드에 실제로 연결합니다.
