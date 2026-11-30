@@ -1,4 +1,5 @@
 import React from "react";
+import NicSelect from "../components/common/NicSelect";
 import TaskProgress from "../components/common/TaskProgress";
 
 import {
@@ -1249,15 +1250,12 @@ export default function AllInOneControlModal({
               label="관리 NIC용 Bridge" isRequired
               fieldId="all-in-one-scvm-mgmt-bridge"
             >
-                <FormSelect
+                <NicSelect
                   id="all-in-one-scvm-mgmt-bridge"
                   value={scvmMgmtBridge}
-                  onChange={(_event, value) => setScvmMgmtBridge(value)}
-                >
-                    {bridgeOptions.map((option) => (
-                        <FormSelectOption key={option.value} value={option.value} label={option.label} />
-                    ))}
-                </FormSelect>
+                  onChange={setScvmMgmtBridge}
+                  options={bridgeOptions}
+                />
             </FormGroup>
             <FormGroup
               label="스토리지 NIC 구성 방식" isRequired
@@ -1274,26 +1272,20 @@ export default function AllInOneControlModal({
                 </FormSelect>
             </FormGroup>
             <FormGroup label="서버용 NIC" fieldId="all-in-one-scvm-server-bridge">
-                <FormSelect
+                <NicSelect
                   id="all-in-one-scvm-server-bridge"
                   value={scvmServerBridge}
-                  onChange={(_event, value) => setScvmServerBridge(value)}
-                >
-                    {bridgeOptions.map((option) => (
-                        <FormSelectOption key={option.value} value={option.value} label={option.label} />
-                    ))}
-                </FormSelect>
+                  onChange={setScvmServerBridge}
+                  options={bridgeOptions}
+                />
             </FormGroup>
             <FormGroup label="복제용 NIC" fieldId="all-in-one-scvm-repl-bridge">
-                <FormSelect
+                <NicSelect
                   id="all-in-one-scvm-repl-bridge"
                   value={scvmReplicationBridge}
-                  onChange={(_event, value) => setScvmReplicationBridge(value)}
-                >
-                    {bridgeOptions.map((option) => (
-                        <FormSelectOption key={option.value} value={option.value} label={option.label} />
-                    ))}
-                </FormSelect>
+                  onChange={setScvmReplicationBridge}
+                  options={bridgeOptions}
+                />
             </FormGroup>
             <FormGroup
               label="디스크 구성 대상 장치" isRequired
@@ -1624,15 +1616,12 @@ export default function AllInOneControlModal({
               label="관리네트워크" isRequired
               fieldId="all-in-one-ccvm-mgmt-bridge"
             >
-                <FormSelect
+                <NicSelect
                   id="all-in-one-ccvm-mgmt-bridge"
                   value={ccvmMgmtBridge}
-                  onChange={(_event, value) => setCcvmMgmtBridge(value)}
-                >
-                    {bridgeOptions.map((option) => (
-                        <FormSelectOption key={option.value} value={option.value} label={option.label} />
-                    ))}
-                </FormSelect>
+                  onChange={setCcvmMgmtBridge}
+                  options={bridgeOptions}
+                />
             </FormGroup>
             <Checkbox
               id="all-in-one-service-network-enabled"
@@ -1643,15 +1632,12 @@ export default function AllInOneControlModal({
             {serviceNetworkEnabled && (
                 <div className="ct-all-in-one-service-network-fields">
                     <FormGroup label="서비스네트워크" isRequired fieldId="all-in-one-ccvm-service-bridge">
-                        <FormSelect
+                        <NicSelect
                           id="all-in-one-ccvm-service-bridge"
                           value={ccvmServiceBridge}
-                          onChange={(_event, value) => setCcvmServiceBridge(value)}
-                        >
-                            {bridgeOptions.filter((option) => !option.value || option.value !== ccvmMgmtBridge).map((option) => (
-                                <FormSelectOption key={option.value} value={option.value} label={option.label} />
-                            ))}
-                        </FormSelect>
+                          onChange={setCcvmServiceBridge}
+                          options={bridgeOptions.filter((option) => !option.value || option.value !== ccvmMgmtBridge)}
+                        />
                     </FormGroup>
                     <FormGroup label="서비스 NIC IP" isRequired fieldId="all-in-one-service-ip">
                         <TextInput

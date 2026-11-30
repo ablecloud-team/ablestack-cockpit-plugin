@@ -129,7 +129,7 @@ assert.equal(await dialog.getByRole('checkbox',{name:'/dev/sdc · 894.3G · Fixt
 assert.equal(await dialog.getByRole('checkbox',{name:'/dev/sdb · 894.3G · Fixture SATA',exact:true}).isDisabled(),false);
 await dialog.getByRole('checkbox',{name:'/dev/sdb · 894.3G · Fixture SATA',exact:true}).check();
 await next.click();
-assert.equal(await dialog.locator('#storage-vm-mgmt-bridge').inputValue(),'bridge0');
+assert.equal(await dialog.locator('#storage-vm-mgmt-bridge').getAttribute('value'),'bridge0');
 assert.deepEqual(errors,[]);
 console.log('Disabled reasons, multi-disk typed confirmation, refresh after erase, skip and partial results passed.');
 console.log('Screenshots: '+output);

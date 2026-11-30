@@ -1,4 +1,5 @@
 import React from 'react';
+import NicSelect from '../components/common/NicSelect';
 import { Alert, Button, Card, CardBody, CardFooter, CardTitle, Checkbox, Form, FormGroup, Modal, ModalBody, ModalFooter, ModalHeader, TextInput } from '@patternfly/react-core';
 import { requestCubeApi } from '../services/api/client';
 import { fetchNicInventory, type InventorySelectOption } from '../services/api/inventory';
@@ -48,7 +49,7 @@ export default function PowerflexStatus() {
         </select></FormGroup>
         {action === 'deploy' && <>
           {FIELDS.map(([key, label]) => <FormGroup key={key} label={label} fieldId={'pfmp-' + key}><TextInput id={'pfmp-' + key} value={values[key]} onChange={(_, value) => setValues((prev) => ({ ...prev, [key]: value }))} /></FormGroup>)}
-          <FormGroup label="관리 NIC Bridge" fieldId="pfmp-bridge"><select id="pfmp-bridge" value={bridge} onChange={(event) => setBridge(event.target.value)}>{bridges.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></FormGroup>
+          <FormGroup label="관리 NIC Bridge" fieldId="pfmp-bridge"><NicSelect id="pfmp-bridge" options={bridges} value={bridge} onChange={setBridge} /></FormGroup>
         </>}
         {action === 'add-user' && <>
           <FormGroup label="사용자 이름" fieldId="powerflex-user"><TextInput id="powerflex-user" value={username} onChange={(_, value) => setUsername(value)} /></FormGroup>

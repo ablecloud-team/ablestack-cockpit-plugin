@@ -1,4 +1,5 @@
 import React from "react";
+import NicSelect from "../components/common/NicSelect";
 import TaskProgress from "../components/common/TaskProgress";
 import {
   Modal,
@@ -31,7 +32,7 @@ import StorageDiskPreparation, {type DiskPreparationHandle} from "../components/
 import UnavailableStorageDisk from "../components/common/UnavailableStorageDisk";
 import WizardStepStatusLabel, { wizardStatusRowClass } from "../components/common/WizardStepStatus";
 import { fetchClusterConfigProfile } from "../services/api/cluster-config";
-import { fetchNicInventory, fetchStorageVmDiskInventory, managementBridgeSelection } from "../services/api/inventory";
+import { fetchNicInventory, fetchStorageVmDiskInventory, managementBridgeSelection, type InventorySelectOption } from "../services/api/inventory";
 import { fetchCurrentHostname } from "../services/host";
 import { selectionPrompt } from "../utils/selection";
 import {
@@ -95,7 +96,7 @@ const ROOT_DISK = "150 GiB (THIN Provisioning)";
 const DEFAULT_CPU = "8";
 const DEFAULT_MEMORY = "16";
 
-const EMPTY_BRIDGE_OPTIONS: SelectOption[] = [
+const EMPTY_BRIDGE_OPTIONS: InventorySelectOption[] = [
   { value: "", label: selectionPrompt("Bridge") },
 ];
 
@@ -145,8 +146,8 @@ export default function StorageVmDeployWizardModal({
   const [replicaNic2, setReplicaNic2] = React.useState("");
   const [storageBridge, setStorageBridge] = React.useState("");
   const [replicaBridge, setReplicaBridge] = React.useState("");
-  const [bridgeOptions, setBridgeOptions] = React.useState<SelectOption[]>(EMPTY_BRIDGE_OPTIONS);
-  const [nicOptions, setNicOptions] = React.useState<SelectOption[]>([]);
+  const [bridgeOptions, setBridgeOptions] = React.useState<InventorySelectOption[]>(EMPTY_BRIDGE_OPTIONS);
+  const [nicOptions, setNicOptions] = React.useState<InventorySelectOption[]>([]);
   const [nicLoadState, setNicLoadState] = React.useState<InventoryLoadState>("idle");
   const [nicLoadError, setNicLoadError] = React.useState("");
   const hostsFileMode: HostsFileMode = "existing";
@@ -998,15 +999,13 @@ export default function StorageVmDeployWizardModal({
                 )}
                 <Form className="ct-storage-vm-wizard__section ct-storage-vm-wizard__form-horizontal" isHorizontal>
 	                  <FormGroup label="관리 NIC용 Bridge" isRequired fieldId="storage-vm-mgmt-bridge">
-	                    <FormSelect
+	                    <NicSelect
 	                      id="storage-vm-mgmt-bridge"
 	                      value={mgmtBridge}
-	                      onChange={(_event, value) => setMgmtBridge(String(value))}
-	                    >
-	                      {bridgeOptions.map((option) => (
-	                        <FormSelectOption key={option.value} value={option.value} label={option.value ? option.label : selectionPrompt("관리 NIC용 Bridge")} />
-	                      ))}
-	                    </FormSelect>
+	                      onChange={setMgmtBridge}
+	                      options={bridgeOptions}
+	                      placeholder={selectionPrompt("관리 NIC용 Bridge")}
+	                    />
 	                  </FormGroup>
 	                  <FormGroup label="스토리지 NIC 구성 방식" isRequired fieldId="storage-vm-storage-mode">
 	                    <div className="ct-storage-vm-wizard__inline">
@@ -1036,38 +1035,30 @@ export default function StorageVmDeployWizardModal({
 	                  <FormGroup label={storageTrafficMode === "npb" ? "서버용 NIC 1/2" : "서버용 NIC"} isRequired fieldId="storage-vm-storage-nic">
 	                    <div className="ct-storage-vm-wizard__stacked-selects">
 	                      {storageTrafficMode === "bn" ? (
-	                        <FormSelect
+	                        <NicSelect
 	                          id="storage-vm-storage-bridge"
 	                          value={storageBridge}
-	                          onChange={(_event, value) => setStorageBridge(String(value))}
-	                        >
-	                          {bridgeOptions.map((option) => (
-	                            <FormSelectOption key={option.value} value={option.value} label={option.value ? option.label : selectionPrompt("서버용 Bridge")} />
-	                          ))}
-	                        </FormSelect>
+	                          onChange={setStorageBridge}
+	                          options={bridgeOptions}
+	                          placeholder={selectionPrompt("서버용 Bridge")}
+	                        />
 	                      ) : (
 	                        <>
-	                          <FormSelect
+	                          <NicSelect
 	                            id="storage-vm-storage-nic1"
 	                            value={storageNic1}
-	                            onChange={(_event, value) => setStorageNic1(String(value))}
-	                          >
-	                            <FormSelectOption value="" label={selectionPrompt(storageTrafficMode === "npb" ? "서버용 NIC 1번" : "서버용 NIC")} />
-	                            {nicOptions.map((option) => (
-	                              <FormSelectOption key={option.value} value={option.value} label={option.label} />
-	                            ))}
-	                          </FormSelect>
+	                            onChange={setStorageNic1}
+	                            options={nicOptions}
+	                            placeholder={selectionPrompt(storageTrafficMode === "npb" ? "서버용 NIC 1번" : "서버용 NIC")}
+	                          />
 	                          {storageTrafficMode === "npb" && (
-	                            <FormSelect
+	                            <NicSelect
 	                              id="storage-vm-storage-nic2"
 	                              value={storageNic2}
-	                              onChange={(_event, value) => setStorageNic2(String(value))}
-	                            >
-	                              <FormSelectOption value="" label={selectionPrompt("서버용 NIC 2번")} />
-	                              {nicOptions.map((option) => (
-	                                <FormSelectOption key={option.value} value={option.value} label={option.label} />
-	                              ))}
-	                            </FormSelect>
+	                              onChange={setStorageNic2}
+	                              options={nicOptions}
+	                              placeholder={selectionPrompt("서버용 NIC 2번")}
+	                            />
 	                          )}
 	                        </>
 	                      )}
@@ -1076,38 +1067,30 @@ export default function StorageVmDeployWizardModal({
 	                  <FormGroup label={storageTrafficMode === "npb" ? "복제용 NIC 1/2" : "복제용 NIC"} isRequired fieldId="storage-vm-replica-nic">
 	                    <div className="ct-storage-vm-wizard__stacked-selects">
 	                      {storageTrafficMode === "bn" ? (
-	                        <FormSelect
+	                        <NicSelect
 	                          id="storage-vm-replica-bridge"
 	                          value={replicaBridge}
-	                          onChange={(_event, value) => setReplicaBridge(String(value))}
-	                        >
-	                          {bridgeOptions.map((option) => (
-	                            <FormSelectOption key={option.value} value={option.value} label={option.value ? option.label : selectionPrompt("복제용 Bridge")} />
-	                          ))}
-	                        </FormSelect>
+	                          onChange={setReplicaBridge}
+	                          options={bridgeOptions}
+	                          placeholder={selectionPrompt("복제용 Bridge")}
+	                        />
 	                      ) : (
 	                        <>
-	                          <FormSelect
+	                          <NicSelect
 	                            id="storage-vm-replica-nic1"
 	                            value={replicaNic1}
-	                            onChange={(_event, value) => setReplicaNic1(String(value))}
-	                          >
-	                            <FormSelectOption value="" label={selectionPrompt(storageTrafficMode === "npb" ? "복제용 NIC 1번" : "복제용 NIC")} />
-	                            {nicOptions.map((option) => (
-	                              <FormSelectOption key={option.value} value={option.value} label={option.label} />
-	                            ))}
-	                          </FormSelect>
+	                            onChange={setReplicaNic1}
+	                            options={nicOptions}
+	                            placeholder={selectionPrompt(storageTrafficMode === "npb" ? "복제용 NIC 1번" : "복제용 NIC")}
+	                          />
 	                          {storageTrafficMode === "npb" && (
-	                            <FormSelect
+	                            <NicSelect
 	                              id="storage-vm-replica-nic2"
 	                              value={replicaNic2}
-	                              onChange={(_event, value) => setReplicaNic2(String(value))}
-	                            >
-	                              <FormSelectOption value="" label={selectionPrompt("복제용 NIC 2번")} />
-	                              {nicOptions.map((option) => (
-	                                <FormSelectOption key={option.value} value={option.value} label={option.label} />
-	                              ))}
-	                            </FormSelect>
+	                              onChange={setReplicaNic2}
+	                              options={nicOptions}
+	                              placeholder={selectionPrompt("복제용 NIC 2번")}
+	                            />
 	                          )}
 	                        </>
 	                      )}

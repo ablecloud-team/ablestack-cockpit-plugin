@@ -70,6 +70,9 @@ try {
     for (const suffix of ['/api/v1/cube/nics?action=detail', '/api/v1/cube/disk?action=list', '/api/v1/cube/disk?action=gfs', '/api/v1/cube/cluster/config']) {
       responses[suffix] = preview.getPreviewCubeApiResponse(suffix);
     }
+    const nicInventory = responses['/api/v1/cube/nics?action=detail'];
+    nicInventory.ethernets.find(({DEVICE}) => DEVICE === 'eno2').STATE = 'disconnected';
+    nicInventory.bridges.find(({DEVICE}) => DEVICE === 'br-storage').STATE = 'disconnected';
     responses['/api/v1/cube/disk?action=list'] = {code: 200, val: {
       raidcontrollers: [{Slot: '0000:5e:00.0', Class: 'RAID bus controller', Vendor: 'Fixture'}],
       blockdevices: [
@@ -499,6 +502,21 @@ try {
       };
       const currentStep = (label) => page.locator('.ct-deploy-details[open] .ct-deploy-ribbon__stage--current')
         .filter({has: page.getByText(label, {exact: true})});
+      const nicMenu = (dialog, id) => dialog.locator('#' + id + '-options');
+      const selectNic = async (dialog, id, name) => {
+        await dialog.locator('#' + id).click();
+        await nicMenu(dialog, id).getByRole('option', {name}).click();
+      };
+      const verifyNicColors = async (menu) => {
+        for (const [state, dominant] of [['connected', 1], ['disconnected', 0]]) {
+          const label = menu.locator('.ct-nic-select--' + state).first();
+          await label.waitFor();
+          const channels = await label.evaluate((element) => getComputedStyle(element).color.match(/\d+/g).map(Number));
+          assert.equal(channels[dominant], Math.max(...channels), state + ' uses the expected text color');
+          assert.ok(channels[0] !== channels[1], state + ' uses a distinct color');
+          await assertReadable(label, state + ' NIC choice');
+        }
+      };
       for (const step of wizardSteps) {
         const [action, label] = step;
         const title = label + ' 마법사';
@@ -604,11 +622,11 @@ try {
             ['storage-vm-storage-nic1', '서버용 NIC를 선택하세요'],
             ['storage-vm-replica-nic1', '복제용 NIC를 선택하세요'],
           ]) {
-            assert.equal(await dialog.locator('#' + id).inputValue(), '', 'network devices require an explicit selection');
-            assert.equal(await dialog.locator('#' + id + ' option:checked').innerText(), prompt);
+            assert.equal(await dialog.locator('#' + id).getAttribute('value'), '', 'network devices require an explicit selection');
+            assert.equal(await dialog.locator('#' + id).innerText(), prompt);
           }
           await page.screenshot({path: path.join(captures, 'storage-network-no-defaults.png')});
-          await dialog.locator('#storage-vm-mgmt-bridge').selectOption('bridge0');
+          await selectNic(dialog, 'storage-vm-mgmt-bridge', /^bridge0 \(/);
           await dialog.getByRole('radio', {name: 'NIC Passthrough Bonding', exact: true}).check();
           for (const [id, prompt] of [
             ['storage-vm-storage-nic1', '서버용 NIC 1번을 선택하세요'],
@@ -616,20 +634,30 @@ try {
             ['storage-vm-replica-nic1', '복제용 NIC 1번을 선택하세요'],
             ['storage-vm-replica-nic2', '복제용 NIC 2번을 선택하세요'],
           ]) {
-            assert.equal(await dialog.locator('#' + id).inputValue(), '', 'bonding does not select devices automatically');
-            assert.equal(await dialog.locator('#' + id + ' option:checked').innerText(), prompt);
+            assert.equal(await dialog.locator('#' + id).getAttribute('value'), '', 'bonding does not select devices automatically');
+            assert.equal(await dialog.locator('#' + id).innerText(), prompt);
           }
           await dialog.getByRole('radio', {name: 'Bridge Network', exact: true}).check();
           for (const [id, prompt] of [
             ['storage-vm-storage-bridge', '서버용 Bridge를 선택하세요'],
             ['storage-vm-replica-bridge', '복제용 Bridge를 선택하세요'],
           ]) {
-            assert.equal(await dialog.locator('#' + id).inputValue(), '', 'bridge mode does not select devices automatically');
-            assert.equal(await dialog.locator('#' + id + ' option:checked').innerText(), prompt);
+            assert.equal(await dialog.locator('#' + id).getAttribute('value'), '', 'bridge mode does not select devices automatically');
+            assert.equal(await dialog.locator('#' + id).innerText(), prompt);
           }
           await dialog.getByRole('radio', {name: 'NIC Passthrough', exact: true}).check();
-          await dialog.locator('#storage-vm-storage-nic1').selectOption('0000:18:00.0');
-          await dialog.locator('#storage-vm-replica-nic1').selectOption('0000:18:00.1');
+          await selectNic(dialog, 'storage-vm-storage-nic1', /^eno1 \(/);
+          const storageNicToggle = dialog.locator('#storage-vm-replica-nic1');
+          for (const dark of [false, true]) {
+            await page.evaluate((dark) => document.documentElement.classList.toggle('pf-v6-theme-dark', dark), dark);
+            await storageNicToggle.press('Enter');
+            await verifyNicColors(nicMenu(dialog, 'storage-vm-replica-nic1'));
+            await page.keyboard.press('Escape');
+            await nicMenu(dialog, 'storage-vm-replica-nic1').waitFor({state: 'hidden'});
+          }
+          await page.evaluate(() => document.documentElement.classList.remove('pf-v6-theme-dark'));
+          await selectNic(dialog, 'storage-vm-replica-nic1', /^eno2 \(/);
+          assert.equal(await storageNicToggle.getAttribute('value'), '0000:18:00.1', 'a disconnected passthrough NIC is selectable');
           await next.click();
           const profile = dialog.getByRole('table', {name: '클러스터 구성 프로파일', exact: true});
           await profile.waitFor();
@@ -713,18 +741,21 @@ try {
             ['cloud-vm-mgmt-bridge', '관리네트워크 Bridge를 선택하세요'],
             ['cloud-vm-svc-bridge', '서비스네트워크 Bridge를 선택하세요'],
           ]) {
-            assert.equal(await dialog.locator('#' + id).inputValue(), '');
-            assert.equal(await dialog.locator('#' + id + ' option:checked').innerText(), prompt);
+            assert.equal(await dialog.locator('#' + id).getAttribute('value'), '');
+            assert.equal(await dialog.locator('#' + id).innerText(), prompt);
           }
           await dialog.locator('#cloud-vm-svc-enabled').check();
-          assert.equal(await dialog.locator('#cloud-vm-svc-bridge').inputValue(), '', 'enabling service networking still requires a bridge choice');
-          await dialog.locator('#cloud-vm-mgmt-bridge').selectOption('bridge0');
-          await dialog.locator('#cloud-vm-svc-bridge').selectOption('br-storage');
-          await dialog.locator('#cloud-vm-mgmt-bridge').selectOption('br-replication');
-          assert.equal(await dialog.locator('#cloud-vm-svc-bridge').inputValue(), 'br-storage', 'valid user selections are preserved');
-          await dialog.locator('#cloud-vm-mgmt-bridge').selectOption('br-storage');
+          assert.equal(await dialog.locator('#cloud-vm-svc-bridge').getAttribute('value'), '', 'enabling service networking still requires a bridge choice');
+          await selectNic(dialog, 'cloud-vm-mgmt-bridge', /^bridge0 \(/);
+          await dialog.locator('#cloud-vm-svc-bridge').click();
+          const cloudNicMenu = nicMenu(dialog, 'cloud-vm-svc-bridge');
+          await verifyNicColors(cloudNicMenu);
+          await cloudNicMenu.getByRole('option', {name: /^br-storage \(/}).click();
+          await selectNic(dialog, 'cloud-vm-mgmt-bridge', /^br-replication \(/);
+          assert.equal(await dialog.locator('#cloud-vm-svc-bridge').getAttribute('value'), 'br-storage', 'valid user selections are preserved');
+          await selectNic(dialog, 'cloud-vm-mgmt-bridge', /^br-storage \(/);
           await page.waitForFunction(() => document.getElementById('cloud-vm-svc-bridge').value === '');
-          assert.equal(await dialog.locator('#cloud-vm-svc-bridge option:checked').innerText(), '서비스네트워크 Bridge를 선택하세요', 'a service bridge excluded by the management choice is cleared');
+          assert.equal(await dialog.locator('#cloud-vm-svc-bridge').innerText(), '서비스네트워크 Bridge를 선택하세요', 'a service bridge excluded by the management choice is cleared');
           await next.click();
           const profile=dialog.getByRole('table',{name:'클러스터 구성 프로파일',exact:true});
           await profile.waitFor();
@@ -768,7 +799,7 @@ try {
           await next.click();
           await next.click();
           await page.waitForFunction(() => document.getElementById('cloud-vm-mgmt-bridge')?.value === 'bridge0');
-          assert.equal(await dialog.locator('#cloud-vm-svc-bridge').inputValue(), '');
+          assert.equal(await dialog.locator('#cloud-vm-svc-bridge').getAttribute('value'), '');
           await dialog.getByRole('button', {name: 'Close', exact: true}).click();
           await page.getByRole('dialog', {name: /배포 취소 확인/}).getByRole('button', {name: '실행', exact: true}).click();
           await dialog.waitFor({state: 'hidden'});

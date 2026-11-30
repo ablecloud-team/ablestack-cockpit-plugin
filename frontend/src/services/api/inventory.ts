@@ -5,6 +5,7 @@ import { selectionPrompt } from "../../utils/selection";
 export interface InventorySelectOption {
   value: string;
   label: string;
+  linkState?: "connected" | "disconnected";
 }
 
 export interface NicInventory {
@@ -123,6 +124,18 @@ function nicOptionValue(device: RecordValue, preferPci: boolean): string {
   return preferPci && pci ? pci : name;
 }
 
+function nicOption(device: RecordValue, includePci: boolean): InventorySelectOption {
+  const state = readString(device, ["STATE", "state"]).toLowerCase();
+  const linkState = state === "connected" || state === "connected (externally)"
+    ? "connected"
+    : state === "disconnected" ? "disconnected" : undefined;
+  return {
+    value: nicOptionValue(device, includePci),
+    label: deviceLabel(device, includePci),
+    linkState,
+  };
+}
+
 function uniqueOptions(options: InventorySelectOption[]): InventorySelectOption[] {
   const seen = new Set<string>();
 
@@ -146,19 +159,9 @@ export async function fetchNicInventory(): Promise<NicInventory> {
   return {
     bridges: [
       { value: "", label: selectionPrompt("Bridge") },
-      ...uniqueOptions(
-        bridges.map((device) => ({
-          value: nicOptionValue(device, false),
-          label: deviceLabel(device, false),
-        }))
-      ),
+      ...uniqueOptions(bridges.map((device) => nicOption(device, false))),
     ],
-    passthroughNics: uniqueOptions(
-      passthroughDevices.map((device) => ({
-        value: nicOptionValue(device, true),
-        label: deviceLabel(device, true),
-      }))
-    ),
+    passthroughNics: uniqueOptions(passthroughDevices.map((device) => nicOption(device, true))),
     refreshTime: readString(record, ["refresh_time", "refreshTime"]),
   };
 }

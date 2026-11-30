@@ -1,4 +1,5 @@
 import React from "react";
+import NicSelect from "../components/common/NicSelect";
 import TaskProgress from "../components/common/TaskProgress";
 import {
   Modal,
@@ -36,7 +37,7 @@ import {
   startCCVM,
   registerCCVMLicense,
 } from "../services/api/cloud-vm-deploy";
-import { fetchNicInventory, managementBridgeSelection } from "../services/api/inventory";
+import { fetchNicInventory, managementBridgeSelection, type InventorySelectOption } from "../services/api/inventory";
 import { fetchCurrentHostname } from "../services/host";
 import { selectionPrompt } from "../utils/selection";
 import "./cloud-vm-deploy-wizard.scss";
@@ -112,7 +113,7 @@ const MEMORY_OPTIONS: SelectOption[] = [
   { value: "64", label: "64 GiB" },
 ];
 
-const EMPTY_BRIDGE_OPTIONS: SelectOption[] = [
+const EMPTY_BRIDGE_OPTIONS: InventorySelectOption[] = [
   { value: "", label: selectionPrompt("Bridge") },
 ];
 
@@ -132,7 +133,7 @@ export default function CloudVmDeployWizardModal({
   const [mgmtBridge, setMgmtBridge] = React.useState("");
   const [svcEnabled, setSvcEnabled] = React.useState(false);
   const [svcBridge, setSvcBridge] = React.useState("");
-  const [bridgeOptions, setBridgeOptions] = React.useState<SelectOption[]>(EMPTY_BRIDGE_OPTIONS);
+  const [bridgeOptions, setBridgeOptions] = React.useState<InventorySelectOption[]>(EMPTY_BRIDGE_OPTIONS);
   const [nicLoadState, setNicLoadState] = React.useState<InventoryLoadState>("idle");
   const [nicLoadError, setNicLoadError] = React.useState("");
 
@@ -824,27 +825,23 @@ export default function CloudVmDeployWizardModal({
                       </div>
                     </FormGroup>
                     <FormGroup label="관리네트워크" isRequired fieldId="cloud-vm-mgmt-bridge">
-                      <FormSelect
+                      <NicSelect
                         id="cloud-vm-mgmt-bridge"
                         value={mgmtBridge}
-                        onChange={(_event, value) => setMgmtBridge(String(value))}
-                      >
-                        {bridgeOptions.map((option) => (
-                          <FormSelectOption key={option.value} value={option.value} label={option.value ? option.label : selectionPrompt("관리네트워크 Bridge")} />
-                        ))}
-                      </FormSelect>
+                        onChange={setMgmtBridge}
+                        options={bridgeOptions}
+                        placeholder={selectionPrompt("관리네트워크 Bridge")}
+                      />
                     </FormGroup>
                     <FormGroup label="서비스네트워크" isRequired fieldId="cloud-vm-svc-bridge">
-                      <FormSelect
+                      <NicSelect
                         id="cloud-vm-svc-bridge"
                         value={svcBridge}
-                        onChange={(_event, value) => setSvcBridge(String(value))}
+                        onChange={setSvcBridge}
+                        options={bridgeOptions.filter((option) => !option.value || option.value !== mgmtBridge)}
+                        placeholder={selectionPrompt("서비스네트워크 Bridge")}
                         isDisabled={!svcEnabled}
-                      >
-                        {bridgeOptions.filter((option) => !option.value || option.value !== mgmtBridge).map((option) => (
-                          <FormSelectOption key={option.value} value={option.value} label={option.value ? option.label : selectionPrompt("서비스네트워크 Bridge")} />
-                        ))}
-                      </FormSelect>
+                      />
                     </FormGroup>
                   </Form>
                   <Alert
