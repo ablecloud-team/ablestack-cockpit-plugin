@@ -41,6 +41,8 @@ def createArgumentParser():
     #--disk-type { raid_passthrough or disk_passthrough or lun_passthrough }            | 1택, 선택, 필수
     parser.add_argument('-dt', '--disk-type', metavar='[raid_passthrough or disk_passthrough or lun_passthrough]', choices=['raid_passthrough', 'disk_passthrough', 'lun_passthrough', 'none'], type=str, help='storage center VM disk type choice', required=True)
 
+    parser.add_argument('--fresh', action='store_true', help='Create separate UEFI variable storage')
+
     #--raid-passthrough-list raid1 raid2                                    | 다중선택, 조건부 필수 (disk-type가 raid_passthrough 일 경우)
     parser.add_argument('-rpl', '--raid-passthrough-list', metavar='[raid pci]', type=str, nargs='+', help='input Value to raid pic list')
 
@@ -153,7 +155,7 @@ def createScvmXml(args):
                     line = line.replace('<!--memory-->', str(args.memory))
                 elif '<!--cpu-->' in line:
                     line = line.replace('<!--cpu-->', str(args.cpu))
-                elif args.disk_type == 'none' and '<nvram>' in line:
+                elif (args.fresh or args.disk_type == 'none') and '<nvram>' in line:
                     nvram_path = f"/var/lib/libvirt/qemu/nvram/scvm-{uuid.uuid4().hex}_VARS.fd"
                     line = f"    <nvram>{nvram_path}</nvram>\n"
                 elif '<!--disk_passthrough_iothreads-->' in line:

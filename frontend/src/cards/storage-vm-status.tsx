@@ -333,7 +333,7 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
         <ModalBody>
           <Content>
             <p><strong>기존 VM 복구</strong>는 저장된 VM 설정과 시스템 디스크를 사용합니다.</p>
-            <p><strong>새 VM 배포</strong>는 기본 이미지로 현재 호스트에 새 스토리지센터 VM을 배포합니다. 데이터 디스크는 연결하지 않습니다.</p>
+            <p><strong>새 VM 배포</strong>는 기본 시스템 이미지와 선택한 장치로 현재 호스트에 스토리지센터 VM을 배포합니다.</p>
             <p>{data.restoreAvailable
               ? "복구에 필요한 파일이 없으면 새 VM 배포 마법사가 열립니다."
               : "현재 복구에 필요한 파일을 찾을 수 없습니다. 기존 VM 복구를 선택하면 다시 확인한 뒤 새 VM 배포 마법사가 열립니다."}</p>

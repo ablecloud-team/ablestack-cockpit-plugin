@@ -299,7 +299,7 @@ export default function StorageVmDeployWizardModal({
   }, [isOpen]);
 
   React.useEffect(() => {
-    if (!isOpen || missingOnly) return;
+    if (!isOpen) return;
 
     let isActive = true;
 
@@ -336,7 +336,7 @@ export default function StorageVmDeployWizardModal({
     return () => {
       isActive = false;
     };
-  }, [diskMode, isOpen, missingOnly, diskInventoryRevision]);
+  }, [diskMode, isOpen, diskInventoryRevision]);
 
   React.useEffect(() => {
     if (!isOpen || hostsFileMode !== "existing") return;
@@ -488,12 +488,10 @@ export default function StorageVmDeployWizardModal({
     if (missingOnly && !clusterConfigLoaded && !clusterConfigLoadError) return "현재 호스트의 네트워크 설정을 확인하고 있습니다.";
     if (!cpu) return "CPU를 입력해주세요.";
     if (!memory) return "Memory를 입력해주세요.";
-    if (!missingOnly) {
-      if (diskLoadState === "error") return `디스크 정보를 확인해주세요. ${diskLoadError}`;
-      if (selectedDisks.length === 0) return "디스크를 입력해주세요.";
-      if (selectedDisks.some((value) => !currentDiskOptions.some((option) => option.value === value && !option.isDisabled))) {
-        return "선택할 수 있는 디스크를 다시 확인해주세요.";
-      }
+    if (diskLoadState === "error") return `디스크 정보를 확인해주세요. ${diskLoadError}`;
+    if (selectedDisks.length === 0) return "디스크를 입력해주세요.";
+    if (selectedDisks.some((value) => !currentDiskOptions.some((option) => option.value === value && !option.isDisabled))) {
+      return "선택할 수 있는 디스크를 다시 확인해주세요.";
     }
     if (nicLoadState === "error") return `NIC 정보를 확인해주세요. ${nicLoadError}`;
     if (!mgmtBridge) return "관리 NIC용 Bridge를 입력해주세요.";
@@ -582,8 +580,7 @@ export default function StorageVmDeployWizardModal({
 		const xmlRequest = {
 			cpu: Number(cpu),
 			memory: Number(memory),
-			...(missingOnly ? { disk_type: "none" }
-				: diskMode === "rp" ? { disk_type: "raid_passthrough", raid_passthrough_list: selectedDisks }
+			...(diskMode === "rp" ? { disk_type: "raid_passthrough", raid_passthrough_list: selectedDisks }
 				: diskMode === "dp" ? { disk_type: "disk_passthrough", disk_passthrough_list: selectedDisks }
 				: { disk_type: "lun_passthrough", lun_passthrough_list: selectedDisks }),
 			management_network_bridge: mgmtBridge,
@@ -801,13 +798,11 @@ export default function StorageVmDeployWizardModal({
             {restoreUnavailable && <Alert isInline variant="info" title="복구에 필요한 VM 설정 또는 시스템 디스크를 찾을 수 없어 새 VM 배포로 진행합니다." />}
             <Content>
               <Content component="p">
-                {missingOnly
-                  ? "새 스토리지센터 VM은 기본 시스템 이미지로 시작합니다. 데이터 디스크는 연결하지 않습니다."
-                  : "현재 호스트에 스토리지 가상머신을 배포하려면 다음 정보가 필요합니다."}
+                현재 호스트에 스토리지 가상머신을 배포하려면 다음 정보가 필요합니다.
               </Content>
               <Content component="ul">
                 <Content component="li">가상머신의 컴퓨트 정보</Content>
-                {!missingOnly && <Content component="li">가상머신에 연결할 스토리지용 디스크 정보</Content>}
+                <Content component="li">가상머신에 연결할 스토리지용 디스크 정보</Content>
                 <Content component="li">네트워크 트래픽 처리를 위한 NIC 정보</Content>
                 <Content component="li">호스트 NIC 설정 및 가상머신 네트워크 정보</Content>
               </Content>
@@ -879,14 +874,13 @@ export default function StorageVmDeployWizardModal({
                 </Alert>
               </div>
             </WizardStep>,
-            ...(!missingOnly ? [
-              <WizardStep name="디스크 초기화" id="storage-vm-disk-initialize" key="storage-vm-disk-initialize">
-                <div className="ct-storage-vm-wizard__content">
-                  <StorageDiskPreparation ref={diskPreparation} isActive={isOpen && activeStepId === "storage-vm-disk-initialize"}
-                    onStatus={onDiskPreparationStatus} onContinue={continueAfterDiskPreparation} />
-                </div>
-              </WizardStep>,
-              <WizardStep name="디스크" id="storage-vm-disk" key="storage-vm-disk" isDisabled={!diskPreparationPassed}>
+            <WizardStep name="디스크 초기화" id="storage-vm-disk-initialize" key="storage-vm-disk-initialize">
+              <div className="ct-storage-vm-wizard__content">
+                <StorageDiskPreparation ref={diskPreparation} isActive={isOpen && activeStepId === "storage-vm-disk-initialize"}
+                  onStatus={onDiskPreparationStatus} onContinue={continueAfterDiskPreparation} />
+              </div>
+            </WizardStep>,
+            <WizardStep name="디스크" id="storage-vm-disk" key="storage-vm-disk" isDisabled={!diskPreparationPassed}>
               <div className="ct-storage-vm-wizard__content">
                 <Content>
                   <Content component="p">
@@ -975,8 +969,7 @@ export default function StorageVmDeployWizardModal({
                   </Content>
                 </Alert>
               </div>
-              </WizardStep>,
-            ] : []),
+            </WizardStep>,
             <WizardStep name="네트워크" id="storage-vm-network" key="storage-vm-network">
               <div className="ct-storage-vm-wizard__content">
                 <Content>
@@ -1326,7 +1319,7 @@ export default function StorageVmDeployWizardModal({
 	                      <DescriptionListGroup>
 	                        <DescriptionListTerm>Data Disk</DescriptionListTerm>
 	                        <DescriptionListDescription>
-	                          {missingOnly ? "연결하지 않음" : selectedDiskLabels.length > 0
+	                          {selectedDiskLabels.length > 0
 	                            ? selectedDiskLabels.map((disk) => `${diskModeLabel} : ${disk}`).join("\n")
 	                            : "미입력"}
 	                        </DescriptionListDescription>

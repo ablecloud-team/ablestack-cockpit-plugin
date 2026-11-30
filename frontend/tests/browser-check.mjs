@@ -1034,8 +1034,14 @@ try {
       assert.equal(await backupNotice.count(), 0, 'direct fresh deployment does not claim backup is missing');
       await freshWizard.getByRole('button', {name: '다음', exact: true}).click();
       await freshWizard.getByRole('button', {name: '다음', exact: true}).click();
+      await freshWizard.getByRole('button', {name: '건너뛰기', exact: true}).click();
+      await freshWizard.getByRole('radio', {name: 'Disk Passthrough', exact: true}).check();
+      const disk = freshWizard.getByRole('checkbox', {name: '/dev/sdb · 900G · ATA Fixture SSD', exact: true});
+      await disk.waitFor();
+      assert.equal(await disk.isChecked(), false, 'fresh deployment leaves data disks unselected');
+      await disk.check();
+      await freshWizard.getByRole('button', {name: '다음', exact: true}).click();
       await freshWizard.getByText('관리 NIC용 Bridge', {exact: false}).first().waitFor();
-      assert.equal(await freshWizard.getByRole('button', {name: '건너뛰기', exact: true}).count(), 0);
       await closeFreshWizard();
 
       await page.evaluate((path) => { window.__responses[path] = {code: 200, val: {restore_available: false}}; }, scvmLifecyclePath);

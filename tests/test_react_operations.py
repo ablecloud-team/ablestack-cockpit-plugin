@@ -298,7 +298,7 @@ class OperationTests(unittest.TestCase):
     def test_fresh_scvm_deploy_targets_only_the_missing_local_vm_without_data_disks(self):
         a = adapter()
         a.vm_state.return_value = 'not deployed'
-        definition = {'cpu': 8, 'memory': 16, 'disk_type': 'disk_passthrough',
+        definition = {'cpu': 8, 'memory': 16, 'disk_type': 'none',
                       'disk_passthrough_list': ['/dev/disk/by-id/previous-disk'],
                       'management_network_bridge': 'bridge0', 'storage_traffic_network_type': 'bridge',
                       'server_network_bridge': 'storage0', 'replication_network_bridge': 'replica0'}
@@ -321,6 +321,32 @@ class OperationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '이미 등록'):
                 workflows.scvm_prepare(a, {'cube1': definition}, missing_only=True)
             a.tool.assert_not_called()
+
+    def test_fresh_scvm_deploy_passes_selected_storage_to_xml_without_reset(self):
+        for mode, device in (('raid_passthrough', '0000:43:00.0'),
+                             ('disk_passthrough', '/dev/disk/by-id/fixture'),
+                             ('lun_passthrough', '/dev/disk/by-id/lun-fixture')):
+            with self.subTest(mode=mode):
+                a = adapter()
+                a.vm_state.return_value = 'not deployed'
+                definition = {'cpu': 8, 'memory': 16, 'disk_type': mode, f'{mode}_list': [device],
+                              'management_network_bridge': 'bridge0', 'storage_traffic_network_type': 'bridge'}
+                with patch.object(workflows.socket, 'gethostname', return_value='cube1'), \
+                     patch.object(workflows, 'cloudinit'):
+                    workflows.scvm_prepare(a, {'cube1': definition}, missing_only=True)
+                    xml_call, setup_call = a.tool.call_args_list
+                    self.assertEqual(xml_call.args[0], 'vm/create_scvm_xml.py')
+                    args = xml_call.args[1]
+                    self.assertIn('--fresh', args)
+                    self.assertEqual(args[args.index('--disk-type') + 1], mode)
+                    self.assertEqual(args[args.index(f'--{mode.replace("_", "-")}-list') + 1], device)
+                    self.assertEqual(setup_call.args, ('vm/setup_storage_vm.py', ['--missing-only']))
+
+                    a.tool.reset_mock()
+                    definition[f'{mode}_list'] = []
+                    with self.assertRaisesRegex(ValueError, '스토리지 장치'):
+                        workflows.scvm_prepare(a, {'cube1': definition}, missing_only=True)
+                    a.tool.assert_not_called()
 
     def test_fresh_scvm_deploy_cannot_run_cluster_bootstrap(self):
         a = adapter()

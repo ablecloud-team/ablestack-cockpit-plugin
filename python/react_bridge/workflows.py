@@ -197,8 +197,11 @@ def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
     for target, definition in definitions.items():
         if target not in hosts(a):
             raise ValueError('클러스터에 등록되지 않은 호스트입니다.')
-        disk_type = 'none' if missing_only else choice(definition['disk_type'], (
-            'raid_passthrough', 'disk_passthrough', 'lun_passthrough'))
+        disk_types = ('raid_passthrough', 'disk_passthrough', 'lun_passthrough')
+        disk_type = choice(definition.get('disk_type', 'none'), (*disk_types, 'none') if missing_only else disk_types)
+        disk_keys = () if disk_type == 'none' else (f'{disk_type}_list',)
+        if missing_only and disk_keys and not definition.get(disk_keys[0]):
+            raise ValueError('배포할 스토리지 장치를 선택해 주세요.')
         if missing_only:
             a.command(['mkdir', '-p', str(a.ROOT / 'tools/vmconfig/scvm')])
         else:
@@ -208,7 +211,8 @@ def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
                 '--management-network-bridge', atom(definition['management_network_bridge']),
                 '--storage-traffic-network-type', choice(definition['storage_traffic_network_type'],
                                                        ('nic_passthrough', 'nic_passthrough_bonding', 'bridge'))]
-        disk_keys = () if missing_only else ('raid_passthrough_list', 'disk_passthrough_list', 'lun_passthrough_list')
+        if missing_only:
+            args.append('--fresh')
         for key in (*disk_keys, 'server_nic_passthrough', 'replication_nic_passthrough',
                     'server_nic_passthrough_bonding_list', 'replication_nic_passthrough_bonding_list',
                     'server_network_bridge', 'replication_network_bridge'):

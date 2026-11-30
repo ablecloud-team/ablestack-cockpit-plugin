@@ -104,7 +104,7 @@ class VmBridgeXmlTests(unittest.TestCase):
             namespace['isNonRotationalDisk'] = partial(namespace['isNonRotationalDisk'], sysfs_root=self.sysfs)
             namespace['configure_storage_numa'] = partial(numa.configure_storage_numa, sysfs=self.host_sysfs)
             namespace['storage_pci_address'] = numa.storage_pci_address
-        options = dict(cpu=8, memory=16, management_network_bridge="bridge0", service_network_bridge="bridge1",
+        options = dict(cpu=8, memory=16, fresh=False, management_network_bridge="bridge0", service_network_bridge="bridge1",
                        host_names=["cube1 cube2 cube3"], storage_traffic_network_type="bridge",
                        server_network_bridge="storage0", replication_network_bridge="replication0",
                        disk_type="lun_passthrough", lun_passthrough_list=["/dev/fixture-lun"],
@@ -248,8 +248,9 @@ class VmBridgeXmlTests(unittest.TestCase):
         self.pci('0000:42:00.0', 1)
         self.sysfs_value("devices/system/cpu/online", "0-63")
         self.sysfs_value("devices/system/node/node0/cpulist", "0-15,32-47")
-        root = self.render("scvm", cpu=32, disk_type="raid_passthrough",
+        root = self.render("scvm", cpu=32, fresh=True, disk_type="raid_passthrough",
                            raid_passthrough_list=["43:00.0"], storage_traffic_network_type="nic_passthrough")
+        self.assertTrue(root.findtext("os/nvram").startswith("/var/lib/libvirt/qemu/nvram/scvm-"))
         self.assertEqual(root.find('vcpu').attrib, {'placement': 'static'})
         self.assertEqual([pin.attrib for pin in root.findall("cputune/vcpupin")],
                          [{"vcpu": str(index), "cpuset": "0-15,32-47"} for index in range(32)])
