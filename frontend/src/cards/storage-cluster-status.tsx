@@ -22,18 +22,15 @@ import StorageClusterHealthChecksModal from "./storage-cluster-health-checks-mod
 import { StatusLoadingMessage } from "./status-loading";
 import WwnListModal from "./wwn-list-modal";
 import CheckedConfirmActionModal from "../components/common/CheckedConfirmActionModal";
-import ConfirmActionModal from "../components/common/ConfirmActionModal";
 import MaintenanceModeConfirmModal from "../components/common/MaintenanceModeConfirmModal";
 import type { MaintenanceModeAction } from "../components/common/MaintenanceModeConfirmModal";
 import ActionProgressModal from "../components/common/ActionProgressModal";
 import type { ActionProgressPhase } from "../components/common/ActionProgressModal";
-import SelectActionModal from "../components/common/SelectActionModal";
 import { useStatusPolling } from "../hooks/useStatusPolling";
 import {
   fetchStorageClusterStatus,
   STORAGE_CLUSTER_STATUS_FALLBACK,
   type StorageClusterStatusData,
-  updateGlueConfigAllHosts,
   updateStorageClusterMaintenanceMode,
 } from "../services/api/storage-cluster-status";
 import {
@@ -47,14 +44,9 @@ import { fetchDiskInventory, type DiskInventoryOption } from "../services/api/in
 import {
   createClvmDisks,
   deleteClvmDisks,
-  listGfsHosts,
   listClvmDisks,
-  removeClusterHost,
-  runAutoShutdownStep,
   type ClvmDisk,
-  type GfsHost,
 } from "../services/api/card-actions";
-import { controlCloudCenterVm } from "../services/api/cloud-cluster-status";
 import {
   DotStatus,
   clusterStatusMeta,
@@ -79,15 +71,6 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
     phase: "running",
     message: "",
   });
-  const [glueUpdateProgress, setGlueUpdateProgress] = React.useState<{
-    isOpen: boolean;
-    phase: ActionProgressPhase;
-    message: string;
-  }>({
-    isOpen: false,
-    phase: "running",
-    message: "",
-  });
   const [multipathProgress, setMultipathProgress] = React.useState<{
     isOpen: boolean;
     title: string;
@@ -99,19 +82,15 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
     phase: "running",
     message: "",
   });
-  const [isGlueUpdateModalOpen, setIsGlueUpdateModalOpen] = React.useState(false);
   const [isExternalStorageSyncModalOpen, setIsExternalStorageSyncModalOpen] = React.useState(false);
   const [isExternalStorageRescanModalOpen, setIsExternalStorageRescanModalOpen] = React.useState(false);
   const [clvmDiskAction, setClvmDiskAction] = React.useState<ClvmDiskAction | null>(null);
   const [isWwnListModalOpen, setIsWwnListModalOpen] = React.useState(false);
-  const [isAutoShutdownModalOpen, setIsAutoShutdownModalOpen] = React.useState(false);
-  const [isRemoveCubeHostModalOpen, setIsRemoveCubeHostModalOpen] = React.useState(false);
-	const [clusterHosts, setClusterHosts] = React.useState<GfsHost[]>([]);
   const [isHealthChecksModalOpen, setIsHealthChecksModalOpen] = React.useState(false);
   const [availableDisks, setAvailableDisks] = React.useState<DiskInventoryOption[]>([]);
   const [clvmDisks, setClvmDisks] = React.useState<ClvmDisk[]>([]);
   const [isDiskListLoading, setIsDiskListLoading] = React.useState(false);
-  const [systemProgress, setSystemProgress] = React.useState<{
+  const [clvmProgress, setClvmProgress] = React.useState<{
     isOpen: boolean;
     title: string;
     phase: ActionProgressPhase;
@@ -201,46 +180,6 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
     setMaintenanceProgress((prev) => ({ ...prev, isOpen: false }));
   };
 
-  const openGlueUpdateModal = () => {
-    setIsGlueUpdateModalOpen(true);
-    setIsOpen(false);
-  };
-
-  const closeGlueUpdateModal = () => {
-    setIsGlueUpdateModalOpen(false);
-  };
-
-  const confirmGlueUpdate = async () => {
-    setIsGlueUpdateModalOpen(false);
-    setGlueUpdateProgress({
-      isOpen: true,
-      phase: "running",
-      message: "전체 호스트 Glue 설정 업데이트를 진행하고 있습니다.",
-    });
-
-    try {
-      await updateGlueConfigAllHosts();
-      setGlueUpdateProgress({
-        isOpen: true,
-        phase: "success",
-        message: "전체 호스트 Glue 설정 업데이트가 완료되었습니다.",
-      });
-    } catch (error) {
-      console.error("glue config update API error:", error);
-      setGlueUpdateProgress({
-        isOpen: true,
-        phase: "error",
-        message: error instanceof Error
-          ? error.message
-          : "전체 호스트 Glue 설정 업데이트에 실패했습니다.",
-      });
-    }
-  };
-
-  const closeGlueUpdateProgressModal = () => {
-    setGlueUpdateProgress((prev) => ({ ...prev, isOpen: false }));
-  };
-
   const openExternalStorageSyncModal = () => {
     setIsExternalStorageSyncModalOpen(true);
     setIsOpen(false);
@@ -317,7 +256,7 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
       setAvailableDisks(inventory);
       setClvmDisks(configured);
     } catch (error) {
-      setSystemProgress({
+      setClvmProgress({
         isOpen: true,
         title: "CLVM 디스크 목록 조회",
         phase: "error",
@@ -336,15 +275,15 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
   const confirmClvmDiskAction = (action: Exclude<ClvmDiskAction, "info">, selectedIds: string[]) => {
     setClvmDiskAction(null);
     const title = action === "add" ? "CLVM 디스크 추가" : "CLVM 디스크 삭제";
-    setSystemProgress({ isOpen: true, title, phase: "running", message: `${title} 작업을 실행하고 있습니다.` });
+    setClvmProgress({ isOpen: true, title, phase: "running", message: `${title} 작업을 실행하고 있습니다.` });
     const request = action === "add"
       ? createClvmDisks(selectedIds)
       : deleteClvmDisks(clvmDisks.filter((disk) => selectedIds.includes(disk.vgName)));
     void request.then(async () => {
       await refresh();
-      setSystemProgress({ isOpen: true, title, phase: "success", message: `${title}가 완료되었습니다.` });
+      setClvmProgress({ isOpen: true, title, phase: "success", message: `${title}가 완료되었습니다.` });
     }).catch((error) => {
-      setSystemProgress({
+      setClvmProgress({
         isOpen: true,
         title,
         phase: "error",
@@ -360,78 +299,6 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
 
   const closeWwnListModal = () => {
     setIsWwnListModalOpen(false);
-  };
-
-  const openAutoShutdownModal = () => {
-    setIsAutoShutdownModalOpen(true);
-    setIsOpen(false);
-  };
-
-  const closeAutoShutdownModal = () => {
-    setIsAutoShutdownModalOpen(false);
-  };
-
-  const confirmAutoShutdown = async () => {
-    setIsAutoShutdownModalOpen(false);
-    const title = "전체 시스템 종료 절차";
-    setSystemProgress({ isOpen: true, title, phase: "running", message: "클라우드센터VM을 정지하고 있습니다." });
-    try {
-      await controlCloudCenterVm("stop");
-      setSystemProgress({ isOpen: true, title, phase: "running", message: "스토리지 클러스터를 유지보수 모드로 전환하고 있습니다." });
-      await updateStorageClusterMaintenanceMode("set");
-      setSystemProgress({ isOpen: true, title, phase: "running", message: "마운트를 확인하고 스토리지센터VM을 정지하고 있습니다." });
-      await runAutoShutdownStep("check_mount");
-      await runAutoShutdownStep("stop_scvms");
-      setSystemProgress({ isOpen: true, title, phase: "running", message: "전체 호스트 종료를 요청하고 있습니다." });
-      await runAutoShutdownStep("shutdown_hosts");
-      setSystemProgress({ isOpen: true, title, phase: "success", message: "전체 호스트에 종료 요청을 전송했습니다." });
-    } catch (error) {
-      setSystemProgress({
-        isOpen: true,
-        title,
-        phase: "error",
-        message: error instanceof Error ? error.message : "전체 시스템 종료 절차에 실패했습니다.",
-      });
-    }
-  };
-
-  const openRemoveCubeHostModal = async () => {
-    setIsOpen(false);
-    try {
-      setClusterHosts(await listGfsHosts());
-      setIsRemoveCubeHostModalOpen(true);
-    } catch (error) {
-      setSystemProgress({
-        isOpen: true,
-        title: "HCI 호스트 제거",
-        phase: "error",
-        message: error instanceof Error ? error.message : "클러스터 호스트 목록 조회에 실패했습니다.",
-      });
-    }
-  };
-
-  const closeRemoveCubeHostModal = () => {
-    setIsRemoveCubeHostModalOpen(false);
-  };
-
-  const confirmRemoveCubeHost = async (hostname: string) => {
-    setIsRemoveCubeHostModalOpen(false);
-    const title = "HCI 호스트 제거";
-    setSystemProgress({ isOpen: true, title, phase: "running", message: `${hostname} 호스트 제거 Job을 시작하고 있습니다.` });
-    try {
-      await removeClusterHost(hostname, (message) => {
-        setSystemProgress({ isOpen: true, title, phase: "running", message });
-      });
-      await refresh();
-      setSystemProgress({ isOpen: true, title, phase: "success", message: `${hostname} 호스트 설정과 클러스터 프로파일을 정리했습니다.` });
-    } catch (error) {
-      setSystemProgress({
-        isOpen: true,
-        title,
-        phase: "error",
-        message: error instanceof Error ? error.message : "Cube 호스트 제거에 실패했습니다.",
-      });
-    }
   };
 
   const closeHealthChecksModal = () => {
@@ -482,14 +349,6 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
                   </DropdownItem>
                 </DropdownGroup>
 
-                <DropdownGroup label="구성" className="ct-status-card__menu-group">
-                  <DropdownItem
-                    onClick={openGlueUpdateModal}
-                  >
-                    전체 호스트 Glue 설정 업데이트
-                  </DropdownItem>
-                </DropdownGroup>
-
                 <DropdownGroup label="외부 스토리지" className="ct-status-card__menu-group">
                   <DropdownItem
                     onClick={openExternalStorageSyncModal}
@@ -524,19 +383,6 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
                     onClick={openWwnListModal}
                   >
                     WWN 목록 조회
-                  </DropdownItem>
-                </DropdownGroup>
-
-                <DropdownGroup label="시스템 관리" className="ct-status-card__menu-group">
-                  <DropdownItem
-                    onClick={openAutoShutdownModal}
-                  >
-                    전체 시스템 자동 종료
-                  </DropdownItem>
-                  <DropdownItem
-                    onClick={openRemoveCubeHostModal}
-                  >
-                    Cube 호스트 제거
                   </DropdownItem>
                 </DropdownGroup>
               </DropdownList>
@@ -616,22 +462,6 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
         onClose={closeHealthChecksModal}
       />
 
-      <ConfirmActionModal
-        isOpen={isGlueUpdateModalOpen}
-        title="전체 호스트 Glue 설정 업데이트"
-        message="전체 호스트 Glue 설정 업데이트를 진행하시겠습니까?"
-        onClose={closeGlueUpdateModal}
-        onConfirm={confirmGlueUpdate}
-      />
-
-      <ActionProgressModal
-        isOpen={glueUpdateProgress.isOpen}
-        title="전체 호스트 Glue 설정 업데이트"
-        phase={glueUpdateProgress.phase}
-        message={glueUpdateProgress.message}
-        onClose={closeGlueUpdateProgressModal}
-      />
-
       <CheckedConfirmActionModal
         isOpen={isExternalStorageSyncModalOpen}
         title="외부 스토리지 동기화"
@@ -675,38 +505,12 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
         onClose={closeWwnListModal}
       />
 
-      <CheckedConfirmActionModal
-        isOpen={isAutoShutdownModalOpen}
-        title="전체 시스템 종료 절차 실행"
-        message="전체 시스템을 '종료' 하시겠습니까?"
-        warning="사전에 각 호스트에 Mount된 볼륨을 작업 수행자가 직접 해제해야 합니다. 해제 후, 아래 볼륨 마운트 해제 확인을 체크하여 계속 진행합니다."
-        checkLabel="볼륨 마운트 해제 확인"
-        onClose={closeAutoShutdownModal}
-        onConfirm={confirmAutoShutdown}
-      />
-
       <ActionProgressModal
-        isOpen={systemProgress.isOpen}
-        title={systemProgress.title}
-        phase={systemProgress.phase}
-        message={systemProgress.message}
-        onClose={() => setSystemProgress((current) => ({ ...current, isOpen: false }))}
-      />
-
-      <SelectActionModal
-        isOpen={isRemoveCubeHostModalOpen}
-        title="HCI 호스트 제거"
-        message="사전 정리를 완료한 호스트를 선택해 주세요. 해당 호스트의 설정과 클러스터 프로파일을 정리합니다."
-        selectLabel="호스트"
-        options={clusterHosts.map((host) => ({
-          value: host.hostname,
-          label: host.address ? `${host.hostname} (${host.address})` : host.hostname,
-        }))}
-        warning="실행 중인 가상머신 이전, 클라우드 호스트 등록 해제, Glue 데이터 이동과 해당 SCVM의 데몬 제거를 먼저 완료해야 합니다. 현재 접속한 호스트는 제거할 수 없습니다."
-        checkLabel="가상머신·클라우드 등록·스토리지 정리를 완료했고 호스트 설정 초기화에 동의합니다."
-        confirmLabel="호스트 제거"
-        onClose={closeRemoveCubeHostModal}
-        onConfirm={confirmRemoveCubeHost}
+        isOpen={clvmProgress.isOpen}
+        title={clvmProgress.title}
+        phase={clvmProgress.phase}
+        message={clvmProgress.message}
+        onClose={() => setClvmProgress((current) => ({ ...current, isOpen: false }))}
       />
     </Card>
   );

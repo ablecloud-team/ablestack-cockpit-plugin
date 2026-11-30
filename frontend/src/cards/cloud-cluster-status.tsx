@@ -12,7 +12,6 @@ import {
   MenuToggle,
 } from "@patternfly/react-core";
 import CloudClusterMigrationModal from "./cloud-cluster-migration-modal";
-import SshPortChangeModal from "./ssh-port-change-modal";
 import { StatusLoadingMessage } from "./status-loading";
 import ActionProgressModal from "../components/common/ActionProgressModal";
 import type { ActionProgressPhase } from "../components/common/ActionProgressModal";
@@ -23,9 +22,7 @@ import {
   controlCloudCenterVm,
   controlCloudClusterPcs,
   fetchCloudClusterStatus,
-  updateCloudCenterMonitoringConfig,
 } from "../services/api/cloud-cluster-status";
-import { runSecurityPatch } from "../services/api/security-patch";
 import {
   DotStatus,
   clusterStatusMeta,
@@ -38,8 +35,7 @@ import "./status-card.scss";
 type CloudClusterConfirmAction =
   | "start"
   | "stop"
-  | "cleanup"
-  | "monitoringConfigUpdate";
+  | "cleanup";
 
 const CLOUD_CLUSTER_ACTIONS: Record<
 CloudClusterConfirmAction,
@@ -57,17 +53,18 @@ CloudClusterConfirmAction,
     title: "클라우드센터 클러스터 클린업",
     message: "클라우드센터 클러스터를 클린업하시겠습니까?",
   },
-  monitoringConfigUpdate: {
-    title: "모니터링센터 수집 정보 업데이트",
-    message: "모니터링센터 수집 정보를 업데이트하시겠습니까?",
-  },
 };
 
-export default function CloudClusterStatus({ pollingEnabled = true, readOnly = false }: { pollingEnabled?: boolean; readOnly?: boolean }) {
+interface CloudClusterStatusProps {
+  pollingEnabled?: boolean;
+  readOnly?: boolean;
+  onReadyChange?: (ready: boolean) => void;
+}
+
+export default function CloudClusterStatus({ pollingEnabled = true, readOnly = false, onReadyChange }: CloudClusterStatusProps) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState<CloudClusterConfirmAction | null>(null);
   const [isMigrationModalOpen, setIsMigrationModalOpen] = React.useState(false);
-  const [isSshPortChangeModalOpen, setIsSshPortChangeModalOpen] = React.useState(false);
   const [actionProgress, setActionProgress] = React.useState<{
     isOpen: boolean;
     title: string;
@@ -102,6 +99,11 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
   const isCloudVmRunning = data.resourceStatus === "실행중";
   const migrationNodes = data.onlineNodes.filter((node) => node !== data.executionNode);
   const currentConfirmAction = confirmAction ? CLOUD_CLUSTER_ACTIONS[confirmAction] : null;
+
+  React.useEffect(() => {
+    onReadyChange?.(isClusterReady);
+    return () => onReadyChange?.(false);
+  }, [isClusterReady, onReadyChange]);
 
   const onSelect = () => setIsOpen(false);
 
@@ -144,14 +146,11 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
       ? () => controlCloudCenterVm("start")
       : action === "stop"
         ? () => controlCloudCenterVm("stop")
-        : action === "cleanup"
-          ? () => controlCloudClusterPcs("cleanup")
-          : updateCloudCenterMonitoringConfig;
+        : () => controlCloudClusterPcs("cleanup");
     const messages = {
       start: ["클라우드센터VM을 시작하고 있습니다.", "클라우드센터VM 시작 요청이 완료되었습니다."],
       stop: ["클라우드센터VM을 정지하고 있습니다.", "클라우드센터VM 정지 요청이 완료되었습니다."],
       cleanup: ["클라우드센터 클러스터를 클린업하고 있습니다.", "클라우드센터 클러스터 클린업이 완료되었습니다."],
-      monitoringConfigUpdate: ["모니터링센터 수집 정보를 업데이트하고 있습니다.", "모니터링센터 수집 정보 업데이트가 완료되었습니다."],
     } as const;
 
     setConfirmAction(null);
@@ -174,32 +173,6 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
       "클라우드센터VM을 마이그레이션하고 있습니다.",
       `클라우드센터VM을 ${targetNode} 노드로 마이그레이션했습니다.`,
       () => controlCloudClusterPcs("move", targetNode)
-    );
-  };
-
-  const openSshPortChangeModal = () => {
-    setIsSshPortChangeModalOpen(true);
-    setIsOpen(false);
-  };
-
-  const closeSshPortChangeModal = () => {
-    setIsSshPortChangeModalOpen(false);
-  };
-
-  const confirmSshPortChange = async (beforePort: string, afterPort: string) => {
-    setIsSshPortChangeModalOpen(false);
-    await runAction(
-      "SSH Port 변경",
-      `SSH Port를 ${beforePort}에서 ${afterPort}(으)로 변경하고 있습니다.`,
-      `SSH Port를 ${afterPort}(으)로 변경했습니다.`,
-      () => runSecurityPatch({
-        targets: ["all"],
-        sshUser: "root",
-        sshPort: Number(beforePort),
-        dryRun: false,
-        portChangeOnly: true,
-        newPort: Number(afterPort),
-      })
     );
   };
 
@@ -267,18 +240,6 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
                     클라우드센터 클러스터 클린업
                   </DropdownItem>
 
-                  <DropdownItem onClick={openSshPortChangeModal}>
-                    SSH Port 변경
-                  </DropdownItem>
-                </DropdownGroup>
-
-                <DropdownGroup label="모니터링" className="ct-status-card__menu-group">
-                  <DropdownItem
-                    isDisabled={!isClusterReady}
-                    onClick={() => openConfirmActionModal("monitoringConfigUpdate")}
-                  >
-                    모니터링센터 수집 정보 업데이트
-                  </DropdownItem>
                 </DropdownGroup>
               </DropdownList>
             </Dropdown>
@@ -330,12 +291,6 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
         nodes={migrationNodes}
         onClose={closeMigrationModal}
         onConfirm={confirmMigration}
-      />
-
-      <SshPortChangeModal
-        isOpen={isSshPortChangeModalOpen}
-        onClose={closeSshPortChangeModal}
-        onConfirm={confirmSshPortChange}
       />
 
       <ActionProgressModal

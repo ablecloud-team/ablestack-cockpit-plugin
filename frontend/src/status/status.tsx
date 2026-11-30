@@ -42,6 +42,7 @@ import { requestCubeApi } from "../services/api/client";
 import { fetchCurrentHostname } from "../services/host";
 import SecurityEvidenceModal from "./security-evidence-modal.tsx";
 import SecurityPatchModal from "./security-patch-modal.tsx";
+import SystemManagementDialogs, { type SystemManagementAction } from "./system-management-dialogs";
 
 import "./status.scss";
 
@@ -71,6 +72,8 @@ export default function StatusPage() {
     const [isSecurityPatchOpen, setIsSecurityPatchOpen] = React.useState(false);
     const [isAblestackUpdateOpen, setIsAblestackUpdateOpen] = React.useState(false);
     const [isSecurityEvidenceOpen, setIsSecurityEvidenceOpen] = React.useState(false);
+    const [systemManagementAction, setSystemManagementAction] = React.useState<SystemManagementAction | null>(null);
+    const [isHostClusterReady, setIsHostClusterReady] = React.useState(false);
     const [isCloudResourceOpen, setIsCloudResourceOpen] = React.useState(false);
     const [isCloudCenterConfigureOpen, setIsCloudCenterConfigureOpen] = React.useState(false);
     const [isCloudCenterConfiguring, setIsCloudCenterConfiguring] = React.useState(false);
@@ -161,6 +164,13 @@ export default function StatusPage() {
             break;
         case "download_config_file":
             setIsConfigFileDownloadOpen(true);
+            break;
+        case "auto_shutdown_system":
+        case "remove_cube_host":
+        case "update_glue_config":
+        case "change_ssh_port":
+        case "update_monitoring_config":
+            setSystemManagementAction(action);
             break;
         case "prepare_cluster_config":
             setIsClusterWizardOpen(true);
@@ -264,6 +274,7 @@ export default function StatusPage() {
                 <CloudClusterStatus
                   key="cloud-cluster"
                   pollingEnabled={deployStatus.polling.cloudCluster.enabled}
+                  onReadyChange={setIsHostClusterReady}
                 />
             );
             cards.push(<GfsDiskStatus key="gfs-disk" pollingEnabled={deployStatus.polling.gfsDisk.enabled} />);
@@ -281,6 +292,7 @@ export default function StatusPage() {
                 <CloudClusterStatus
                   key="cloud-cluster"
                   pollingEnabled={deployStatus.polling.cloudCluster.enabled}
+                  onReadyChange={setIsHostClusterReady}
                 />
             );
             cards.push(<StorageVmStatus key="storage-vm" pollingEnabled={deployStatus.polling.storageVm.enabled} />);
@@ -297,6 +309,7 @@ export default function StatusPage() {
                 <CloudClusterStatus
                   key="cloud-cluster"
                   pollingEnabled={deployStatus.polling.cloudCluster.enabled}
+                  onReadyChange={setIsHostClusterReady}
                 />
             );
             cards.push(<StorageVmStatus key="storage-vm" pollingEnabled={deployStatus.polling.storageVm.enabled} />);
@@ -364,6 +377,7 @@ export default function StatusPage() {
                   onAction={handleDeployAction}
                   onOpenDeployRun={openAllInOneControl}
                   onStatusChange={setDeployStatus}
+                  isHostClusterReady={isHostClusterReady}
                 />
                 </details>
             </PageSection>
@@ -388,6 +402,12 @@ export default function StatusPage() {
             )}
 
             {renderDashboardCards()}
+
+            <SystemManagementDialogs
+              action={systemManagementAction}
+              onClose={() => setSystemManagementAction(null)}
+              onStatusChanged={refreshDeployOverview}
+            />
 
             <ClusterConfigPrepareWizardModal
               isOpen={isClusterWizardOpen}

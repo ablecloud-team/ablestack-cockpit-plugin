@@ -163,8 +163,114 @@ try {
       assert.equal(await page.locator('option[value="run_security_patch"]').count(), 0);
       await menuTrigger.click();
       await securityPatch.waitFor();
-      await page.keyboard.press('Escape');
-      await managementMenu.waitFor({state: 'hidden'});
+      const hasSystemManagement = ['hci', 'filesystem'].includes(product);
+      const hasHostCluster = product !== 'standalone';
+      const glueUpdate = managementMenu.getByRole('menuitem', {name: '전체 호스트 Glue 설정 업데이트', exact: true});
+      const sshPort = managementMenu.getByRole('menuitem', {name: 'SSH 포트 변경', exact: true});
+      const monitoringUpdate = managementMenu.getByRole('menuitem', {name: '모니터링센터 수집 정보 업데이트', exact: true});
+      const shutdown = managementMenu.getByRole('menuitem', {name: '전체 시스템 자동 종료', exact: true});
+      const removeHost = managementMenu.getByRole('menuitem', {name: 'Cube 호스트 제거', exact: true});
+      assert.deepEqual(await managementMenu.getByRole('heading').allTextContents(), [
+        '설정·라이선스', '보안', '업데이트',
+        ...(hasHostCluster ? ['모니터링'] : []),
+        ...(hasSystemManagement ? ['시스템 관리'] : []),
+      ]);
+      assert.equal(await glueUpdate.count(), hasSystemManagement ? 1 : 0);
+      assert.equal(await sshPort.count(), hasHostCluster ? 1 : 0);
+      assert.equal(await monitoringUpdate.count(), hasHostCluster ? 1 : 0);
+      if (hasSystemManagement) {
+        await page.evaluate(() => {
+          window.__responses['/api/v1/cube/gfs/manage'] = {
+            code: 200, val: [{ hostname: 'ablecube2', ablecube: '10.10.12.2' }],
+          };
+        });
+        const requestOffset = await page.evaluate(() => window.__requests.length);
+        await assertReadable(managementMenu.getByRole('heading'), 'management category labels');
+        await shutdown.click();
+        const shutdownDialog = page.getByRole('dialog', {name: '전체 시스템 종료 절차 실행', exact: true});
+        const execute = shutdownDialog.getByRole('button', {name: '실행', exact: true});
+        assert.ok(await execute.isDisabled());
+        await shutdownDialog.getByRole('checkbox', {name: '볼륨 마운트 해제 확인'}).check();
+        assert.ok(await execute.isEnabled());
+        await shutdownDialog.getByRole('button', {name: '취소', exact: true}).click();
+        await shutdownDialog.waitFor({state: 'hidden'});
+        await managementMenu.waitFor({state: 'hidden'});
+
+        await menuTrigger.click();
+        await removeHost.click();
+        const removeDialog = page.getByRole('dialog', {name: 'Cube 호스트 제거', exact: true});
+        await removeDialog.getByRole('combobox', {name: '호스트'}).selectOption({label: 'ablecube2 (10.10.12.2)'});
+        const remove = removeDialog.getByRole('button', {name: '호스트 제거', exact: true});
+        assert.ok(await remove.isDisabled());
+        await removeDialog.getByRole('checkbox').check();
+        assert.ok(await remove.isEnabled());
+        await removeDialog.getByRole('button', {name: '취소', exact: true}).click();
+        await removeDialog.waitFor({state: 'hidden'});
+        await managementMenu.waitFor({state: 'hidden'});
+
+        const storageCard = page.locator('.ct-status-card').filter({hasText: '스토리지센터 클러스터 상태'});
+        await storageCard.getByRole('button', {name: '카드 메뉴 열기'}).click();
+        const storageMenu = page.locator('.ct-status-card__dropdown').filter({hasText: 'WWN 목록 조회'});
+        await storageMenu.getByText('WWN 목록 조회', {exact: true}).waitFor();
+        assert.equal(await storageMenu.getByText('시스템 관리', {exact: true}).count(), 0);
+        assert.equal(await storageMenu.getByText('전체 호스트 Glue 설정 업데이트', {exact: true}).count(), 0);
+        await page.keyboard.press('Escape');
+        await storageMenu.waitFor({state: 'hidden'});
+        const writes = await page.evaluate(offset => window.__requests.slice(offset)
+          .map(({request}) => request).filter(request => request.method === 'POST'), requestOffset);
+        assert.ok(writes.some(request => request.path === '/api/v1/cube/gfs/manage' && request.body.action === 'check-host'));
+        assert.ok(writes.every(request => request.path === '/api/v1/cube/gfs/manage' && request.body.action === 'check-host'),
+          'opening and cancelling system actions only reads the host list');
+      } else {
+        assert.equal(await shutdown.count(), 0);
+        assert.equal(await removeHost.count(), 0);
+        await page.keyboard.press('Escape');
+        await managementMenu.waitFor({state: 'hidden'});
+      }
+      if (hasHostCluster) {
+        const hostCard = page.locator('.ct-status-card').filter({hasText: '인프라 클러스터 상태'});
+        await hostCard.getByRole('button', {name: '카드 메뉴 열기'}).click();
+        const hostMenu = page.locator('.ct-status-card__dropdown').filter({hasText: '클라우드센터 클러스터 클린업'});
+        await hostMenu.waitFor();
+        assert.equal(await hostMenu.getByText(/SSH (포트|Port) 변경|모니터링센터 수집 정보 업데이트/).count(), 0);
+        await page.keyboard.press('Escape');
+        await hostMenu.waitFor({state: 'hidden'});
+      }
+      if (product === 'hci') {
+        const checks = [
+          [glueUpdate, '전체 호스트 Glue 설정 업데이트', '/api/v1/cube/glue/config/update', '전체 호스트 Glue 설정 업데이트가 완료되었습니다.', {action: 'update'}],
+          [sshPort, 'SSH 포트 변경', '/api/v1/cube/security/patch', 'SSH 포트를 10022(으)로 변경했습니다.',
+            {targets: ['all'], ssh_user: 'root', ssh_port: 22, dry_run: false, add_host: false, port_change: true, new_port: 10022}],
+          [monitoringUpdate, '모니터링센터 수집 정보 업데이트', '/api/v1/cube/ccvm/monitoring/config', '모니터링센터 수집 정보 업데이트가 완료되었습니다.', {action: 'update'}],
+        ];
+        for (const [menuItem, title, requestPath, success, body] of checks) {
+          const requestOffset = await page.evaluate(requestPath => {
+            window.__responses[requestPath] = {code: 200};
+            return window.__requests.length;
+          }, requestPath);
+          await ensureOverviewOpen();
+          await menuTrigger.click();
+          await menuItem.click();
+          const dialog = page.getByRole('dialog', {name: title, exact: true});
+          const execute = dialog.getByRole('button', {name: '실행', exact: true});
+          await execute.waitFor();
+          assert.equal(await page.evaluate(({requestOffset, requestPath}) => window.__requests.slice(requestOffset)
+            .filter(({request}) => request.path === requestPath).length, {requestOffset, requestPath}), 0);
+          if (menuItem === sshPort) {
+            assert.ok(await execute.isDisabled());
+            await dialog.getByRole('spinbutton', {name: '현재 SSH 포트'}).fill('22');
+            await dialog.getByRole('spinbutton', {name: '변경할 SSH 포트'}).fill('10022');
+            await dialog.getByRole('checkbox', {name: 'SSH 포트 확인'}).check();
+          }
+          await execute.click();
+          await dialog.getByText(success, {exact: true}).waitFor();
+          await dialog.getByRole('button', {name: '완료', exact: true}).click();
+          await dialog.waitFor({state: 'hidden'});
+          assert.deepEqual(await page.evaluate(({requestOffset, requestPath}) => window.__requests.slice(requestOffset)
+            .map(({request}) => request).filter(request => request.method === 'POST' && request.path === requestPath)
+            .map(request => request.body), {requestOffset, requestPath}), [body]);
+        }
+      }
       for (const missing of ['wall_monitoring_status', 'ccvm_bootstrap_status']) {
         await page.evaluate(missing=>{
           const status=window.__responses['/api/v1/cube/deploy/status'];

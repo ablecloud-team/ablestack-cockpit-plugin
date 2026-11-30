@@ -3,6 +3,7 @@ import React from "react";
 import {
     Button,
     Dropdown,
+    DropdownGroup,
     DropdownItem,
     DropdownList,
     MenuToggle,
@@ -45,6 +46,7 @@ interface DeploymentOverviewProps {
   onAction: (action: string) => void;
   onOpenDeployRun: () => void;
   onStatusChange?: (status: DeployStatusData) => void;
+  isHostClusterReady?: boolean;
   mode?: "ribbon" | "flow";
 }
 
@@ -65,6 +67,9 @@ const MONITORING_CENTER_CONNECT_STAGE = "monitoring_center_connect";
 const SECURITY_PATCH_STAGE = "security_patch";
 const PRODUCT_FLOW_PENDING_STAGE = "product_flow_pending";
 const VERSION_UPDATE_ACTION = "ablestack_update";
+const GLUE_CONFIG_UPDATE_ACTION = "update_glue_config";
+const SSH_PORT_CHANGE_ACTION = "change_ssh_port";
+const MONITORING_CONFIG_UPDATE_ACTION = "update_monitoring_config";
 const SECURITY_EVIDENCE_ACTION = "security_evidence";
 const SECURITY_PATCH_WARNING_KEY = "security_patch_required";
 const STORAGE_CENTER_PRODUCT_TYPES = new Set([
@@ -89,12 +94,15 @@ const ALWAYS_AVAILABLE_ACTIONS = [
     "download_config_file",
     "manage_license",
 ];
-const MANAGEMENT_ACTIONS = new Set([
-    ...ALWAYS_AVAILABLE_ACTIONS,
-    VERSION_UPDATE_ACTION,
-    SECURITY_EVIDENCE_ACTION,
-    "run_security_patch",
-]);
+const SYSTEM_MANAGEMENT_ACTIONS = ["auto_shutdown_system", "remove_cube_host"];
+const MANAGEMENT_GROUPS = [
+    { label: "설정·라이선스", actions: [...ALWAYS_AVAILABLE_ACTIONS, GLUE_CONFIG_UPDATE_ACTION] },
+    { label: "보안", actions: ["run_security_patch", SECURITY_EVIDENCE_ACTION, SSH_PORT_CHANGE_ACTION] },
+    { label: "업데이트", actions: [VERSION_UPDATE_ACTION] },
+    { label: "모니터링", actions: [MONITORING_CONFIG_UPDATE_ACTION] },
+    { label: "시스템 관리", actions: SYSTEM_MANAGEMENT_ACTIONS },
+];
+const MANAGEMENT_ACTIONS = new Set(MANAGEMENT_GROUPS.flatMap((group) => group.actions));
 
 const PRODUCT_LABELS: Record<string, string> = {
     "powerflex": "PowerFlex",
@@ -170,6 +178,11 @@ const ACTION_LABELS: Record<string, string> = {
     run_security_patch: "취약점 조치",
     [SECURITY_EVIDENCE_ACTION]: "보안 증적",
     [VERSION_UPDATE_ACTION]: "ABLESTACK 업데이트",
+    [GLUE_CONFIG_UPDATE_ACTION]: "전체 호스트 Glue 설정 업데이트",
+    [SSH_PORT_CHANGE_ACTION]: "SSH 포트 변경",
+    [MONITORING_CONFIG_UPDATE_ACTION]: "모니터링센터 수집 정보 업데이트",
+    auto_shutdown_system: "전체 시스템 자동 종료",
+    remove_cube_host: "Cube 호스트 제거",
 };
 
 const ACTION_STAGE: Record<string, string> = {
@@ -622,9 +635,16 @@ function securityPatchAction(status: DeployStatusData, isFlowComplete: boolean):
 }
 
 function managementActionsFor(status: DeployStatusData, isFlowComplete: boolean): string[] {
-    return isFlowComplete
-        ? [...ALWAYS_AVAILABLE_ACTIONS, ...securityPatchAction(status, isFlowComplete), SECURITY_EVIDENCE_ACTION, VERSION_UPDATE_ACTION]
-        : ALWAYS_AVAILABLE_ACTIONS;
+    const isClusterPrepared = isTrueStatus(status.raw.licenseStatus) && isTrueStatus(status.raw.clusterConfigStatus);
+    const hasHostCluster = isClusterPrepared && (STORAGE_CENTER_PRODUCT_TYPES.has(status.osType) || status.osType === "ablestack-vm");
+    const hasStorageCluster = hasHostCluster && (status.osType === "ablestack-hci" || status.osType === "ablestack-hci-filesystem");
+
+    return [
+        ...ALWAYS_AVAILABLE_ACTIONS,
+        ...(isFlowComplete ? [...securityPatchAction(status, isFlowComplete), SECURITY_EVIDENCE_ACTION, VERSION_UPDATE_ACTION] : []),
+        ...(hasHostCluster ? [SSH_PORT_CHANGE_ACTION, MONITORING_CONFIG_UPDATE_ACTION] : []),
+        ...(hasStorageCluster ? [GLUE_CONFIG_UPDATE_ACTION, ...SYSTEM_MANAGEMENT_ACTIONS] : []),
+    ];
 }
 
 function connectionActions(status: DeployStatusData): string[] {
@@ -821,6 +841,7 @@ export default function DeploymentOverview({
     onAction,
     onOpenDeployRun,
     onStatusChange,
+    isHostClusterReady = false,
     mode = "flow",
 }: DeploymentOverviewProps) {
     const [statusError, setStatusError] = React.useState("");
@@ -967,7 +988,11 @@ export default function DeploymentOverview({
         ? []
         : visibleActions(data, currentStage).filter((action) =>
             !CONNECTION_ACTIONS.has(action) && !MANAGEMENT_ACTIONS.has(action));
-    const ribbonManagementActions = managementActionsFor(data, isFlowComplete);
+    const ribbonManagementActions = useStatusPlaceholder ? ALWAYS_AVAILABLE_ACTIONS : managementActionsFor(data, isFlowComplete);
+    const ribbonManagementGroups = MANAGEMENT_GROUPS.map(({ label, actions: groupActions }) => ({
+        label,
+        actions: groupActions.filter((action) => ribbonManagementActions.includes(action)),
+    })).filter((group) => group.actions.length > 0);
     const checkedAtLabel = useStatusPlaceholder ? "확인 중" : formatDateTime(data.checkedAt);
     const osVersionLabel = useStatusPlaceholder ? "확인 중" : osVersion;
     const licenseLabel = useStatusPlaceholder ? "확인 중" : licenseStatusLabel(data.raw.licenseStatus);
@@ -1167,13 +1192,14 @@ export default function DeploymentOverview({
                                             ))}
                                         </div>
                                     )}
-                                    {ribbonManagementActions.length > 0 && (
+                                    {ribbonManagementGroups.length > 0 && (
                                         <div className="ct-deploy-ribbon__utility-menu">
                                             <Dropdown
                                               isOpen={isManagementActionsOpen}
                                               onOpenChange={setIsManagementActionsOpen}
                                               onSelect={() => setIsManagementActionsOpen(false)}
                                               className="ct-deploy-management-menu"
+                                              maxMenuHeight="min(28rem, calc(100dvh - 3.5rem))"
                                               popperProps={{
                                                   appendTo: () => document.body,
                                                   direction: "up",
@@ -1194,19 +1220,21 @@ export default function DeploymentOverview({
                                                   </MenuToggle>
                                               )}
                                             >
-                                              <DropdownList>
-                                                {ribbonManagementActions.map((action) => (
-                                                    <DropdownItem
-                                                      key={action}
-                                                      onClick={() => {
-                                                          setIsManagementActionsOpen(false);
-                                                          onAction(action);
-                                                      }}
-                                                    >
-                                                        {ACTION_LABELS[action] ?? action}
-                                                    </DropdownItem>
-                                                ))}
-                                              </DropdownList>
+                                              {ribbonManagementGroups.map(({ label, actions: groupActions }) => (
+                                                  <DropdownGroup key={label} label={label} labelHeadingLevel="h2">
+                                                      <DropdownList>
+                                                          {groupActions.map((action) => (
+                                                              <DropdownItem
+                                                                key={action}
+                                                                isDisabled={action === MONITORING_CONFIG_UPDATE_ACTION && !isHostClusterReady}
+                                                                onClick={() => onAction(action)}
+                                                              >
+                                                                  {ACTION_LABELS[action]}
+                                                              </DropdownItem>
+                                                          ))}
+                                                      </DropdownList>
+                                                  </DropdownGroup>
+                                              ))}
                                             </Dropdown>
                                         </div>
                                     )}
@@ -1338,6 +1366,7 @@ export default function DeploymentOverview({
                                     <Button
                                       key={action}
                                       variant="primary"
+                                      isDisabled={action === MONITORING_CONFIG_UPDATE_ACTION && !isHostClusterReady}
                                       onClick={() => onAction(action)}
                                     >
                                         {ACTION_LABELS[action] ?? action}

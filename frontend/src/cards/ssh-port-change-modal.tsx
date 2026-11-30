@@ -1,4 +1,4 @@
-// SSH Port 변경 입력 및 확인 모달입니다.
+// SSH 포트 변경 입력 및 확인 모달입니다.
 import React from "react";
 import {
   Alert,
@@ -53,13 +53,13 @@ export default function SshPortChangeModal({
       isOpen={isOpen}
       onClose={onClose}
       variant="small"
-      aria-label="SSH Port 변경"
+      aria-label="SSH 포트 변경"
       className="ct-action-confirm-modal"
     >
-      <ModalHeader title="SSH Port 변경" />
+      <ModalHeader title="SSH 포트 변경" />
       <ModalBody>
         <div className="ct-action-confirm-modal__body">
-          <Content component="p">SSH Port를 변경하시겠습니까?</Content>
+          <Content component="p">SSH 포트를 변경하시겠습니까?</Content>
           <label className="ct-action-confirm-modal__field">
             <span>현재 SSH 포트</span>
             <input
@@ -88,10 +88,10 @@ export default function SshPortChangeModal({
               checked={isChecked}
               onChange={(event) => setIsChecked(event.currentTarget.checked)}
             />
-            <span>SSH Port 확인</span>
+            <span>SSH 포트 확인</span>
           </label>
           {errorMessage && (
-            <Alert isInline variant="danger" title="SSH Port 변경 실패">
+            <Alert isInline variant="danger" title="SSH 포트 변경 실패">
               {errorMessage}
             </Alert>
           )}

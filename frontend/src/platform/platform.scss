@@ -20,6 +20,13 @@ body { background: var(--pf-t--global--background--color--primary--default); }
 .ct-cluster-management-network-field .pf-v6-c-form__group-label-help { flex-shrink: 0; }
 .ct-deploy-management-toggle { min-inline-size: 7.5rem; border-radius: 999px; }
 .ct-deploy-management-menu { min-inline-size: 13.5rem; max-inline-size: calc(100vw - 1.5rem); border-radius: .5rem; }
+.ct-deploy-management-menu .pf-v6-c-menu__group + .pf-v6-c-menu__group {
+  border-block-start: 1px solid var(--pf-t--global--border--color--default);
+}
+.ct-deploy-management-menu .pf-v6-c-menu__group-title {
+  color: var(--pf-t--global--text--color--subtle);
+  font-weight: 600;
+}
 .ct-deploy-management-menu .pf-v6-c-menu__item { min-block-size: 2.5rem; }
 .ct-local-dashboard { display: grid; align-content: start; gap: 1rem; }
 .ct-local-dashboard__header { row-gap: .5rem; }
