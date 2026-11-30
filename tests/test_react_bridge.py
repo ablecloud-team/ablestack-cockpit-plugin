@@ -57,10 +57,24 @@ class ReactBridgeTests(unittest.TestCase):
         return bridge.route({'path': path, 'method': method, 'body': body or {}})
 
     def test_vm_reads_use_existing_collector(self):
-        with patch.object(bridge, 'tool', return_value={'code': 200, 'val': {'scvm_status': 'running'}}) as tool:
+        with patch.object(bridge, 'command', side_effect=['scvm\n', 'shut off\n']), \
+             patch.object(bridge, 'tool', return_value={'code': 200, 'val': {'scvm_status': 'HEALTH_ERR', 'cpu': '8'}}) as tool:
             response = self.request('/api/v1/cube/scvm/status')
-        self.assertEqual(response['data']['scvm_status'], 'running')
+        self.assertEqual(response['data'], {'scvm_status': 'shut off', 'cpu': '8'})
         tool.assert_called_once_with('scvm_status/scvm_status_detail.py', ['detail'])
+
+    def test_scvm_redeployment_requires_confirmed_absence(self):
+        path = '/api/v1/cube/scvm/status'
+        for backup in (None, Path('scvm.xml')):
+            with self.subTest(backup=backup), patch.object(bridge, 'command', return_value='another-vm\n'), \
+                 patch.object(bridge, 'tool') as tool, patch.object(bridge, 'saved_scvm_xml', return_value=backup):
+                self.assertEqual(self.request(path)['data'],
+                                 {'scvm_status': 'not deployed', 'restore_available': backup is not None})
+            tool.assert_not_called()
+        with patch.object(bridge, 'command', side_effect=RuntimeError('libvirt unavailable')), \
+             patch.object(bridge, 'saved_scvm_xml') as saved, self.assertRaisesRegex(RuntimeError, 'libvirt unavailable'):
+            self.request(path)
+        saved.assert_not_called()
 
     def test_license_status_preserves_active_license_with_empty_oem(self):
         response = {'code': '200', 'val': {'status': 'active', 'oem': None, 'expired': '9999-12-31'}}

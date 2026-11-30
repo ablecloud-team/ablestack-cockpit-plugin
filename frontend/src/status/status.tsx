@@ -62,7 +62,7 @@ export default function StatusPage() {
     const [centerKind, setCenterKind] = React.useState<'scvm' | 'ccvm'>('ccvm');
     React.useEffect(() => { fetchCurrentHostname().then(setHostname).catch(() => undefined); }, []);
     const [isClusterWizardOpen, setIsClusterWizardOpen] = React.useState(false);
-    const [isStorageVmWizardOpen, setIsStorageVmWizardOpen] = React.useState(false);
+    const [storageVmDeployMode, setStorageVmDeployMode] = React.useState<"initial" | "fresh" | "restore-unavailable" | null>(null);
     const [isCloudVmWizardOpen, setIsCloudVmWizardOpen] = React.useState(false);
     const [isMonitoringWizardOpen, setIsMonitoringWizardOpen] = React.useState(false);
     const [isGfsWizardOpen, setIsGfsWizardOpen] = React.useState(false);
@@ -176,7 +176,7 @@ export default function StatusPage() {
             setIsClusterWizardOpen(true);
             break;
         case "deploy_storage_vm":
-            setIsStorageVmWizardOpen(true);
+            setStorageVmDeployMode("initial");
             break;
         case "configure_storage_vm":
             setCenterKind('scvm');
@@ -295,7 +295,8 @@ export default function StatusPage() {
                   onReadyChange={setIsHostClusterReady}
                 />
             );
-            cards.push(<StorageVmStatus key="storage-vm" pollingEnabled={deployStatus.polling.storageVm.enabled} />);
+            cards.push(<StorageVmStatus key="storage-vm" pollingEnabled={deployStatus.polling.storageVm.enabled}
+              onDeploy={(restoreUnavailable) => setStorageVmDeployMode(restoreUnavailable ? "restore-unavailable" : "fresh")} />);
             cards.push(<CloudVmStatus key="cloud-vm" pollingEnabled={deployStatus.polling.cloudVm.enabled} />);
             addGfsCards();
         } else {
@@ -312,7 +313,8 @@ export default function StatusPage() {
                   onReadyChange={setIsHostClusterReady}
                 />
             );
-            cards.push(<StorageVmStatus key="storage-vm" pollingEnabled={deployStatus.polling.storageVm.enabled} />);
+            cards.push(<StorageVmStatus key="storage-vm" pollingEnabled={deployStatus.polling.storageVm.enabled}
+              onDeploy={(restoreUnavailable) => setStorageVmDeployMode(restoreUnavailable ? "restore-unavailable" : "fresh")} />);
             cards.push(<CloudVmStatus key="cloud-vm" pollingEnabled={deployStatus.polling.cloudVm.enabled} />);
         }
 
@@ -395,8 +397,10 @@ export default function StatusPage() {
             />
 
             <StorageVmDeployWizardModal
-              isOpen={isStorageVmWizardOpen}
-              onClose={() => { setIsStorageVmWizardOpen(false); refreshDeployOverview(); }}
+              isOpen={storageVmDeployMode !== null}
+              missingOnly={storageVmDeployMode === "fresh" || storageVmDeployMode === "restore-unavailable"}
+              restoreUnavailable={storageVmDeployMode === "restore-unavailable"}
+              onClose={() => { setStorageVmDeployMode(null); refreshDeployOverview(); }}
             />
 
             <CloudVmDeployWizardModal

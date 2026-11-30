@@ -118,6 +118,12 @@ export function controlStorageVm(action: "start" | "stop" | "delete"): Promise<A
   return post("/api/v1/cube/scvm/lifecycle", { action }, "스토리지센터VM 제어에 실패했습니다.");
 }
 
+export async function restoreStorageVm(): Promise<"restored" | "no-backup"> {
+  const response = await post("/api/v1/cube/scvm/lifecycle", { action: "restore" }, "스토리지센터 VM 복구에 실패했습니다.");
+  const result = valueOf(response);
+  return isRecord(result) && result.restore_available === false ? "no-backup" : "restored";
+}
+
 export function updateStorageVmResources(cpu: string, memory: string): Promise<ApiRecord> {
   return post(
     "/api/v1/cube/scvm/lifecycle",

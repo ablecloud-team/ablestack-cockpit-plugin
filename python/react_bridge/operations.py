@@ -305,7 +305,7 @@ def dispatch(a, request, reporter=None):
             return flag(a, 'bootstrap', 'gfs_configure', all_hosts=True)
         raise ValueError('지원하지 않는 설정 변경입니다.')
     if path == 'scvm/lifecycle':
-        args = [choice(action, ('start', 'stop', 'delete', 'resource'))]
+        args = [choice(action, ('start', 'stop', 'delete', 'resource', 'restore'))]
         if action == 'resource':
             args += ['--cpu', number(body['cpu']), '--memory', number(body['memory'])]
         result = checked(a, 'scvm_status/scvm_status_update.py', args)

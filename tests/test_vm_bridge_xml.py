@@ -15,6 +15,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import uuid
 import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[1]
@@ -96,7 +97,7 @@ class VmBridgeXmlTests(unittest.TestCase):
         functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                      and node.name in (create, "generateMacAddress", "generateDecToHex", "isNonRotationalDisk")]
         namespace = {"os": SimpleNamespace(system=self.system), "fileinput": fileinput, "sys": sys,
-                     "random": random, "Path": Path, "pluginpath": str(self.root), "os_type": cluster_type,
+                     "random": random, "uuid": uuid, "Path": Path, "pluginpath": str(self.root), "os_type": cluster_type,
                      "createReturn": lambda **kwargs: kwargs}
         exec(compile(ast.Module(body=functions, type_ignores=[]), name + "-xml.py", "exec"), namespace)
         if name == 'scvm':
@@ -114,6 +115,54 @@ class VmBridgeXmlTests(unittest.TestCase):
         self.result = result["val"]
         filename = "ccvm-temp.xml" if name == "ccvm" else "scvm.xml"
         return ET.parse(self.root / "tools/vmconfig" / name / filename).getroot()
+
+    def test_fresh_scvm_xml_uses_only_the_system_disk_and_new_firmware_state(self):
+        first = self.render("scvm", disk_type="none")
+        second = self.render("scvm", disk_type="none")
+        self.assertEqual([disk.find("source").get("file") for disk in first.findall("devices/disk[@device='disk']")],
+                         ["/var/lib/libvirt/images/scvm.qcow2"])
+        self.assertFalse(first.findall("devices/disk[@device='lun']"))
+        self.assertFalse(first.findall("devices/hostdev"))
+        self.assertTrue(first.findtext("os/nvram").startswith("/var/lib/libvirt/qemu/nvram/scvm-"))
+        self.assertNotEqual(first.findtext("os/nvram"), second.findtext("os/nvram"))
+
+    def test_scvm_lifecycle_preserves_the_saved_definition_and_returns_a_distinct_missing_backup_result(self):
+        tree = ast.parse((REPO / "python/scvm_status/scvm_status_update.py").read_text())
+        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in
+                     ("scvm_is_defined", "deleteStorageVM", "restoreStorageVM", "require_stopped_scvm")]
+        definition = "<domain><name>scvm</name></domain>"
+        saved_xml = self.root / "tools/vmconfig/scvm/scvm.xml"
+        virsh = Mock(side_effect=["scvm\n", "shut off\n", definition, "", ""])
+        saved_scvm_xml = Mock(return_value=None)
+        namespace = {"Path": Path, "pluginpath": str(self.root), "tempfile": tempfile, "json": json,
+                     "createReturn": lambda **value: json.dumps(value), "virsh": virsh,
+                     "saved_scvm_xml": saved_scvm_xml, "parse_domain": numa.parse_domain,
+                     "reserve_scvm_hugepages": lambda _domain: nullcontext(), "ParseError": ET.ParseError}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), "scvm_status_update.py", "exec"), namespace)
+
+        def execute(action):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                namespace[action]()
+            return json.loads(output.getvalue())
+
+        self.assertEqual(execute("deleteStorageVM")["code"], 200)
+        self.assertEqual(saved_xml.read_text(), definition)
+        virsh.assert_any_call("undefine", "scvm", "--keep-nvram")
+
+        virsh.reset_mock(side_effect=True)
+        virsh.return_value = ""
+        self.assertEqual(execute("deleteStorageVM")["code"], 500)
+        virsh.assert_called_once_with("list", "--all", "--name")
+
+        virsh.reset_mock()
+        self.assertEqual(execute("restoreStorageVM")["val"], {"restore_available": False})
+        virsh.assert_called_once_with("list", "--all", "--name")
+
+        saved_scvm_xml.return_value = saved_xml
+        self.assertTrue(execute("restoreStorageVM")["val"])
+        virsh.assert_any_call("define", "--validate", str(saved_xml))
+        virsh.assert_any_call("start", "scvm")
 
     def test_ccvm_linux_bridges_do_not_require_pass_through_filter_chains(self):
         root = self.render("ccvm")

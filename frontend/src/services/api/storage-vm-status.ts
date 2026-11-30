@@ -2,6 +2,7 @@ import { requestCubeApi } from "./client";
 
 export interface StorageVmStatusData {
   vmStatus: string;
+  restoreAvailable: boolean;
   cpu: string;
   memory: string;
   rootDiskSize: string;
@@ -29,6 +30,7 @@ interface CidrAddress {
 
 export const STORAGE_VM_STATUS_FALLBACK: StorageVmStatusData = {
   vmStatus: "N/A",
+  restoreAvailable: false,
   cpu: "N/A",
   memory: "N/A",
   rootDiskSize: "N/A",
@@ -142,6 +144,7 @@ function mapScvmStatus(data: Record<string, unknown>): StorageVmStatusData {
 
   return {
     vmStatus: normalizeVmStatus(readString(data, "scvm_status")),
+    restoreAvailable: data.restore_available === true,
     cpu: formatCpu(readString(data, "vcpu")),
     memory: readString(data, "memory") ?? "N/A",
     rootDiskSize: formatRootDisk(data),

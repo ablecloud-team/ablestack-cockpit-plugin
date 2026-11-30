@@ -295,6 +295,39 @@ class OperationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '완료되지 않았습니다'):
             workflows.deploy(a, {'only': ['system_profile']}, reporter)
 
+    def test_fresh_scvm_deploy_targets_only_the_missing_local_vm_without_data_disks(self):
+        a = adapter()
+        a.vm_state.return_value = 'not deployed'
+        definition = {'cpu': 8, 'memory': 16, 'disk_type': 'disk_passthrough',
+                      'disk_passthrough_list': ['/dev/disk/by-id/previous-disk'],
+                      'management_network_bridge': 'bridge0', 'storage_traffic_network_type': 'bridge',
+                      'server_network_bridge': 'storage0', 'replication_network_bridge': 'replica0'}
+        with patch.object(workflows.socket, 'gethostname', return_value='cube1.example'), \
+             patch.object(workflows, 'cloudinit') as cloudinit:
+            workflows.scvm_prepare(a, {'cube1': definition}, {'cube1': {'hostname': 'scvm2'}}, missing_only=True)
+            cloudinit.assert_called_once_with(a, 'scvm', {}, 'cube1')
+            a.vm_state.assert_called_once_with('scvm')
+            xml, setup = a.tool.call_args_list
+            self.assertEqual(xml.args[0], 'vm/create_scvm_xml.py')
+            self.assertIn('none', xml.args[1])
+            self.assertNotIn('--disk-passthrough-list', xml.args[1])
+            self.assertEqual(setup.args, ('vm/setup_storage_vm.py', ['--missing-only']))
+            self.assertIsNone(setup.kwargs['target'])
+
+            a.tool.reset_mock()
+            with self.assertRaisesRegex(ValueError, '현재 호스트'):
+                workflows.scvm_prepare(a, {'cube2': definition}, missing_only=True)
+            a.vm_state.return_value = 'shut off'
+            with self.assertRaisesRegex(ValueError, '이미 등록'):
+                workflows.scvm_prepare(a, {'cube1': definition}, missing_only=True)
+            a.tool.assert_not_called()
+
+    def test_fresh_scvm_deploy_cannot_run_cluster_bootstrap(self):
+        a = adapter()
+        with self.assertRaisesRegex(ValueError, '새 스토리지센터 VM'):
+            workflows.deploy(a, {'only': ['scvm_prepare', 'scvm_bootstrap'], 'scvm_missing_only': True}, Mock())
+        a.tool.assert_not_called()
+
     def test_vm_disk_passthrough_still_uses_current_xml_generator(self):
         a = adapter()
         definition = {'cpu': 8, 'memory': 16, 'disk_type': 'disk_passthrough',

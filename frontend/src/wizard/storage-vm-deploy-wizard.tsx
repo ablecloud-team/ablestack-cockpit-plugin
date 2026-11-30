@@ -75,6 +75,8 @@ interface ClusterHostRow {
 
 interface StorageVmDeployWizardModalProps {
   isOpen: boolean;
+  missingOnly?: boolean;
+  restoreUnavailable?: boolean;
   onClose: () => void;
 }
 
@@ -107,6 +109,8 @@ const requireIpv4OrCidr = (value: string, label: string) => {
 
 export default function StorageVmDeployWizardModal({
   isOpen,
+  missingOnly = false,
+  restoreUnavailable = false,
   onClose,
 }: StorageVmDeployWizardModalProps) {
   const [cpu, setCpu] = React.useState(DEFAULT_CPU);
@@ -295,7 +299,7 @@ export default function StorageVmDeployWizardModal({
   }, [isOpen]);
 
   React.useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || missingOnly) return;
 
     let isActive = true;
 
@@ -332,7 +336,7 @@ export default function StorageVmDeployWizardModal({
     return () => {
       isActive = false;
     };
-  }, [diskMode, isOpen, diskInventoryRevision]);
+  }, [diskMode, isOpen, missingOnly, diskInventoryRevision]);
 
   React.useEffect(() => {
     if (!isOpen || hostsFileMode !== "existing") return;
@@ -360,7 +364,12 @@ export default function StorageVmDeployWizardModal({
           setHosts(profileHosts);
           setHostCount(Math.max(3, profileHosts.length));
         }
-		const currentProfileHost = profile.hosts.find((host) => host.hostname === currentHostname) ?? profile.hosts[0];
+        const currentProfileHost = profile.hosts.find((host) => host.hostname === currentHostname)
+          ?? (missingOnly ? undefined : profile.hosts[0]);
+        if (missingOnly && currentHostname && !currentProfileHost) {
+          setClusterConfigLoadError("클러스터 구성 파일에서 현재 호스트를 찾을 수 없습니다.");
+          return;
+        }
         if (currentProfileHost) {
           setScvmHostname(`scvm${currentProfileHost.index || "1"}`);
           setMgmtIp(withCidr(currentProfileHost.scvmMngt, profile.managementCidr));
@@ -390,7 +399,7 @@ export default function StorageVmDeployWizardModal({
     return () => {
       isActive = false;
     };
-  }, [currentHostname, hostsFileMode, isOpen]);
+  }, [currentHostname, hostsFileMode, isOpen, missingOnly]);
 
   const updateHost = (index: number, key: keyof ClusterHostRow, value: string) => {
     setHosts((prev) => prev.map((host, hostIndex) => (
@@ -475,12 +484,16 @@ export default function StorageVmDeployWizardModal({
   };
 
   const validateStorageVmDeploy = () => {
+    if (missingOnly && !currentHostname) return "현재 호스트 이름을 확인하지 못했습니다.";
+    if (missingOnly && !clusterConfigLoaded && !clusterConfigLoadError) return "현재 호스트의 네트워크 설정을 확인하고 있습니다.";
     if (!cpu) return "CPU를 입력해주세요.";
     if (!memory) return "Memory를 입력해주세요.";
-    if (diskLoadState === "error") return `디스크 정보를 확인해주세요. ${diskLoadError}`;
-    if (selectedDisks.length === 0) return "디스크를 입력해주세요.";
-    if (selectedDisks.some((value) => !currentDiskOptions.some((option) => option.value === value && !option.isDisabled))) {
-      return "선택할 수 있는 디스크를 다시 확인해주세요.";
+    if (!missingOnly) {
+      if (diskLoadState === "error") return `디스크 정보를 확인해주세요. ${diskLoadError}`;
+      if (selectedDisks.length === 0) return "디스크를 입력해주세요.";
+      if (selectedDisks.some((value) => !currentDiskOptions.some((option) => option.value === value && !option.isDisabled))) {
+        return "선택할 수 있는 디스크를 다시 확인해주세요.";
+      }
     }
     if (nicLoadState === "error") return `NIC 정보를 확인해주세요. ${nicLoadError}`;
     if (!mgmtBridge) return "관리 NIC용 Bridge를 입력해주세요.";
@@ -569,10 +582,10 @@ export default function StorageVmDeployWizardModal({
 		const xmlRequest = {
 			cpu: Number(cpu),
 			memory: Number(memory),
-			disk_type: diskMode === "rp" ? "raid_passthrough" : diskMode === "dp" ? "disk_passthrough" : "lun_passthrough",
-			...(diskMode === "rp"
-				? { raid_passthrough_list: selectedDisks }
-				: diskMode === "dp" ? { disk_passthrough_list: selectedDisks } : { lun_passthrough_list: selectedDisks }),
+			...(missingOnly ? { disk_type: "none" }
+				: diskMode === "rp" ? { disk_type: "raid_passthrough", raid_passthrough_list: selectedDisks }
+				: diskMode === "dp" ? { disk_type: "disk_passthrough", disk_passthrough_list: selectedDisks }
+				: { disk_type: "lun_passthrough", lun_passthrough_list: selectedDisks }),
 			management_network_bridge: mgmtBridge,
 			storage_traffic_network_type: storageTrafficMode === "np"
 				? "nic_passthrough"
@@ -597,13 +610,14 @@ export default function StorageVmDeployWizardModal({
 			mode: "partial",
 			only: ["scvm_prepare"],
 			target_hostnames: [hostKey],
-			join_existing_scvm_cluster: isAdditionalHost,
-			update_system_profile: !isAdditionalHost,
+			join_existing_scvm_cluster: isAdditionalHost || missingOnly,
+			update_system_profile: !isAdditionalHost && !missingOnly,
+			...(missingOnly ? { scvm_missing_only: true } : {}),
 			scvm_by_host: { [hostKey]: xmlRequest },
-			scvm_cloudinit_by_host: { [hostKey]: {
+			...(missingOnly ? {} : { scvm_cloudinit_by_host: { [hostKey]: {
 				hostname: scvmHostname, mgmt_ip: mgmtIp, mgmt_gw: mgmtGateway, dns: mgmtDns,
 				pn_ip: storageIp, cn_ip: replicaIp,
-			} },
+			} } }),
 		};
 	};
 
@@ -765,7 +779,9 @@ export default function StorageVmDeployWizardModal({
               </Title>
               <Content className="ct-storage-vm-wizard__subtitle">
                 <Content component="p">
-                  현재 호스트에 ABLESTACK 스토리지센터 클러스터를 구성하기 위해 스토리지 가상머신 배포를 단계별로 실행합니다.
+                  {missingOnly
+                    ? "현재 호스트에 새 스토리지센터 VM을 배포합니다."
+                    : "현재 호스트에 ABLESTACK 스토리지센터 클러스터를 구성하기 위해 스토리지 가상머신 배포를 단계별로 실행합니다."}
                 </Content>
               </Content>
             </div>
@@ -782,14 +798,16 @@ export default function StorageVmDeployWizardModal({
       >
         <WizardStep name="개요" id="storage-vm-overview">
           <div className="ct-storage-vm-wizard__content">
+            {restoreUnavailable && <Alert isInline variant="info" title="복구에 필요한 VM 설정 또는 시스템 디스크를 찾을 수 없어 새 VM 배포로 진행합니다." />}
             <Content>
               <Content component="p">
-                스토리지 가상머신 배포 마법사는 현재 호스트에 스토리지를 구성하고 컨트롤할 수 있는 스토리지 가상머신의 속성을 설정하고 배포합니다.
-                스토리지 가상머신을 배포하기 위해서는 다음의 정보가 필요합니다.
+                {missingOnly
+                  ? "새 스토리지센터 VM은 기본 시스템 이미지로 시작합니다. 데이터 디스크는 연결하지 않습니다."
+                  : "현재 호스트에 스토리지 가상머신을 배포하려면 다음 정보가 필요합니다."}
               </Content>
               <Content component="ul">
                 <Content component="li">가상머신의 컴퓨트 정보</Content>
-                <Content component="li">가상머신에 연결할 스토리지용 디스크 정보</Content>
+                {!missingOnly && <Content component="li">가상머신에 연결할 스토리지용 디스크 정보</Content>}
                 <Content component="li">네트워크 트래픽 처리를 위한 NIC 정보</Content>
                 <Content component="li">호스트 NIC 설정 및 가상머신 네트워크 정보</Content>
               </Content>
@@ -861,13 +879,14 @@ export default function StorageVmDeployWizardModal({
                 </Alert>
               </div>
             </WizardStep>,
-            <WizardStep name="디스크 초기화" id="storage-vm-disk-initialize" key="storage-vm-disk-initialize">
-              <div className="ct-storage-vm-wizard__content">
-                <StorageDiskPreparation ref={diskPreparation} isActive={isOpen && activeStepId === "storage-vm-disk-initialize"}
-                  onStatus={onDiskPreparationStatus} onContinue={continueAfterDiskPreparation} />
-              </div>
-            </WizardStep>,
-            <WizardStep name="디스크" id="storage-vm-disk" key="storage-vm-disk" isDisabled={!diskPreparationPassed}>
+            ...(!missingOnly ? [
+              <WizardStep name="디스크 초기화" id="storage-vm-disk-initialize" key="storage-vm-disk-initialize">
+                <div className="ct-storage-vm-wizard__content">
+                  <StorageDiskPreparation ref={diskPreparation} isActive={isOpen && activeStepId === "storage-vm-disk-initialize"}
+                    onStatus={onDiskPreparationStatus} onContinue={continueAfterDiskPreparation} />
+                </div>
+              </WizardStep>,
+              <WizardStep name="디스크" id="storage-vm-disk" key="storage-vm-disk" isDisabled={!diskPreparationPassed}>
               <div className="ct-storage-vm-wizard__content">
                 <Content>
                   <Content component="p">
@@ -956,7 +975,8 @@ export default function StorageVmDeployWizardModal({
                   </Content>
                 </Alert>
               </div>
-            </WizardStep>,
+              </WizardStep>,
+            ] : []),
             <WizardStep name="네트워크" id="storage-vm-network" key="storage-vm-network">
               <div className="ct-storage-vm-wizard__content">
                 <Content>
@@ -1306,7 +1326,7 @@ export default function StorageVmDeployWizardModal({
 	                      <DescriptionListGroup>
 	                        <DescriptionListTerm>Data Disk</DescriptionListTerm>
 	                        <DescriptionListDescription>
-	                          {selectedDiskLabels.length > 0
+	                          {missingOnly ? "연결하지 않음" : selectedDiskLabels.length > 0
 	                            ? selectedDiskLabels.map((disk) => `${diskModeLabel} : ${disk}`).join("\n")
 	                            : "미입력"}
 	                        </DescriptionListDescription>
@@ -1402,7 +1422,7 @@ export default function StorageVmDeployWizardModal({
 	            <div className="ct-storage-vm-wizard__status-list">
 			  <div className={wizardStatusRowClass(deployStepStatus("scvm_prepare"))}>
 				<WizardStepStatusLabel status={deployStepStatus("scvm_prepare")} />
-				<span className="ct-wizard-status-row__text">스토리지센터 가상머신 초기화 작업</span>
+				<span className="ct-wizard-status-row__text">{missingOnly ? "현재 호스트의 VM 등록 여부 확인" : "스토리지센터 가상머신 초기화 작업"}</span>
               </div>
 			  <div className={wizardStatusRowClass(deployStepStatus("scvm_prepare"))}>
 				<WizardStepStatusLabel status={deployStepStatus("scvm_prepare")} />
@@ -1427,20 +1447,26 @@ export default function StorageVmDeployWizardModal({
         <WizardStep name="완료" id="storage-vm-finish">
           <div className="ct-storage-vm-wizard__content">
             <Content>
-              <Content component="p">
-                스토리지 가상머신을 배포 완료하였습니다. 다음의 내용을 참고하여 배포된 스토리지 가상머신을 이용해
-                스토리지 클러스터를 구성해야 합니다.
-              </Content>
-              <Content component="ul">
-                <Content component="li">모든 호스트에 스토리지센터 가상머신을 배포 완료 했는지 확인합니다.</Content>
-                <Content component="li">스토리지센터 접속 방법: https://ip:9090</Content>
-                <Content component="li">스토리지센터에 접속하여 스토리지 클러스터를 구성하십시오.</Content>
-              </Content>
-              <Content component="p">
-				{isAdditionalHost
-				  ? "신규 SCVM 배포가 완료되었습니다. 스토리지센터에서 기존 Glue 클러스터에 호스트를 추가하십시오."
-				  : "초기 SCVM 배포가 완료되었습니다. 스토리지센터 구성 단계에서 Glue 클러스터를 구성하십시오."}
-              </Content>
+              {missingOnly ? (
+                <Content component="p">현재 호스트에 새 스토리지센터 VM이 배포되었습니다.</Content>
+              ) : (
+                <>
+                  <Content component="p">
+                    스토리지 가상머신을 배포 완료하였습니다. 다음의 내용을 참고하여 배포된 스토리지 가상머신을 이용해
+                    스토리지 클러스터를 구성해야 합니다.
+                  </Content>
+                  <Content component="ul">
+                    <Content component="li">모든 호스트에 스토리지센터 가상머신을 배포 완료 했는지 확인합니다.</Content>
+                    <Content component="li">스토리지센터 접속 방법: https://ip:9090</Content>
+                    <Content component="li">스토리지센터에 접속하여 스토리지 클러스터를 구성하십시오.</Content>
+                  </Content>
+                  <Content component="p">
+                    {isAdditionalHost
+                      ? "신규 SCVM 배포가 완료되었습니다. 스토리지센터에서 기존 Glue 클러스터에 호스트를 추가하십시오."
+                      : "초기 SCVM 배포가 완료되었습니다. 스토리지센터 구성 단계에서 Glue 클러스터를 구성하십시오."}
+                  </Content>
+                </>
+              )}
               <Content component="p">마법사를 종료하려면 화면 상단의 닫기 버튼을 클릭하십시오.</Content>
             </Content>
           </div>

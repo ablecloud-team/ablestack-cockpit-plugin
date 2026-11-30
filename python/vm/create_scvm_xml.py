@@ -14,6 +14,7 @@ import sys
 import fileinput
 import random
 import os
+import uuid
 from pathlib import Path
 import sh
 
@@ -38,7 +39,7 @@ def createArgumentParser():
     parser.add_argument('-m', '--memory', metavar='[memory gb]', type=int, help='input Value to memory GB', required=True)
 
     #--disk-type { raid_passthrough or disk_passthrough or lun_passthrough }            | 1택, 선택, 필수
-    parser.add_argument('-dt', '--disk-type', metavar='[raid_passthrough or disk_passthrough or lun_passthrough]', choices=['raid_passthrough', 'disk_passthrough', 'lun_passthrough'], type=str, help='storage center VM disk type choice', required=True)
+    parser.add_argument('-dt', '--disk-type', metavar='[raid_passthrough or disk_passthrough or lun_passthrough]', choices=['raid_passthrough', 'disk_passthrough', 'lun_passthrough', 'none'], type=str, help='storage center VM disk type choice', required=True)
 
     #--raid-passthrough-list raid1 raid2                                    | 다중선택, 조건부 필수 (disk-type가 raid_passthrough 일 경우)
     parser.add_argument('-rpl', '--raid-passthrough-list', metavar='[raid pci]', type=str, nargs='+', help='input Value to raid pic list')
@@ -152,6 +153,9 @@ def createScvmXml(args):
                     line = line.replace('<!--memory-->', str(args.memory))
                 elif '<!--cpu-->' in line:
                     line = line.replace('<!--cpu-->', str(args.cpu))
+                elif args.disk_type == 'none' and '<nvram>' in line:
+                    nvram_path = f"/var/lib/libvirt/qemu/nvram/scvm-{uuid.uuid4().hex}_VARS.fd"
+                    line = f"    <nvram>{nvram_path}</nvram>\n"
                 elif '<!--disk_passthrough_iothreads-->' in line:
                     line = line.replace('<!--disk_passthrough_iothreads-->',
                                         "<iothreads>1</iothreads>" if args.disk_type == 'disk_passthrough' else '')

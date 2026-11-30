@@ -383,9 +383,8 @@ function isStageDone(stage: string, status: DeployStatusData): boolean {
     case "cluster_prepare":
         return isTrueStatus(raw.clusterConfigStatus);
     case "storage_vm_deploy":
-        return isRunningStatus(raw.storageVmStatus);
     case "storage_vm_configure":
-        return isRunningStatus(raw.storageVmStatus);
+        return isRunningStatus(raw.storageVmStatus) || isTrueStatus(raw.storageVmBootstrapStatus);
     case STORAGE_CENTER_CONFIGURE_STAGE:
     case STORAGE_CENTER_CONNECT_STAGE:
         return isTrueStatus(raw.storageVmBootstrapStatus);

@@ -10,6 +10,12 @@ import {
   DropdownList,
   DropdownItem,
   MenuToggle,
+  Button,
+  Content,
+  Modal,
+  ModalBody,
+  ModalFooter,
+  ModalHeader,
 } from "@patternfly/react-core";
 import { StatusLoadingMessage } from "./status-loading";
 import ConfirmActionModal from "../components/common/ConfirmActionModal";
@@ -23,6 +29,7 @@ import {
 } from "../services/api/storage-vm-status";
 import {
   controlStorageVm,
+  restoreStorageVm,
   updateStorageVmResources,
 } from "../services/api/card-actions";
 import {
@@ -61,8 +68,15 @@ const STORAGE_VM_ACTIONS: Record<StorageVmAction, { title: string; message: stri
   },
 };
 
-export default function StorageVmStatus({ pollingEnabled = true, readOnly = false }: { pollingEnabled?: boolean; readOnly?: boolean }) {
+interface StorageVmStatusProps {
+  pollingEnabled?: boolean;
+  readOnly?: boolean;
+  onDeploy?: (restoreUnavailable: boolean) => void;
+}
+
+export default function StorageVmStatus({ pollingEnabled = true, readOnly = false, onDeploy }: StorageVmStatusProps) {
   const [isOpen, setIsOpen] = React.useState(false);
+  const [isDeployChoiceOpen, setIsDeployChoiceOpen] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState<StorageVmAction | null>(null);
   const [isResourceUpdateModalOpen, setIsResourceUpdateModalOpen] = React.useState(false);
   const [actionProgress, setActionProgress] = React.useState<{
@@ -82,18 +96,17 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
     onError: handleStatusError,
   });
 
-  const statusMeta = vmStatusMeta(data.vmStatus, isCollecting);
-
-  const isVmError = data.vmStatus === "HEALTH_ERR";
-  const isVmUnknown = data.vmStatus === "N/A" || data.vmStatus === "";
+  const isVmMissing = data.vmStatus === "not deployed";
+  const isVmKnown = isVmMissing || data.vmStatus === "running" || data.vmStatus === "shutOff";
+  const statusMeta = isVmMissing && !isCollecting ? { label: "미배포", color: "orange" } : vmStatusMeta(data.vmStatus, isCollecting);
   const footerMessage = isCollecting
     ? "스토리지센터 가상머신 상태를 확인하고 있습니다."
-    : isVmUnknown
-    ? "스토리지센터 가상머신 상태 정보를 확인할 수 없습니다."
-    : isVmError
+    : isVmMissing
       ? "스토리지센터 가상머신이 배포되지 않았습니다."
-      : "스토리지센터 가상머신이 배포되었습니다.";
-  const footerColor = `var(--pf-t--global--text--color--status--${isCollecting || isVmUnknown ? 'warning' : isVmError ? 'danger' : 'success'}--default)`;
+      : isVmKnown
+        ? "스토리지센터 가상머신이 배포되었습니다."
+        : "스토리지센터 가상머신 상태 정보를 확인할 수 없습니다.";
+  const footerColor = `var(--pf-t--global--text--color--status--${isCollecting || !isVmKnown || isVmMissing ? 'warning' : 'success'}--default)`;
   const isVmRunning = data.vmStatus === "running";
   const isVmStopped = data.vmStatus === "shutOff";
   const currentConfirmAction = confirmAction ? STORAGE_VM_ACTIONS[confirmAction] : null;
@@ -109,12 +122,17 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
     setConfirmAction(null);
   };
 
-  const runAction = async (title: string, action: () => Promise<unknown>) => {
+  const runAction = async (title: string, action: () => Promise<unknown>, successMessage = `${title}이 완료되었습니다.`) => {
     setActionProgress({ isOpen: true, title, phase: "running", message: `${title} 작업을 실행하고 있습니다.` });
     try {
-      await action();
+      const result = await action();
+      if (result === "no-backup") {
+        setActionProgress((current) => ({ ...current, isOpen: false }));
+        onDeploy?.(true);
+        return;
+      }
       await refresh();
-      setActionProgress({ isOpen: true, title, phase: "success", message: `${title}이 완료되었습니다.` });
+      setActionProgress({ isOpen: true, title, phase: "success", message: successMessage });
     } catch (error) {
       setActionProgress({
         isOpen: true,
@@ -130,7 +148,23 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
     const action = confirmAction;
     const title = `스토리지센터VM ${STORAGE_VM_ACTIONS[action].confirmLabel}`;
     setConfirmAction(null);
-    void runAction(title, () => controlStorageVm(action));
+    const successMessage = action === "delete" ? "스토리지센터 VM이 삭제되었습니다." : undefined;
+    void runAction(title, () => controlStorageVm(action), successMessage);
+  };
+
+  const openDeploy = () => {
+    setIsOpen(false);
+    setIsDeployChoiceOpen(true);
+  };
+
+  const restoreVm = () => {
+    setIsDeployChoiceOpen(false);
+    void runAction("스토리지센터VM 복구", restoreStorageVm, "스토리지센터 VM이 복구되었습니다.");
+  };
+
+  const deployNewVm = () => {
+    setIsDeployChoiceOpen(false);
+    onDeploy?.(false);
   };
 
   const openResourceUpdateModal = () => {
@@ -201,8 +235,11 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
                   </DropdownItem>
                 </DropdownGroup>
                 <DropdownGroup label="VM 관리" className="ct-status-card__menu-group">
+                  {isVmMissing && onDeploy && (
+                    <DropdownItem onClick={openDeploy}>스토리지센터VM 배포</DropdownItem>
+                  )}
                   <DropdownItem
-                    isDisabled={isVmRunning}
+                    isDisabled={!isVmStopped}
                     onClick={() => openConfirmActionModal("delete")}
                   >
                     스토리지센터VM 삭제
@@ -285,6 +322,29 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
           onConfirm={confirmStorageVmAction}
         />
       )}
+
+      <Modal
+        isOpen={isDeployChoiceOpen}
+        onClose={() => setIsDeployChoiceOpen(false)}
+        variant="small"
+        aria-label="스토리지센터VM 배포 방식 선택"
+      >
+        <ModalHeader title="스토리지센터VM 배포 방식 선택" />
+        <ModalBody>
+          <Content>
+            <p><strong>기존 VM 복구</strong>는 저장된 VM 설정과 시스템 디스크를 사용합니다.</p>
+            <p><strong>새 VM 배포</strong>는 기본 이미지로 현재 호스트에 새 스토리지센터 VM을 배포합니다. 데이터 디스크는 연결하지 않습니다.</p>
+            <p>{data.restoreAvailable
+              ? "복구에 필요한 파일이 없으면 새 VM 배포 마법사가 열립니다."
+              : "현재 복구에 필요한 파일을 찾을 수 없습니다. 기존 VM 복구를 선택하면 다시 확인한 뒤 새 VM 배포 마법사가 열립니다."}</p>
+          </Content>
+        </ModalBody>
+        <ModalFooter>
+          <Button onClick={restoreVm} isDisabled={!isVmMissing}>기존 VM 복구</Button>
+          <Button variant="secondary" onClick={deployNewVm} isDisabled={!isVmMissing}>새 VM 배포</Button>
+          <Button variant="link" onClick={() => setIsDeployChoiceOpen(false)}>취소</Button>
+        </ModalFooter>
+      </Modal>
 
       <VmResourceUpdateModal
         isOpen={isResourceUpdateModalOpen}

@@ -14,9 +14,11 @@ PROPERTIES = ROOT / 'tools/properties'
 NODE_TOOLS = Path('/usr/libexec/ablestack/node-agent')
 sys.path.insert(0, str(NODE_TOOLS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / 'python/vm'))
 TASK_LOG = None
 
 from processes import run as run_local
+from scvm_recovery import saved_scvm_xml
 
 
 def parse_output(output):
@@ -162,7 +164,7 @@ def deployment_status():
         if not prepared:
             stage, message, order = 'cluster_config_prepare', 'cluster_config_required', 1
             actions.append('prepare_cluster_config')
-        elif has_storage and scvm != 'running':
+        elif has_storage and scvm != 'running' and raw['scvm_bootstrap_status'] != 'true':
             stage, message, order = 'storage_vm_deploy', 'storage_vm_not_deployed', 2
             actions.append('deploy_storage_vm')
         elif has_storage and raw['scvm_bootstrap_status'] != 'true':
@@ -280,8 +282,11 @@ def route(request):
     if path == '/api/v1/cube/infrastructure/status':
         return pcs_status()
     if path == '/api/v1/cube/scvm/status':
+        state = vm_state('scvm')
+        if state == 'not deployed':
+            return {'code': 200, 'data': {'scvm_status': state, 'restore_available': saved_scvm_xml(ROOT) is not None}}
         response = tool('scvm_status/scvm_status_detail.py', ['detail'])
-        return {'code': int(response['code']), 'data': response.get('val', {})}
+        return {'code': int(response['code']), 'data': {**response.get('val', {}), 'scvm_status': state}}
     if path == '/api/v1/cube/ccvm/status':
         return cloud_vm_status()
     if path == '/api/v1/cube/gluecluster/status':

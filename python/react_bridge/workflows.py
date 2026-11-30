@@ -187,27 +187,42 @@ def ccvm_lifecycle(a, action):
     return checked(a, 'pcs/main.py', [verb, '--resource', 'cloudcenter_res'], target=a.pcs_target())
 
 
-def scvm_prepare(a, definitions, cloudinit_options=None):
+def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
+    if missing_only:
+        hostname = socket.gethostname()
+        if len(definitions) != 1 or next(iter(definitions)) not in (hostname, hostname.split('.', 1)[0]):
+            raise ValueError('현재 호스트의 스토리지센터 VM만 배포할 수 있습니다.')
+        if a.vm_state('scvm') != 'not deployed':
+            raise ValueError('스토리지센터 VM이 이미 등록되어 있습니다. 상태를 새로고침해 주세요.')
     for target, definition in definitions.items():
         if target not in hosts(a):
             raise ValueError('클러스터에 등록되지 않은 호스트입니다.')
-        checked(a, 'vm/reset_storage_center.py', target=target)
-        cloudinit(a, 'scvm', (cloudinit_options or {}).get(target, {}), target)
+        disk_type = 'none' if missing_only else choice(definition['disk_type'], (
+            'raid_passthrough', 'disk_passthrough', 'lun_passthrough'))
+        if missing_only:
+            a.command(['mkdir', '-p', str(a.ROOT / 'tools/vmconfig/scvm')])
+        else:
+            checked(a, 'vm/reset_storage_center.py', target=target)
         args = ['--cpu', number(definition['cpu']), '--memory', number(definition['memory']),
-                '--disk-type', choice(definition['disk_type'], ('raid_passthrough', 'disk_passthrough', 'lun_passthrough')),
+                '--disk-type', disk_type,
                 '--management-network-bridge', atom(definition['management_network_bridge']),
                 '--storage-traffic-network-type', choice(definition['storage_traffic_network_type'],
                                                        ('nic_passthrough', 'nic_passthrough_bonding', 'bridge'))]
-        for key in ('raid_passthrough_list', 'disk_passthrough_list', 'lun_passthrough_list',
-                    'server_nic_passthrough', 'replication_nic_passthrough',
+        disk_keys = () if missing_only else ('raid_passthrough_list', 'disk_passthrough_list', 'lun_passthrough_list')
+        for key in (*disk_keys, 'server_nic_passthrough', 'replication_nic_passthrough',
                     'server_nic_passthrough_bonding_list', 'replication_nic_passthrough_bonding_list',
                     'server_network_bridge', 'replication_network_bridge'):
             if definition.get(key):
                 values = definition[key] if isinstance(definition[key], list) else [definition[key]]
                 args += ['--' + key.replace('_', '-'), *map(atom, values)]
+        options = {} if missing_only else (cloudinit_options or {}).get(target, {})
+        cloudinit(a, 'scvm', options, target)
         result = checked(a, 'vm/create_scvm_xml.py', args, target)
         report_scvm_placement(a, result, target)
-        checked(a, 'vm/setup_storage_vm.py', target=target)
+        if missing_only:
+            checked(a, 'vm/setup_storage_vm.py', ['--missing-only'])
+        else:
+            checked(a, 'vm/setup_storage_vm.py', target=target)
     return {'code': 200}
 
 
@@ -323,6 +338,9 @@ def deploy(a, payload, reporter):
                'local_prepare', 'ccvm_prepare', 'ccvm_bootstrap', 'monitoring_prepare', 'system_profile'}
     if not steps or any(step not in allowed for step in steps) or len(steps) != len(set(steps)):
         raise ValueError('배포 단계 목록을 확인해 주세요.')
+    missing_only = payload.get('scvm_missing_only') is True
+    if missing_only and steps != ['scvm_prepare']:
+        raise ValueError('새 스토리지센터 VM 배포만 요청할 수 있습니다.')
     for name in steps:
         def execute():
             if name == 'cluster_apply':
@@ -330,7 +348,8 @@ def deploy(a, payload, reporter):
             if name == 'license_apply':
                 return a.sync_license_flags()
             if name == 'scvm_prepare':
-                return scvm_prepare(a, payload['scvm_by_host'], payload.get('scvm_cloudinit_by_host'))
+                return scvm_prepare(a, payload['scvm_by_host'], payload.get('scvm_cloudinit_by_host'),
+                                    missing_only=missing_only)
             if name in ('scvm_bootstrap', 'ccvm_bootstrap'):
                 return bootstrap(a, name[:4])
             if name == 'storage_verify':

@@ -17,6 +17,7 @@ from ablestack import *
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vm"))
 from scvm_numa import parse_domain, reserve_scvm_hugepages, resize_scvm_domain, write_domain
+from scvm_recovery import saved_scvm_xml
 
 env=os.environ.copy()
 env['LANG']="en_US.utf-8"
@@ -29,7 +30,7 @@ env['LANGUAGE']="en"
 '''
 def parseArgs():
     parser = argparse.ArgumentParser(description='Storage Center VM action ', epilog='copyrightⓒ 2021 All rights reserved by ABLECLOUD™')    
-    parser.add_argument('action', choices=['start', 'stop', 'delete', 'resource'], help="Storage Center VM action")    
+    parser.add_argument('action', choices=['start', 'stop', 'delete', 'resource', 'restore'], help="Storage Center VM action")
     ''' cpu parameter 값 '''
     parser.add_argument('-c', '--cpu', metavar='[cpu cores]', type=int, help='input Value to cpu cores')
     ''' memory parameter 값 '''
@@ -91,29 +92,58 @@ def stopStorageVM():
 함수명 : deleteStorageVM
 주요 기능 : 스토리지 VM 삭제
 '''
+def scvm_is_defined():
+    return "scvm" in virsh("list", "--all", "--name").splitlines()
+
+
 def deleteStorageVM():
     try:
-        '''스토리지 가상머신 강제 정지 명령 후 리턴값 0은 정상, 아닐경우 이미 정지 상태거나 없는경우'''
-        call(['virsh destroy scvm'], universal_newlines=True, shell=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-        '''스토리지 가상머신 삭제 명령 후 리턴값 0은 정상, 아닐경우 비정상'''
-        call(['virsh undefine --nvram scvm'], universal_newlines=True, shell=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-        while True:   
-            rc = call(['virsh domstate scvm'], universal_newlines=True, shell=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-            if rc > 0 :
-                break;
+        if not scvm_is_defined():
+            raise ValueError("삭제할 스토리지센터 VM이 없습니다.")
+        require_stopped_scvm()
+        xml = virsh("dumpxml", "--inactive", "scvm")
+        directory = Path(pluginpath) / "tools/vmconfig/scvm"
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=directory) as temporary:
+            path = Path(temporary) / "scvm.xml"
+            path.write_text(xml, encoding="utf-8")
+            path.replace(directory / "scvm.xml")
+        virsh("undefine", "scvm", "--keep-nvram")
+        if scvm_is_defined():
+            raise RuntimeError("스토리지센터 VM 등록이 남아 있습니다.")
+        ret = createReturn(code=200, val=True, retname="Storage Center VM Delete")
+    except (OSError, ValueError, RuntimeError) as error:
+        ret = createReturn(code=500, val=str(error), retname="Storage Center VM Delete Error")
+    return print(json.dumps(json.loads(ret), indent=4))
 
-        rc = call(['ls /etc/ceph/'], universal_newlines=True, shell=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-        if rc == 0:
-            call(["rm -rf /etc/ceph/*"], universal_newlines=True, shell=True, env=env)            
-            retVal = True
-            retCode = 200
-        else :
-            retVal = False
-            retCode = 500
 
-        ret = createReturn(code=retCode, val=retVal, retname='Storage Center VM Delete')
-    except Exception as e:
-        ret = createReturn(code=500, val='virsh destroy, undefine error', retname='Storage Center VM Delete Error')    
+def restoreStorageVM():
+    defined = False
+    try:
+        if scvm_is_defined():
+            raise ValueError("스토리지센터 VM이 이미 등록되어 있습니다.")
+        saved_xml = saved_scvm_xml(pluginpath)
+        if saved_xml is None:
+            ret = createReturn(code=200, val={"restore_available": False}, retname="Storage Center VM Restore")
+            return print(json.dumps(json.loads(ret), indent=4))
+        domain = parse_domain(saved_xml.read_text(encoding="utf-8"))
+        with reserve_scvm_hugepages(domain):
+            if scvm_is_defined():
+                raise ValueError("스토리지센터 VM이 이미 등록되어 있습니다.")
+            virsh("define", "--validate", str(saved_xml))
+            defined = True
+            virsh("autostart", "scvm")
+            virsh("start", "scvm")
+        ret = createReturn(code=200, val=True, retname="Storage Center VM Restore")
+    except (OSError, ValueError, KeyError, RuntimeError, ParseError) as error:
+        detail = str(error)
+        if defined:
+            try:
+                if virsh("domstate", "scvm").strip() == "shut off":
+                    virsh("undefine", "scvm", "--keep-nvram")
+            except (OSError, RuntimeError) as rollback:
+                detail += f" VM 등록을 되돌리지 못했습니다. {rollback}"
+        ret = createReturn(code=500, val=detail, retname="Storage Center VM Restore Error")
     return print(json.dumps(json.loads(ret), indent=4))
 
 '''
@@ -122,7 +152,7 @@ def deleteStorageVM():
 '''
 def require_stopped_scvm():
     if virsh("domstate", "scvm").strip() != "shut off":
-        raise ValueError("스토리지센터 가상머신이 정지된 상태에서 자원을 변경해 주세요.")
+        raise ValueError("스토리지센터 VM을 정지한 뒤 다시 시도해 주세요.")
 
 
 def updateStorageVM(cpu, memory):
@@ -158,6 +188,8 @@ if __name__ == '__main__':
     elif args.action == 'delete':
         '''스토리지 가상머신 삭제 요청'''
         deleteStorageVM();
+    elif args.action == 'restore':
+        restoreStorageVM()
     elif args.action == 'resource':
         '''스토리지 가상머신 자원변경 요청'''
         updateStorageVM(args.cpu, args.memory); 
