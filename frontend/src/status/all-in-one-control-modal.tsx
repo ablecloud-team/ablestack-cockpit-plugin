@@ -1493,8 +1493,7 @@ export default function AllInOneControlModal({
               isInline
               title="HCI Filesystem은 RBD image를 생성한 뒤 각 host에 rbd map을 반영합니다."
             >
-                SCVM이 아닌 물리 host를 대상으로 /etc/ceph/rbdmap을 적용하고,
-                map된 RBD 장치로 Global File System을 구성합니다.
+                물리 호스트에 Glue RBD 매핑을 적용하고, 매핑된 장치로 Global File System을 구성합니다.
             </Alert>
             <FormGroup
               label="RBD pool" isRequired

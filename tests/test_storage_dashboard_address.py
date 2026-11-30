@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+from subprocess import CalledProcessError
 import tempfile
 from types import ModuleType
 import unittest
@@ -47,6 +48,16 @@ class StorageDashboardAddressTests(unittest.TestCase):
         with patch.object(self.addresses, 'check_output', return_value=json.dumps(manager)):
             response = json.loads(self.addresses.storageCenter('storageCenter'))
         self.assertEqual(response['code'], 500)
+
+    def test_failed_glue_command_reports_the_product_name_in_the_ui_warning(self):
+        command = ['ceph', 'mgr', 'dump', '--format', 'json']
+        with patch.object(self.addresses, 'check_output', side_effect=CalledProcessError(1, command)) as run:
+            response = json.loads(self.addresses.storageCenter('storageCenter'))
+        self.assertEqual(response, {
+            'code': 500,
+            'val': 'Glue 명령어 실행에 실패했습니다.<br>호스트의 Glue 설정 파일을 확인해 주세요.',
+        })
+        run.assert_called_once_with(command, text=True, timeout=10)
 
     def test_dashboard_url_prefix_is_kept_as_an_api_base_path(self):
         manager = {'active_name': 'scvm2.manager-id', 'services': {'dashboard': 'https://scvm2:18443/glue/'}}

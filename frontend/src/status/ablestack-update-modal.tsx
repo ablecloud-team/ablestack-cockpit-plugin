@@ -56,7 +56,7 @@ const UPDATE_TYPES: Array<{
     {
         type: "packages",
         title: "기타 패키지 업데이트",
-        description: "RPM 전용 ISO로 호스트·SCVM·실행 중인 CCVM을 업데이트합니다. CloudStack 패키지는 제외합니다.",
+        description: "RPM 전용 ISO로 호스트·SCVM·실행 중인 CCVM을 업데이트합니다. Mold 패키지는 제외합니다.",
     },
     {
         type: "tools",

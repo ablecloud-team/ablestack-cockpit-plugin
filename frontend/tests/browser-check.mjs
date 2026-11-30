@@ -1098,6 +1098,23 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'mobile page has no horizontal overflow');
       await page.screenshot({ path: path.join(captures, product + '-mobile.png'), fullPage: true });
       await page.setViewportSize({ width: 1440, height: 1100 });
+      const deployDetails = page.locator('.ct-deploy-details');
+      const detailsWasOpen = await deployDetails.evaluate((details) => details.open);
+      if (!detailsWasOpen) await deployDetails.locator('summary').click();
+      const storageError = 'Glue 명령어 실행에 실패했습니다.\n호스트의 Glue 설정 파일을 확인해 주세요.';
+      await page.evaluate((message) => {
+        window.__storageCenterPopupUrls = [];
+        window.open = (url) => { window.__storageCenterPopupUrls.push(url); return null; };
+        window.__responses['/api/v1/cube/url?option=storageCenter'] = {
+          code: 500, bridge_error: true, message: message.replace('\n', '<br>'),
+        };
+      }, storageError);
+      await page.getByRole('button', {name: '스토리지센터', exact: true}).click();
+      const storageNotice = page.locator('.ct-status-action-notice');
+      await storageNotice.getByText('Glue 명령어 실행에 실패했습니다.', {exact: false}).waitFor();
+      assert.equal(await storageNotice.innerText(), storageError, 'the storage connection warning uses Glue and renders on two lines');
+      assert.deepEqual(await page.evaluate(() => window.__storageCenterPopupUrls), []);
+      if (!detailsWasOpen) await deployDetails.locator('summary').click();
       await page.evaluate(() => { window.__responses['/api/v1/cube/ccvm/status'] = { code: 200, data: { State: 'not deployed' } }; });
       const previousVmQueries = await page.evaluate(() => window.__requests.filter((call) => call.request.path === '/api/v1/cube/ccvm/status').length);
       await page.getByRole('button', { name: '상태 새로고침' }).click();
