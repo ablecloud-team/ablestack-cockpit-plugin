@@ -176,7 +176,7 @@ const ACTION_LABELS: Record<string, string> = {
     open_cloud_center: "클라우드센터",
     open_monitoring_center: "모니터링센터",
     run_security_patch: "취약점 조치",
-    [SECURITY_EVIDENCE_ACTION]: "보안 증적",
+    [SECURITY_EVIDENCE_ACTION]: "보안 증적 다운로드",
     [VERSION_UPDATE_ACTION]: "ABLESTACK 업데이트",
     [GLUE_CONFIG_UPDATE_ACTION]: "전체 호스트 Glue 설정 업데이트",
     [SSH_PORT_CHANGE_ACTION]: "SSH 포트 변경",
@@ -635,13 +635,15 @@ function securityPatchAction(status: DeployStatusData, isFlowComplete: boolean):
 }
 
 function managementActionsFor(status: DeployStatusData, isFlowComplete: boolean): string[] {
-    const isClusterPrepared = isTrueStatus(status.raw.licenseStatus) && isTrueStatus(status.raw.clusterConfigStatus);
+    const hasLicense = isTrueStatus(status.raw.licenseStatus);
+    const isClusterPrepared = hasLicense && isTrueStatus(status.raw.clusterConfigStatus);
     const hasHostCluster = isClusterPrepared && (STORAGE_CENTER_PRODUCT_TYPES.has(status.osType) || status.osType === "ablestack-vm");
     const hasStorageCluster = hasHostCluster && (status.osType === "ablestack-hci" || status.osType === "ablestack-hci-filesystem");
 
     return [
         ...ALWAYS_AVAILABLE_ACTIONS,
-        ...(isFlowComplete ? [...securityPatchAction(status, isFlowComplete), SECURITY_EVIDENCE_ACTION, VERSION_UPDATE_ACTION] : []),
+        ...securityPatchAction(status, isFlowComplete),
+        ...(hasLicense || isFlowComplete ? [SECURITY_EVIDENCE_ACTION, VERSION_UPDATE_ACTION] : []),
         ...(hasHostCluster ? [SSH_PORT_CHANGE_ACTION, MONITORING_CONFIG_UPDATE_ACTION] : []),
         ...(hasStorageCluster ? [GLUE_CONFIG_UPDATE_ACTION, ...SYSTEM_MANAGEMENT_ACTIONS] : []),
     ];
@@ -1074,10 +1076,95 @@ export default function DeploymentOverview({
     //     !isStageDone(MONITORING_CENTER_CONNECT_STAGE, data);
 
     if (mode === "ribbon") {
+        const connectionLinks = ribbonConnectionActions.length > 0 && (
+            <div className="ct-deploy-ribbon__connection-zone ct-deploy-ribbon__connection-zone--main">
+                <h2 className="ct-deploy-ribbon__connection-title">관리 페이지 바로가기</h2>
+                <div className="ct-deploy-ribbon__actions ct-deploy-ribbon__actions--connection">
+                    {ribbonConnectionActions.map((action) => (
+                        <Button
+                          key={action}
+                          variant="secondary"
+                          className={actionClassName(action)}
+                          onClick={() => onAction(action)}
+                        >
+                            {ACTION_LABELS[action] ?? action}
+                        </Button>
+                    ))}
+                </div>
+            </div>
+        );
+        const workflowControls = (
+            <div className="ct-deploy-ribbon__workflow-zone">
+                <div className="ct-deploy-ribbon__workflow-controls">
+                    {ribbonPrimaryActions.length > 0 && (
+                        <div className="ct-deploy-ribbon__actions ct-deploy-ribbon__actions--primary">
+                            {ribbonPrimaryActions.map((action) => (
+                                <Button
+                                  key={action}
+                                  variant="secondary"
+                                  className={actionClassName(action)}
+                                  onClick={() => onAction(action)}
+                                >
+                                    {ACTION_LABELS[action] ?? action}
+                                </Button>
+                            ))}
+                        </div>
+                    )}
+                    {ribbonManagementGroups.length > 0 && (
+                        <div className="ct-deploy-ribbon__utility-menu">
+                            <Dropdown
+                              isOpen={isManagementActionsOpen}
+                              onOpenChange={setIsManagementActionsOpen}
+                              onSelect={() => setIsManagementActionsOpen(false)}
+                              className="ct-deploy-management-menu"
+                              maxMenuHeight="min(28rem, calc(100dvh - 3.5rem))"
+                              popperProps={{
+                                  appendTo: () => document.body,
+                                  direction: "up",
+                                  position: "right",
+                                  distance: 8,
+                                  enableFlip: true,
+                                  preventOverflow: true,
+                              }}
+                              toggle={(toggleRef) => (
+                                  <MenuToggle
+                                    ref={toggleRef}
+                                    className="ct-deploy-management-toggle"
+                                    variant="secondary"
+                                    isExpanded={isManagementActionsOpen}
+                                    onClick={() => setIsManagementActionsOpen((current) => !current)}
+                                  >
+                                      관리 도구
+                                  </MenuToggle>
+                              )}
+                            >
+                              {ribbonManagementGroups.map(({ label, actions: groupActions }) => (
+                                  <DropdownGroup key={label} label={label} labelHeadingLevel="h2">
+                                      <DropdownList>
+                                          {groupActions.map((action) => (
+                                              <DropdownItem
+                                                key={action}
+                                                isDisabled={action === MONITORING_CONFIG_UPDATE_ACTION && !isHostClusterReady}
+                                                onClick={() => onAction(action)}
+                                              >
+                                                  {ACTION_LABELS[action]}
+                                              </DropdownItem>
+                                          ))}
+                                      </DropdownList>
+                                  </DropdownGroup>
+                              ))}
+                            </Dropdown>
+                        </div>
+                    )}
+                </div>
+            </div>
+        );
+
         return (
             <Card
               className={[
                   "ct-deploy-ribbon",
+                  isFlowComplete ? "ct-deploy-ribbon--complete" : "",
                   isFlowComplete && blockingWarnings.length === 0
                       ? "ct-deploy-ribbon--success"
                       : "ct-deploy-ribbon--attention",
@@ -1118,7 +1205,9 @@ export default function DeploymentOverview({
                                 <div>
                                     <span>라이선스 상태</span>
                                     <div className="ct-deploy-ribbon__meta-value-row">
-                                        <strong>{licenseLabel}</strong>
+                                        <strong className={isTrueStatus(data.raw.licenseStatus) ? "ct-deploy-ribbon__license-status--active" : undefined}>
+                                            {licenseLabel}
+                                        </strong>
                                         <button
                                           type="button"
                                           className="ct-deploy-ribbon__meta-check"
@@ -1141,23 +1230,7 @@ export default function DeploymentOverview({
                                 </div>
                             )}
 
-                            {ribbonConnectionActions.length > 0 && (
-                                <div className="ct-deploy-ribbon__connection-zone ct-deploy-ribbon__connection-zone--main">
-                                    <h2 className="ct-deploy-ribbon__connection-title">관리 페이지 바로가기</h2>
-                                    <div className="ct-deploy-ribbon__actions ct-deploy-ribbon__actions--connection">
-                                        {ribbonConnectionActions.map((action) => (
-                                            <Button
-                                              key={action}
-                                              variant="secondary"
-                                              className={actionClassName(action)}
-                                              onClick={() => onAction(action)}
-                                            >
-                                                {ACTION_LABELS[action] ?? action}
-                                            </Button>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
+                            {!isFlowComplete && connectionLinks}
                         </div>
 
                         <div className="ct-deploy-ribbon__flow-panel">
@@ -1176,71 +1249,14 @@ export default function DeploymentOverview({
                                         ? <ClusterStatusSummary status={data} />
                                         : renderStageList("ribbon")}
                             </div>
-                            <div className="ct-deploy-ribbon__workflow-zone">
-                                <div className="ct-deploy-ribbon__workflow-controls">
-                                    {ribbonPrimaryActions.length > 0 && (
-                                        <div className="ct-deploy-ribbon__actions ct-deploy-ribbon__actions--primary">
-                                            {ribbonPrimaryActions.map((action) => (
-                                                <Button
-                                                  key={action}
-                                                  variant="secondary"
-                                                  className={actionClassName(action)}
-                                                  onClick={() => onAction(action)}
-                                                >
-                                                    {ACTION_LABELS[action] ?? action}
-                                                </Button>
-                                            ))}
-                                        </div>
-                                    )}
-                                    {ribbonManagementGroups.length > 0 && (
-                                        <div className="ct-deploy-ribbon__utility-menu">
-                                            <Dropdown
-                                              isOpen={isManagementActionsOpen}
-                                              onOpenChange={setIsManagementActionsOpen}
-                                              onSelect={() => setIsManagementActionsOpen(false)}
-                                              className="ct-deploy-management-menu"
-                                              maxMenuHeight="min(28rem, calc(100dvh - 3.5rem))"
-                                              popperProps={{
-                                                  appendTo: () => document.body,
-                                                  direction: "up",
-                                                  position: "right",
-                                                  distance: 8,
-                                                  enableFlip: true,
-                                                  preventOverflow: true,
-                                              }}
-                                              toggle={(toggleRef) => (
-                                                  <MenuToggle
-                                                    ref={toggleRef}
-                                                    className="ct-deploy-management-toggle"
-                                                    variant="secondary"
-                                                    isExpanded={isManagementActionsOpen}
-                                                    onClick={() => setIsManagementActionsOpen((current) => !current)}
-                                                  >
-                                                      관리 도구
-                                                  </MenuToggle>
-                                              )}
-                                            >
-                                              {ribbonManagementGroups.map(({ label, actions: groupActions }) => (
-                                                  <DropdownGroup key={label} label={label} labelHeadingLevel="h2">
-                                                      <DropdownList>
-                                                          {groupActions.map((action) => (
-                                                              <DropdownItem
-                                                                key={action}
-                                                                isDisabled={action === MONITORING_CONFIG_UPDATE_ACTION && !isHostClusterReady}
-                                                                onClick={() => onAction(action)}
-                                                              >
-                                                                  {ACTION_LABELS[action]}
-                                                              </DropdownItem>
-                                                          ))}
-                                                      </DropdownList>
-                                                  </DropdownGroup>
-                                              ))}
-                                            </Dropdown>
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
+                            {!isFlowComplete && workflowControls}
                         </div>
+                        {isFlowComplete && (
+                            <div className="ct-deploy-ribbon__footer">
+                                {connectionLinks}
+                                {workflowControls}
+                            </div>
+                        )}
                     </div>
                 </CardBody>
                 <Modal

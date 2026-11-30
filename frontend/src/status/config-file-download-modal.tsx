@@ -1,4 +1,4 @@
-// 상단 "설정파일 다운로드" 버튼에서 사용하는 다운로드 목록 모달입니다.
+// 관리 도구의 설정파일 다운로드 목록입니다.
 import React from "react";
 
 import {
@@ -16,19 +16,14 @@ import cockpit from "cockpit";
 import { requestCubeApi } from "../services/api/client.ts";
 import { downloadSSHKeyBundle } from "../services/api/ssh-key";
 import RegistrationDownloads from "../components/common/RegistrationDownloads";
-import { isPreviewMode } from "../services/api/preview.ts";
-import {
-    downloadSecurityEvidenceZip,
-    fetchLatestSecurityEvidence,
-} from "../services/api/security-evidence.ts";
 
-type DownloadStatus = "loading" | "ready" | "downloading" | "error";
+type DownloadStatus = "loading" | "ready" | "error";
 
 interface DownloadFileDefinition {
   key: string;
   label: string;
   filename: string;
-  source: "file" | "api" | "ssh-key-api" | "security-evidence-api";
+  source: "file" | "api" | "ssh-key-api";
   paths?: string[];
   apiPath?: string;
 }
@@ -87,23 +82,10 @@ const DOWNLOAD_FILES: DownloadFileDefinition[] = [
         source: "api",
         apiPath: "/api/v1/cube/cluster/config",
     },
-    {
-        key: "security-evidence-api",
-        label: "보안 증적 파일 다운로드",
-        filename: "security-evidence.zip",
-        source: "security-evidence-api",
-    },
 ];
 
 const downloadHref = (content: string) =>
     `data:attachment/text;charset=utf-8,${encodeURIComponent(content)}`;
-
-const binaryDownloadHref = (base64Content: string) =>
-    `data:application/octet-stream;base64,${base64Content.replace(/\s+/g, "")}`;
-
-function joinUrl(baseUrl: string, path: string): string {
-    return `${baseUrl}/${path.replace(/^\/+/, "")}`;
-}
 
 async function readFirstAvailable(paths: string[]) {
     let lastError = "";
@@ -159,25 +141,6 @@ async function readDownloadHref(file: DownloadFileDefinition) {
     return downloadHref(content);
 }
 
-async function prepareDownloadFile(file: DownloadFileDefinition) {
-    if (file.source !== "security-evidence-api") {
-        return {
-            href: await readDownloadHref(file),
-            filename: file.filename,
-        };
-    }
-
-    const metadata = await fetchLatestSecurityEvidence();
-
-    if (!metadata) {
-        throw new Error("생성된 보안 증적이 없습니다.");
-    }
-
-    return {
-        filename: metadata.filename || file.filename,
-    };
-}
-
 export default function ConfigFileDownloadModal({
     isOpen,
     onClose,
@@ -193,13 +156,13 @@ export default function ConfigFileDownloadModal({
         setFiles(DOWNLOAD_FILES.map((file) => ({ ...file, status: "loading" })));
 
         DOWNLOAD_FILES.forEach((file) => {
-            prepareDownloadFile(file)
-                    .then(({ href, filename }) => {
+            readDownloadHref(file)
+                    .then((href) => {
                         if (!isCurrent) return;
                         setFiles((prev) =>
                             prev.map((item) =>
                                 item.key === file.key
-                                    ? { ...item, filename, status: "ready", href, error: undefined }
+                                    ? { ...item, status: "ready", href, error: undefined }
                                     : item));
                     })
                     .catch((error) => {
@@ -222,38 +185,6 @@ export default function ConfigFileDownloadModal({
         };
     }, [isOpen]);
 
-    const downloadSecurityEvidence = async (file: DownloadFileState) => {
-        setFiles((prev) => prev.map((item) =>
-            item.key === file.key
-                ? { ...item, status: "downloading", error: undefined }
-                : item));
-
-        try {
-            const href = await downloadSecurityEvidenceZip();
-            const anchor = document.createElement("a");
-
-            anchor.href = href;
-            anchor.download = file.filename;
-            document.body.appendChild(anchor);
-            anchor.click();
-            anchor.remove();
-
-            setFiles((prev) => prev.map((item) =>
-                item.key === file.key
-                    ? { ...item, status: "ready", error: undefined }
-                    : item));
-        } catch (error) {
-            setFiles((prev) => prev.map((item) =>
-                item.key === file.key
-                    ? {
-                        ...item,
-                        status: "error",
-                        error: error instanceof Error ? error.message : String(error),
-                    }
-                    : item));
-        }
-    };
-
     return (
         <Modal
           isOpen={isOpen}
@@ -275,27 +206,7 @@ export default function ConfigFileDownloadModal({
                                     파일 확인 중
                                 </span>
                             )}
-                            {file.status === "ready" && file.source === "security-evidence-api" && (
-                                <Button
-                                  variant="link"
-                                  isInline
-                                  onClick={() => downloadSecurityEvidence(file)}
-                                >
-                                    파일을 다운로드 하시려면 클릭하십시오
-                                </Button>
-                            )}
-                            {file.status === "downloading" && file.source === "security-evidence-api" && (
-                                <Button
-                                  variant="link"
-                                  isInline
-                                  isDisabled
-                                  isLoading
-                                  spinnerAriaLabel="보안 증적 다운로드 준비 중"
-                                >
-                                    다운로드 준비 중
-                                </Button>
-                            )}
-                            {file.status === "ready" && file.source !== "security-evidence-api" && file.href && (
+                            {file.status === "ready" && file.href && (
                                 <a
                                   className="pf-v6-c-button pf-m-link"
                                   href={file.href}

@@ -180,10 +180,10 @@ export default function SecurityEvidenceModal({
           isOpen={isOpen}
           onClose={closeModal}
           variant="medium"
-          aria-label="보안 증적"
+          aria-label="보안 증적 다운로드"
           className="ct-security-evidence-modal"
         >
-            <ModalHeader title="보안 증적" />
+            <ModalHeader title="보안 증적 다운로드" />
             <ModalBody>
                 <div className="ct-security-evidence-modal__summary">
                     <span>최신 증적</span>

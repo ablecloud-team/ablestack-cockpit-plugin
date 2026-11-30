@@ -87,12 +87,12 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
   const isClusterError = data.clusterStatus === "HEALTH_ERR";
   const isClusterUnknown = data.clusterStatus === "N/A" || data.clusterStatus === "";
   const footerMessage = isCollecting
-    ? "인프라 클러스터 상태를 확인하고 있습니다."
+    ? "호스트 클러스터 상태를 확인하고 있습니다."
     : isClusterUnknown
-    ? "인프라 클러스터 상태 정보를 확인할 수 없습니다."
+    ? "호스트 클러스터 상태 정보를 확인할 수 없습니다."
     : isClusterError
-      ? "인프라 클러스터가 구성되지 않았습니다."
-      : "인프라 클러스터가 구성되었습니다.";
+      ? "호스트 클러스터가 구성되지 않았습니다."
+      : "호스트 클러스터가 구성되었습니다.";
   const footerColor = `var(--pf-t--global--text--color--status--${isCollecting || isClusterUnknown ? 'warning' : isClusterError ? 'danger' : 'success'}--default)`;
   const isActionRunning = actionProgress.isOpen && actionProgress.phase === "running";
   const isClusterReady = data.clusterStatus === "HEALTH_OK" && data.nodeStatus !== "N/A";
@@ -249,8 +249,8 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
         <CardTitle>
           <StatusCardHeading
             icon={<span className="ct-status-card__emoji" aria-hidden="true">☁</span>}
-            title="인프라 클러스터 상태"
-            subtitle="Pacemaker"
+            title="호스트 클러스터 상태"
+            subtitle="Host Cluster"
             tone="cloud"
           />
         </CardTitle>

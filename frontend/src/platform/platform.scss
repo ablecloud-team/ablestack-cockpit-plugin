@@ -1,12 +1,12 @@
 html, body, #status { min-height: 100%; margin: 0; }
 body { background: var(--pf-t--global--background--color--primary--default); }
-.ct-workflow-select, .ct-storage-services select {
+.ct-storage-services select {
   color: var(--pf-t--global--text--color--regular);
   background: var(--pf-t--global--background--color--secondary--default);
   border: 1px solid var(--pf-t--global--border--color--default);
   border-radius: .25rem; padding: .5rem; min-height: 2.25rem; max-width: 100%;
 }
-.ct-deploy-details > summary { padding: .75rem 1rem; cursor: pointer; border: 1px solid var(--pf-t--global--border--color--default); border-radius: .5rem; }
+.ct-deploy-details > summary { padding: .75rem 1rem; cursor: pointer; border: 1px solid var(--pf-t--global--border--color--default); border-radius: .5rem; font-size: 1rem; }
 .ct-deploy-details[open] > summary { margin-block-end: 1rem; }
 .ct-cluster-management-network-help {
   display: inline-grid; place-items: center; width: 1rem; height: 1rem;
@@ -18,16 +18,17 @@ body { background: var(--pf-t--global--background--color--primary--default); }
 .ct-cluster-management-network-label { display: inline-flex; align-items: center; gap: .375rem; }
 .ct-cluster-management-network-field .pf-v6-c-form__group-label { display: flex; align-items: center; gap: .25rem; }
 .ct-cluster-management-network-field .pf-v6-c-form__group-label-help { flex-shrink: 0; }
-.ct-deploy-management-toggle { min-inline-size: 7.5rem; border-radius: 999px; }
+.ct-deploy-management-toggle { min-inline-size: 7.5rem; min-block-size: 2.5rem; border-radius: 999px; font-size: .9375rem; }
 .ct-deploy-management-menu { min-inline-size: 13.5rem; max-inline-size: calc(100vw - 1.5rem); border-radius: .5rem; }
 .ct-deploy-management-menu .pf-v6-c-menu__group + .pf-v6-c-menu__group {
   border-block-start: 1px solid var(--pf-t--global--border--color--default);
 }
 .ct-deploy-management-menu .pf-v6-c-menu__group-title {
   color: var(--pf-t--global--text--color--subtle);
+  font-size: .8125rem;
   font-weight: 600;
 }
-.ct-deploy-management-menu .pf-v6-c-menu__item { min-block-size: 2.5rem; }
+.ct-deploy-management-menu .pf-v6-c-menu__item { min-block-size: 2.5rem; font-size: .9375rem; }
 .ct-local-dashboard { display: grid; align-content: start; gap: 1rem; }
 .ct-local-dashboard__header { row-gap: .5rem; }
 .ct-local-dashboard h1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: .75rem; white-space: nowrap; }

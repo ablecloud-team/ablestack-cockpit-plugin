@@ -168,7 +168,7 @@ export async function fetchCloudClusterStatus(): Promise<CloudClusterStatusData>
     health: string; online_nodes: string[]; offline_nodes: string[];
     ccvm_running_node: string; current_dc: string; resource_started: boolean; message: string;
   }}>("/api/v1/cube/infrastructure/status");
-  if (Number(response.code) !== 200 || !response.val) throw new Error("인프라 클러스터 상태를 확인하지 못했습니다.");
+  if (Number(response.code) !== 200 || !response.val) throw new Error("호스트 클러스터 상태를 확인하지 못했습니다.");
   const val = response.val;
   return {
     clusterStatus: val.health === 'ok' ? 'HEALTH_OK' : val.health === 'warn' ? 'HEALTH_WARN' : 'HEALTH_ERR',

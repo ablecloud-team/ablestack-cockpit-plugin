@@ -341,27 +341,6 @@ export default function StatusPage() {
                     <Button variant="link" onClick={() => setIsLicenseManagementOpen(true)}>라이선스 관리</Button>
                     <Button variant="secondary" onClick={refreshDeployOverview}>상태 새로고침</Button>
                     <Button variant="link" onClick={() => setBackupOpen(true)}>백업·복원</Button>
-                    <select className="ct-workflow-select" aria-label="배포·운영 작업" value="" onChange={(event) => handleDeployAction(event.target.value)}>
-                        <option value="">배포·운영 작업</option>
-                        <option value="download_config_file">설정파일 다운로드</option>
-                        {deployStatus.raw.licenseStatus.toLowerCase() === 'true' && <>
-                            {/* 다중 호스트 사전 구성 검증 정비 전까지 올인원 진입 항목 숨김.
-                            <option value="open_deploy_run">배포 단계별 작업 제어</option>
-                            */}
-                            <option value="prepare_cluster_config">클러스터 구성 준비</option>
-                            <option value="deploy_storage_vm">스토리지센터 가상머신 배포</option>
-                            <option value="configure_storage_vm">스토리지센터 구성</option>
-                            <option value="configure_gfs_storage">공유 스토리지 구성</option>
-                            <option value="deploy_cloud_vm">클라우드센터 가상머신 배포</option>
-                            <option value="configure_cloud_vm">클라우드센터 구성</option>
-                            <option value="configure_cloud_resource">클라우드 리소스 구성</option>
-                            {deployStatus.raw.monitoringStatus.toLowerCase() !== "true" && (
-                                <option value="configure_monitoring">모니터링센터 구성</option>
-                            )}
-                            <option value="security_evidence">보안 증적 자료</option>
-                            <option value="ablestack_update">ABLESTACK 업데이트</option>
-                        </>}
-                    </select>
                 </Flex>
                 <TaskProgress hideSucceeded />
             </PageSection>

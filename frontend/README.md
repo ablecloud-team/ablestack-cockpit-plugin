@@ -25,7 +25,7 @@ SCVM 서비스 관리               -> SCVM의 기존 Glue API (loopback HTTPS)
   iSCSI·NVMe-oF 서비스·타깃, 공유 디스크 이미지, Object Gateway·사용자·쿼터·버킷,
   Ingress, 게이트웨이 VM 배포·전원·마이그레이션.
 
-호스트 상단의 **배포·운영 작업**과 각 카드 메뉴에서 작업을 엽니다. SCVM은 노드
+호스트의 **구성 및 배포 단계**, **관리 도구**, 각 상태 카드 메뉴에서 작업을 엽니다. SCVM은 노드
 등록 정보와 호스트명으로 판별하며 왼쪽 서비스 메뉴를 표시합니다. SCVM 서비스
 요청은 기존 `glue_conf.json`의 `apiPort`(기본 8080)를 사용합니다. 고정된 API 계약만
 허용하고 접속 대상은 현재 SCVM의 loopback으로 제한합니다.

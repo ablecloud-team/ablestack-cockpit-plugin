@@ -159,10 +159,12 @@ try {
           product === 'standalone' ? ['Running'] : ['Health OK', 'Running']);
       assert.equal(await overview.locator('.ct-deploy-ribbon__stage-list').count(), 0);
       assert.equal(await overview.getByText('실행 가능한 작업', {exact: true}).count(), 0);
-      assert.equal(await page.locator('option[value="configure_monitoring"]').count(), 0);
-      assert.equal(await page.locator('option[value="run_security_patch"]').count(), 0);
+      assert.equal(await page.getByLabel('배포·운영 작업', {exact: true}).count(), 0);
       await menuTrigger.click();
       await securityPatch.waitFor();
+      for (const name of ['설정파일 다운로드', '보안 증적 다운로드', 'ABLESTACK 업데이트']) {
+        assert.equal(await managementMenu.getByRole('menuitem', {name, exact: true}).count(), 1);
+      }
       const hasSystemManagement = ['hci', 'filesystem'].includes(product);
       const hasHostCluster = product !== 'standalone';
       const glueUpdate = managementMenu.getByRole('menuitem', {name: '전체 호스트 Glue 설정 업데이트', exact: true});
@@ -228,7 +230,9 @@ try {
         await managementMenu.waitFor({state: 'hidden'});
       }
       if (hasHostCluster) {
-        const hostCard = page.locator('.ct-status-card').filter({hasText: '인프라 클러스터 상태'});
+        const hostCard = page.locator('.ct-status-card').filter({hasText: '호스트 클러스터 상태'});
+        await hostCard.getByText('Host Cluster', {exact: true}).waitFor();
+        await hostCard.getByText('호스트 클러스터가 구성되었습니다.', {exact: true}).waitFor();
         await hostCard.getByRole('button', {name: '카드 메뉴 열기'}).click();
         const hostMenu = page.locator('.ct-status-card__dropdown').filter({hasText: '클라우드센터 클러스터 클린업'});
         await hostMenu.waitFor();
@@ -237,6 +241,40 @@ try {
         await hostMenu.waitFor({state: 'hidden'});
       }
       if (product === 'hci') {
+        await page.evaluate(() => {
+          window.__responses['/api/v1/cube/security/evidence'] = {
+            code: 200, val: {filename: 'fixture-evidence.zip', download_available: true},
+          };
+          window.__responses['/api/v1/cube/security/evidence/download'] = {
+            content: 'UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==',
+          };
+          window.__responses['/api/v1/cube/version/update'] = {code: 200, val: {text: ''}};
+        });
+        await menuTrigger.click();
+        await managementMenu.getByRole('menuitem', {name: '설정파일 다운로드', exact: true}).click();
+        const configDownload = page.getByRole('dialog', {name: '설정파일 다운로드', exact: true});
+        await configDownload.locator('a[download="cluster.json"]').waitFor();
+        assert.equal(await configDownload.getByText(/보안 증적/).count(), 0, 'evidence has a single download entry');
+        await configDownload.getByRole('button', {name: '닫기', exact: true}).click();
+        await configDownload.waitFor({state: 'hidden'});
+
+        await menuTrigger.click();
+        await managementMenu.getByRole('menuitem', {name: '보안 증적 다운로드', exact: true}).click();
+        const evidenceDownload = page.getByRole('dialog', {name: '보안 증적 다운로드', exact: true});
+        const [archive] = await Promise.all([
+          page.waitForEvent('download'),
+          evidenceDownload.getByRole('button', {name: '다운로드', exact: true}).click(),
+        ]);
+        assert.equal(archive.suggestedFilename(), 'fixture-evidence.zip');
+        await evidenceDownload.getByRole('button', {name: '닫기', exact: true}).click();
+        await evidenceDownload.waitFor({state: 'hidden'});
+
+        await menuTrigger.click();
+        await managementMenu.getByRole('menuitem', {name: 'ABLESTACK 업데이트', exact: true}).click();
+        const update = page.getByRole('dialog', {name: 'ABLESTACK 업데이트', exact: true});
+        await update.getByRole('button', {name: '취소', exact: true}).click();
+        await update.waitFor({state: 'hidden'});
+
         const checks = [
           [glueUpdate, '전체 호스트 Glue 설정 업데이트', '/api/v1/cube/glue/config/update', '전체 호스트 Glue 설정 업데이트가 완료되었습니다.', {action: 'update'}],
           [sshPort, 'SSH 포트 변경', '/api/v1/cube/security/patch', 'SSH 포트를 10022(으)로 변경했습니다.',
@@ -341,15 +379,37 @@ try {
         await page.screenshot({path: path.join(captures, 'cluster-summary.png'), fullPage: true});
         await page.setViewportSize({width: 2234, height: 960});
         await page.evaluate(() => document.documentElement.classList.add('pf-v6-theme-dark'));
-        assert.equal(await clusterStatus.evaluate((grid) =>
-          new Set([...grid.children].map((item) => item.getBoundingClientRect().x)).size), 4);
+        const ribbon = overview.locator('.ct-deploy-ribbon--complete');
+        const footer = ribbon.locator('.ct-deploy-ribbon__footer');
+        const tools = footer.getByRole('button', {name: '관리 도구', exact: true});
+        await ribbon.getByText('4.23.0.0-Mold.Europa.202611251209', {exact: true}).waitFor();
+        const gridTracks = () => clusterStatus.evaluate(grid => {
+          const cards = Array.from(grid.children, item => item.getBoundingClientRect());
+          return {
+            columns: new Set(cards.map(card => card.x)).size,
+            rows: new Set(cards.map(card => card.y)).size,
+          };
+        });
+        assert.deepEqual(await gridTracks(), {columns: 2, rows: 2}, 'wide screens retain the 2×2 grid');
+        const [shortcutBounds, toolsBounds] = await Promise.all([
+          footer.getByRole('button', {name: '스토리지센터', exact: true}).boundingBox(), tools.boundingBox(),
+        ]);
+        assert.ok(Math.abs(shortcutBounds.y - toolsBounds.y) <= 1, 'desktop shortcuts and management tools share a row');
+        assert.equal(await clusterStatus.locator('dt').first().evaluate(el => getComputedStyle(el).fontSize), '17px');
+        assert.equal(await clusterStatus.locator('.ct-card-dot-status').first().evaluate(el => getComputedStyle(el).fontSize), '16px');
         await assertReadable(clusterStatus.locator('dt'), 'dark cluster summary labels');
-        await page.screenshot({path: path.join(captures, 'cluster-summary-dark.png'), fullPage: true});
-        await page.evaluate(() => document.documentElement.classList.remove('pf-v6-theme-dark'));
+        await ribbon.screenshot({path: path.join(captures, 'cluster-overview-dark.png'), animations: 'disabled'});
         await page.setViewportSize({width: 390, height: 844});
-        assert.equal(await clusterStatus.evaluate((grid) =>
-          new Set([...grid.children].map((item) => item.getBoundingClientRect().x)).size), 1);
-        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+        assert.deepEqual(await gridTracks(), {columns: 1, rows: 4}, 'mobile cards stack in reading order');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+          'expanded mobile overview has no horizontal overflow');
+        await tools.click();
+        await managementMenu.getByRole('menuitem', {name: '설정파일 다운로드', exact: true}).waitFor();
+        await page.keyboard.press('Escape');
+        await managementMenu.waitFor({state: 'hidden'});
+        await page.setViewportSize({width: 390, height: 1200});
+        await ribbon.screenshot({path: path.join(captures, 'cluster-overview-mobile.png'), animations: 'disabled'});
+        await page.evaluate(() => document.documentElement.classList.remove('pf-v6-theme-dark'));
         await page.setViewportSize({width: 1440, height: 1100});
       }
       await overviewToggle.click();
@@ -424,12 +484,26 @@ try {
       await page.screenshot({ path: path.join(captures, product + '-gfs.png') });
     }
     if (product === 'hci') {
-      for (const [action, title] of [
-        ['prepare_cluster_config', '클러스터 구성 준비 마법사'],
-        ['deploy_storage_vm', '스토리지센터 가상머신 배포 마법사'],
-        ['deploy_cloud_vm', '클라우드센터 가상머신 배포 마법사'],
-      ]) {
-        await page.getByLabel('배포·운영 작업', { exact: true }).selectOption(action);
+      const completedStatus = structuredClone(responses['/api/v1/cube/deploy/status']);
+      const wizardSteps = [
+        ['prepare_cluster_config', '클러스터 구성 준비', {ccfg_status: 'false', scvm_bootstrap_status: 'false', ccvm_bootstrap_status: 'false'}],
+        ['deploy_storage_vm', '스토리지센터 가상머신 배포', {scvm_status: 'not deployed', scvm_bootstrap_status: 'false', sc_status: ''}],
+        ['deploy_cloud_vm', '클라우드센터 가상머신 배포', {ccvm_status: 'not deployed', ccvm_bootstrap_status: 'false'}],
+      ];
+      const setupWizardStage = async ([action, , raw]) => {
+        const status = structuredClone(completedStatus);
+        Object.assign(status.data.raw, raw, {wall_monitoring_status: 'false'});
+        status.data.available_actions = [action];
+        await page.evaluate(status => { window.__responses['/api/v1/cube/deploy/status'] = status; }, status);
+        await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+      };
+      const currentStep = (label) => page.locator('.ct-deploy-details[open] .ct-deploy-ribbon__stage--current')
+        .filter({has: page.getByText(label, {exact: true})});
+      for (const step of wizardSteps) {
+        const [action, label] = step;
+        const title = label + ' 마법사';
+        await setupWizardStage(step);
+        await currentStep(label).click();
         const dialog = page.getByRole('dialog', { name: title, exact: true });
         await dialog.waitFor();
         const next = dialog.getByRole('button', { name: '다음', exact: true });
@@ -689,7 +763,7 @@ try {
               {DEVICE: 'virbr0', TYPE: 'bridge', STATE: 'connected'},
             ]}};
           }, nicPath);
-          await page.getByLabel('배포·운영 작업', {exact: true}).selectOption(action);
+          await currentStep(label).click();
           await dialog.waitFor();
           await next.click();
           await next.click();
@@ -701,7 +775,7 @@ try {
           await page.evaluate(([path, response]) => { window.__responses[path] = response; }, [nicPath, responses[nicPath]]);
         }
         if (action === 'deploy_storage_vm') {
-          await page.getByLabel('배포·운영 작업', {exact: true}).selectOption(action);
+          await currentStep(label).click();
           await dialog.waitFor();
           for (let step = 0; step < 2; step += 1) await next.click();
           await dialog.getByRole('button',{name:'건너뛰기',exact:true}).click();
@@ -732,11 +806,12 @@ try {
         assert.deepEqual(errors, [], title + ': opening, next and cancel have no runtime exceptions');
         await page.getByRole('button', { name: '상태 새로고침', exact: true }).waitFor();
       }
+      await setupWizardStage(wizardSteps[0]);
       for (const ui of [{}, {cluster_type_powerflex: true}, {cluster_type_hci_filesystem: true},
         {cluster_type_powerflex: true, cluster_type_hci_filesystem: true},
         {cluster_type_powerflex: false, cluster_type_hci_filesystem: false}]) {
         await page.evaluate((ui) => { window.__responses['/api/v1/cube/system/config'].val.ui = ui; }, ui);
-        await page.getByLabel('배포·운영 작업', { exact: true }).selectOption('prepare_cluster_config');
+        await currentStep('클러스터 구성 준비').click();
         const wizard = page.getByRole('dialog', {name: '클러스터 구성 준비 마법사', exact: true});
         await wizard.getByRole('button', {name: '다음', exact: true}).click();
         const expected = 3 + Number(ui.cluster_type_powerflex === true) + Number(ui.cluster_type_hci_filesystem === true);
@@ -765,6 +840,7 @@ try {
         await wizard.getByRole('button', {name: 'Close', exact: true}).click();
         await wizard.waitFor({state: 'hidden'});
       }
+      await page.evaluate(status => { window.__responses['/api/v1/cube/deploy/status'] = status; }, completedStatus);
       for (const kind of ['scvm', 'ccvm']) {
         await page.evaluate((kind) => {
           const id = 'a'.repeat(32);
@@ -832,7 +908,6 @@ try {
           window.__responses['/api/v1/cube/deploy/status'].data.raw[kind + '_bootstrap_status'] = 'true';
         }, kind);
       }
-      const completedStatus = structuredClone(responses['/api/v1/cube/deploy/status']);
       const taskTitle = (message) => page.locator('.pf-v6-c-alert__title').filter({hasText: message});
       const preparedStatus = structuredClone(completedStatus);
       Object.assign(preparedStatus.data.raw, {
@@ -945,6 +1020,8 @@ try {
         const menu = page.locator('.ct-deploy-management-menu');
         await menu.getByRole('menuitem', {name: '설정파일 다운로드', exact: true}).waitFor();
         await menu.getByRole('menuitem', {name: '라이선스 관리', exact: true}).waitFor();
+        await menu.getByRole('menuitem', {name: '보안 증적 다운로드', exact: true}).waitFor();
+        await menu.getByRole('menuitem', {name: 'ABLESTACK 업데이트', exact: true}).waitFor();
         await page.waitForFunction(() => {
           const menu = document.querySelector('.ct-deploy-management-menu');
           if (!menu) return false;
@@ -952,7 +1029,7 @@ try {
           return Number(getComputedStyle(menu).opacity) === 1 && rect.top >= 0 && rect.left >= 0 && rect.right <= innerWidth + 1 && rect.bottom <= innerHeight + 1;
         });
         assert.equal(await menu.evaluate((node) => node.closest('.pf-v6-c-page__main') === null), true, 'menu escapes the scroll container');
-        assert.equal(await menu.evaluate((node) => node.scrollHeight <= node.clientHeight + 1), true, 'two menu items do not create an internal scrollbar');
+        assert.equal(await menu.evaluate((node) => node.scrollHeight <= node.clientHeight + 1), true, 'setup tools fit without an internal scrollbar');
         await page.screenshot({path: path.join(captures, 'management-menu-' + viewport.width + 'x' + viewport.height + '.png')});
         await page.keyboard.press('Escape');
         await menu.waitFor({state: 'hidden'});
