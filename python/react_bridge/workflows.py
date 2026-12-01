@@ -104,6 +104,8 @@ def apply_license(a, roles):
 
 
 def bootstrap(a, kind):
+    if kind == 'scvm' and a.cluster().get('addedHost') == socket.gethostname().split('.')[0]:
+        raise ValueError('추가 호스트의 SCVM을 기존 Glue 클러스터에 연결해 주세요.')
     title = '스토리지센터' if kind == 'scvm' else '클라우드센터'
     run(a, title + ' 가상머신 초기 설정 확인', lambda: wait_ready(a, kind + '-mngt'))
     info = checked(a, 'license/register_license.py', ['--status']).get('val', {})
@@ -243,42 +245,33 @@ def cluster_apply(a, payload):
             if row.get(key):
                 ipaddress.ip_address(row[key])
     emit(a, '클러스터 구성 정보 확인이 완료되었습니다.')
-    pcs = definition.get('pcs_cluster_list', [])
-    profile = {'clusterConfig': {'type': kind, 'hosts': rows, 'ccvm': definition.get('ccvm', a.cluster().get('ccvm')),
-                                'pcsCluster': {'hostname' + str(i + 1): atom(host) for i, host in enumerate(pcs)}}}
-    enrollment = payload.get('enrollment', {})
-    source = enrollment.get('source', 'existing')
-    run(a, '호스트 통신 등록 및 연결 설정 적용', lambda: a.command(
-        ['python3', '/usr/libexec/ablestack/node-agent/cluster_enrollment.py', 'prepare', '--source',
-         choice(source, ('new', 'existing'))], timeout=300,
-        stdin=json.dumps({'cluster': profile, 'registration': enrollment.get('registration')}).encode()))
-    adding = definition.get('option') == 'add'
-    args = ['insertAllHost' if adding else 'insert', '--type', kind, '--json-string', json.dumps(rows),
-            '--iscsi-storage', str(definition.get('storage_network', 'false')).lower()]
-    if adding:
-        args += ['--exclude-hostname', atom(definition['new_hostname'])]
-    for key, option in [('ccvm', '--ccvm-mngt-ip')]:
-        if definition.get(key, {}).get('ip'):
-            args += [option, str(ipaddress.ip_address(definition[key]['ip']))]
-    manage = definition.get('mngtNic', {})
-    for key, option in [('cidr', '--mngt-nic-cidr'), ('gw', '--mngt-nic-gw'), ('dns', '--mngt-nic-dns')]:
-        if manage.get(key) != '' and manage.get(key) is not None:
-            args += [option, atom(manage[key])]
-    if pcs:
-        args += ['--pcs-cluster-list', *map(atom, pcs)]
-    if definition.get('external_timeserver'):
-        args += ['--extenal-timeserver', atom(definition['external_timeserver'])]
-    result = checked(a, 'cluster/cluster_config.py', args)
-    if adding:
-        if kind == 'ablestack-vm':
-            ipmi = definition['ipmi']
-            fields = [atom(ipmi['ip']), '623', str(ipmi['user']), str(ipmi['password'])]
-            if any(',' in value or ';' in value for value in fields):
-                raise ValueError('IPMI 계정 정보에는 쉼표와 세미콜론을 사용할 수 없습니다.')
-            checked(a, 'gfs/gfs_manage.py', ['--extend-pcs-cluster', '--password', 'password', '--stonith', ','.join(fields),
-                     '--mount-point', '/mnt/glue-gfs', '--iscsi-check', str(definition.get('storage_network', 'false')).lower(),
-                     '--list-ip', ' '.join(map(atom, pcs))])
-        checked(a, 'ablestack_json/ablestackJson.py', ['allUpdate'])
+    if definition.get('option') == 'add':
+        from host_add import add_host
+        result = add_host(a, payload)
+    else:
+        pcs = definition.get('pcs_cluster_list', [])
+        profile = {'clusterConfig': {'type': kind, 'hosts': rows, 'ccvm': definition.get('ccvm', a.cluster().get('ccvm')),
+                                    'pcsCluster': {'hostname' + str(i + 1): atom(host) for i, host in enumerate(pcs)}}}
+        enrollment = payload.get('enrollment', {})
+        source = enrollment.get('source', 'existing')
+        run(a, '호스트 통신 등록 및 연결 설정 적용', lambda: a.command(
+            ['python3', '/usr/libexec/ablestack/node-agent/cluster_enrollment.py', 'prepare', '--source',
+             choice(source, ('new', 'existing'))], timeout=300,
+            stdin=json.dumps({'cluster': profile, 'registration': enrollment.get('registration')}).encode()))
+        args = ['insert', '--type', kind, '--json-string', json.dumps(rows),
+                '--iscsi-storage', str(definition.get('storage_network', 'false')).lower()]
+        for key, option in [('ccvm', '--ccvm-mngt-ip')]:
+            if definition.get(key, {}).get('ip'):
+                args += [option, str(ipaddress.ip_address(definition[key]['ip']))]
+        manage = definition.get('mngtNic', {})
+        for key, option in [('cidr', '--mngt-nic-cidr'), ('gw', '--mngt-nic-gw'), ('dns', '--mngt-nic-dns')]:
+            if manage.get(key) != '' and manage.get(key) is not None:
+                args += [option, atom(manage[key])]
+        if pcs:
+            args += ['--pcs-cluster-list', *map(atom, pcs)]
+        if definition.get('external_timeserver'):
+            args += ['--extenal-timeserver', atom(definition['external_timeserver'])]
+        result = checked(a, 'cluster/cluster_config.py', args)
     times = payload.get('time_servers') or [definition.get('external_timeserver')]
     times = [atom(value) for value in times if value]
     if times or payload.get('time_role'):

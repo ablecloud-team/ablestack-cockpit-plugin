@@ -13,6 +13,8 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tools/node-agent"))
 import cluster_enrollment as enrollment
+import cluster_extension as extension
+from subprocess import CompletedProcess
 import node_setup
 import provision
 
@@ -89,6 +91,62 @@ class ClusterEnrollmentTests(unittest.TestCase):
 
     def export(self, host):
         return enrollment.export_registration(host, self.root / "cube1/var", self.root / "cube1/properties")
+
+    def test_extend_hci_retains_existing_identities_and_reuses_new_registration_on_retry(self):
+        base = profile()
+        base["clusterConfig"]["mngtNic"] = {"cidr": "24", "gw": "192.0.2.1", "dns": "192.0.2.2"}
+        self.prepare(cluster=base, allow_create=True)
+        for host in ("cube2", "cube3"):
+            self.prepare(host, cluster=base, registration=self.export(host))
+        issuer = self.root / "cube1/var/issuer-bundles"
+        existing = {bundle.name: (bundle / "node.crt").read_bytes() for bundle in issuer.iterdir()}
+        for vm in ("scvm1", "scvm2", "scvm3", "ccvm"):
+            config = self.root / vm / "etc"
+            config.mkdir(parents=True)
+            settings = node_setup.read_json(issuer / vm / "agent.json")
+            settings["tls"]["cert"] = str(issuer / vm / "node.crt")
+            extension.write_json(config / "agent.json", settings)
+
+        test = self
+
+        class Client:
+            def rpc(self, node, operation):
+                test.assertNotEqual(node, "cube4")
+                test.assertEqual(operation, "health")
+
+            def execute(self, node, argv, stdin, timeout):
+                home = test.root / node
+                extension.update_peer(json.loads(stdin), home / "etc", home / "var", home / "properties",
+                                      firewall=lambda *_: None)
+                return CompletedProcess(argv, 0, b"", b"")
+
+        row = {"hostname": "cube4", "ablecube": "192.0.2.14", "ablecubePn": "198.51.100.4",
+               "scvmMngt": "192.0.2.24", "scvm": "198.51.100.14", "scvmCn": "203.0.113.14"}
+        request = {"name": "cube4", "host": row, "pcs_address": row["ablecubePn"], "base": base}
+        cube1 = self.root / "cube1"
+
+        def extend():
+            return extension.extend(request, Client(), config_dir=cube1 / "etc", state_dir=cube1 / "var",
+                                    properties_dir=cube1 / "properties", restart=lambda: None,
+                                    firewall=lambda *_: None, verify_network=lambda *_: None)
+
+        result = extend()
+        updated = result["profile"]["clusterConfig"]
+        self.assertEqual(updated["hosts"][:3], base["clusterConfig"]["hosts"])
+        self.assertEqual(updated["ccvm"], base["clusterConfig"]["ccvm"])
+        self.assertEqual(updated["mngtNic"], base["clusterConfig"]["mngtNic"])
+        self.assertEqual(updated["pcsCluster"]["hostname4"], row["ablecubePn"])
+        self.assertEqual(set(result["registration"]["bundles"]), {"cube4", "scvm4", "ccvm"})
+        for node, cert in existing.items():
+            self.assertEqual((issuer / node / "node.crt").read_bytes(), cert)
+            active = node_setup.read_json(self.root / node / "etc/agent.json")
+            self.assertIn("cube4", active["nodes"])
+        self.assertEqual(result["registration"], extend()["registration"])
+        extension.write_json(cube1 / "properties/cluster.json", result["profile"])
+        self.assertEqual(result["registration"], extend()["registration"])
+        self.prepare("cube4", cluster=result["profile"], registration=result["registration"])
+        exported = enrollment.export_registration("cube2", self.root / "cube2/var", self.root / "cube2/properties")
+        self.assertEqual(exported["digest"], result["registration"]["digest"])
 
     def test_same_kickstart_requires_first_host_profile_or_registration_before_issuing_credentials(self):
         with self.assertRaisesRegex(ValueError, "registration file"):

@@ -390,6 +390,7 @@ function parseClusterConfigFile(text: string) {
 
   return {
     clusterType,
+    clusterConfig,
     hostRows,
     pcsNodeIpSource,
     ccvmMgmtIp: outputText(ccvm.ip),
@@ -735,8 +736,15 @@ export default function ClusterConfigPrepareWizardModal({
       const text = await file.text();
       if (version !== clusterConfigFileReadVersion.current) return;
       const fileConfig = parseClusterConfigFile(text);
+      if (clusterHostMode === "add" && !["ablestack-hci", "ablestack-vm"].includes(fileConfig.clusterType)) {
+        setHostsFileError("추가 호스트를 지원하는 HCI 또는 VM 클러스터의 cluster.json을 선택해 주세요.");
+        return;
+      }
+      const existingRows = fileConfig.hostRows.filter((row) =>
+        clusterHostMode !== "add" || row.hostName !== currentHostname);
+      const addedRow = fileConfig.hostRows.find((row) => row.hostName === currentHostname);
       const rows = clusterHostMode === "add"
-        ? [...fileConfig.hostRows, {
+        ? [...existingRows, addedRow ?? {
           hostName: currentHostname,
           hostIp: currentHostIp,
           storageIp: "",
@@ -749,7 +757,7 @@ export default function ClusterConfigPrepareWizardModal({
 
       setHostsFileText(text);
       setClusterType(fileConfig.clusterType);
-      setExistingHostCount(clusterHostMode === "add" ? fileConfig.hostRows.length : 0);
+      setExistingHostCount(clusterHostMode === "add" ? existingRows.length : 0);
       setHosts(rows);
       setHostCount(rows.length);
       setPcsNodeIpSource(fileConfig.pcsNodeIpSource);
@@ -841,7 +849,7 @@ export default function ClusterConfigPrepareWizardModal({
   const isStandalone = clusterType === "ablestack-standalone";
   const isAddHost = clusterHostMode === "add";
 	const isHciAddHost = isHciCluster && isAddHost;
-  const canUseAddHost = !isStandalone;
+  const canUseAddHost = clusterType === "ablestack-hci" || clusterType === "ablestack-vm";
   const registration = registrationSelection?.status === "valid" ? registrationSelection.value : null;
   const uploadValidationMessage = hostsFileMode === "existing" ? firstError(
     registrationSelection?.status === "invalid" ? registrationSelection.message : "",
@@ -990,6 +998,7 @@ export default function ClusterConfigPrepareWizardModal({
     }
 
     if (uploadValidationMessage) return uploadValidationMessage;
+    if (isAddHost && sshKeyMode !== "existing") return "추가 호스트에는 기존 클러스터의 SSH KEY 파일을 사용해 주세요.";
 
     if (!clusterType) return "OS Type을 선택해주세요.";
     if (!isIntegerInRange(hostCount, isVmLikeCluster || isStandalone ? 1 : 3, isStandalone ? 1 : 99)) {
@@ -1016,16 +1025,16 @@ export default function ClusterConfigPrepareWizardModal({
         }
       }
 
-      if (isHciCluster && visibleHosts.some((host) => !isIpv4(pcsNodeAddress(host)))) {
+      if (!isAddHost && isHciCluster && visibleHosts.some((host) => !isIpv4(pcsNodeAddress(host)))) {
         return pcsNodeIpSource === "ablecube"
           ? "PCS 노드 주소로 사용할 호스트 IP 형식을 확인해주세요."
           : "PCS 노드 주소로 사용할 호스트 PN IP 형식을 확인해주세요.";
       }
     }
 
+    const ccvmMessage = requireIpv4(ccvmMgmtIp, "CCVM 관리 IP");
+    if (ccvmMessage) return isAddHost ? "기존 cluster.json의 CCVM 관리 IP를 확인해 주세요." : ccvmMessage;
     if (!isAddHost) {
-      const ccvmMessage = requireIpv4(ccvmMgmtIp, "CCVM 관리 IP");
-      if (ccvmMessage) return ccvmMessage;
       if (!isIntegerInRange(mgmtCidr, 0, 32)) return "관리 NIC CIDR 범위는 0~32 입니다.";
       const gatewayMessage = optionalIpv4(mgmtGateway, "관리 NIC Gateway");
       if (gatewayMessage) return gatewayMessage;
@@ -1033,7 +1042,7 @@ export default function ClusterConfigPrepareWizardModal({
       if (dnsMessage) return dnsMessage;
     }
 
-    if (isAddHost) {
+    if (isAddHost && clusterType === "ablestack-vm") {
       const ipmiMessage = firstError(
         requireIpv4(ipmiIp, "IPMI IP"),
         requireValue(ipmiUser, "IPMI User를 입력해주세요."),
@@ -1086,7 +1095,8 @@ export default function ClusterConfigPrepareWizardModal({
     return {
       mode: "partial",
       only: ["cluster_apply"],
-      enrollment: { source: hostsFileMode, registration },
+      enrollment: { source: hostsFileMode, registration: isAddHost ? null : registration },
+      ...(isAddHost ? { existing_cluster: parseClusterConfigFile(hostsFileText).clusterConfig } : {}),
       time_servers: [timeServer1, timeServer2, externalTimeServer].filter(Boolean),
       time_role: hostRole,
       update_system_profile: true,
@@ -1104,7 +1114,7 @@ export default function ClusterConfigPrepareWizardModal({
         } : {}),
         external_timeserver: externalTimeServer.trim() || timeServer1.trim(),
         storage_network: String(clusterType === "ablestack-vm" && isIscsiExclusive),
-        ...(pcsClusterList.length > 0 ? { pcs_cluster_list: pcsClusterList } : {}),
+        ...(!isAddHost && pcsClusterList.length > 0 ? { pcs_cluster_list: pcsClusterList } : {}),
         hosts: hostsPayload,
         ...(internalToken ? {
           security: {
@@ -1113,7 +1123,7 @@ export default function ClusterConfigPrepareWizardModal({
         } : {}),
 		...(isAddHost ? {
 		  new_hostname: visibleHosts[existingHostCount]?.hostName.trim() ?? currentHostname.trim(),
-          ipmi: { ip: ipmiIp, user: ipmiUser, password: ipmiPassword },
+          ...(clusterType === "ablestack-vm" ? { ipmi: { ip: ipmiIp, user: ipmiUser, password: ipmiPassword } } : {}),
         } : {}),
       },
     };
@@ -1451,7 +1461,7 @@ export default function ClusterConfigPrepareWizardModal({
                 <TextInput
                   aria-label={`호스트명 ${idx + 1}`}
                   value={row.hostName}
-				  isDisabled={isExistingRow}
+                  isDisabled={isAddHost}
                   onChange={(_event, value) => updateHost(idx, "hostName", value)}
                 />
               </td>
@@ -1695,6 +1705,9 @@ export default function ClusterConfigPrepareWizardModal({
                       setClusterHostMode("add");
                       setHostsFileMode("existing");
                       setSshKeyMode("existing");
+                      setRegistrationSelection(null);
+                      setHostRole("other");
+                      clearClusterConfigFile();
                     }}
                   />
                 </div>
@@ -1719,7 +1732,7 @@ export default function ClusterConfigPrepareWizardModal({
                 </div>
               </FormGroup>
 
-              {hostsFileMode === "existing" && (
+              {hostsFileMode === "existing" && !isAddHost && (
                 <RegistrationInput hostname={currentHostname} selection={registrationSelection} onChange={setRegistrationSelection} />
               )}
               {hostsFileMode === "existing" && (
@@ -1735,6 +1748,7 @@ export default function ClusterConfigPrepareWizardModal({
                     onClear: clearClusterConfigFile,
                   })}
                   {hostsFileError && <Alert isInline variant="danger" title={hostsFileError} />}
+                  {isAddHost && <p>기존 호스트에서 내려받은 파일을 선택해 주세요. 호스트 통신 등록은 구성 중 자동으로 진행됩니다.</p>}
                 </FormGroup>
               )}
 
@@ -1758,7 +1772,7 @@ export default function ClusterConfigPrepareWizardModal({
                 </FormGroup>
               )}
 
-              {isHciCluster && (
+              {isHciCluster && !isAddHost && (
                 <FormGroup label="클러스터 관리 네트워크" labelHelp={<ClusterManagementNetworkHelp />}
                   className="ct-cluster-management-network-field" isRequired fieldId="pcs-node-ip-source">
                   <FormSelect
@@ -1812,7 +1826,7 @@ export default function ClusterConfigPrepareWizardModal({
                 </>
               )}
 
-			  {isAddHost && (
+			  {isAddHost && clusterType === "ablestack-vm" && (
                 <div className="ct-cluster-config-wizard__field-group">
                   <div className="ct-cluster-config-wizard__field-group-title">추가할 호스트 정보</div>
                   <FormGroup label="IPMI IP" isRequired fieldId="ipmi-ip">
@@ -1984,11 +1998,11 @@ export default function ClusterConfigPrepareWizardModal({
                           <DescriptionListDescription>{isIscsiExclusive ? "사용" : "미사용"}</DescriptionListDescription>
                         </DescriptionListGroup>
                       )}
-                      {isHciCluster && (
+                      {(isHciCluster || isAddHost) && (
                         <DescriptionListGroup>
                           <DescriptionListTerm>클러스터 관리 네트워크</DescriptionListTerm>
                           <DescriptionListDescription>
-                            {pcsNodeIpSource === "ablecube" ? "관리 네트워크" : "스토리지 네트워크"}
+                            {isAddHost ? "기존 PCS 네트워크 자동 감지" : pcsNodeIpSource === "ablecube" ? "관리 네트워크" : "스토리지 네트워크"}
                           </DescriptionListDescription>
                         </DescriptionListGroup>
                       )}
@@ -2024,7 +2038,7 @@ export default function ClusterConfigPrepareWizardModal({
                           </DescriptionListGroup>
                         </>
                       )}
-					  {isAddHost && (
+					  {isAddHost && clusterType === "ablestack-vm" && (
                         <>
                           <DescriptionListGroup>
                             <DescriptionListTerm>IPMI IP</DescriptionListTerm>

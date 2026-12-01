@@ -142,6 +142,7 @@ const MESSAGE_LABELS: Record<string, string> = {
     cluster_config_required: "클러스터 구성 준비가 필요합니다.",
     storage_vm_not_deployed: "스토리지센터 가상머신 배포가 필요합니다.",
     storage_vm_not_configured: "스토리지센터 구성이 필요합니다.",
+    storage_node_join_required: "추가한 스토리지센터 VM을 기존 Glue 클러스터에 연결해 주세요.",
     storage_cluster_not_configured: "스토리지 클러스터 상세 구성이 필요합니다.",
     hci_shared_file_not_configured: "RBD/GFS 구성이 필요합니다.",
     gfs_storage_not_configured: "GFS 스토리지 구성이 필요합니다.",
@@ -676,6 +677,7 @@ function visibleActions(status: DeployStatusData, currentStage: string): string[
 
     if (
         currentStage === STORAGE_CENTER_CONFIGURE_STAGE &&
+        status.messageKey !== "storage_node_join_required" &&
         isRunningStatus(status.raw.storageVmStatus) &&
         !isTrueStatus(status.raw.storageVmBootstrapStatus)
     ) {

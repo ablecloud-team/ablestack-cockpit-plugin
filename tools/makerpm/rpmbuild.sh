@@ -52,7 +52,7 @@ if ! grep -Eq '^%package[[:space:]]+agent[[:space:]]*$' "$SPEC_PATH" ||
   exit 1
 fi
 for required_source in agent.py client.py config.py cli.py transfer.py operations.py provision.py query_helpers.py remote_session.py management_firewall.py \
-    node_setup.py cluster_enrollment.py agent.json install.json install-bundle.sh bootstrap-vm.sh \
+    node_setup.py cluster_enrollment.py cluster_extension.py agent.json install.json install-bundle.sh bootstrap-vm.sh \
     node-remote node-copy node-setup cube-agent.service cube-agent-setup.service \
     cube-agent-setup.path 90-cube-agent-setup; do
   if [ ! -f "$BUILD_PATH/tools/node-agent/$required_source" ]; then

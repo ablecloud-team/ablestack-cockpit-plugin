@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import socket
 import re
 import subprocess
 import sys
@@ -169,7 +170,10 @@ def deployment_status():
             actions.append('deploy_storage_vm')
         elif has_storage and raw['scvm_bootstrap_status'] != 'true':
             stage, message, order = 'storage_cluster_configure', 'storage_vm_not_configured', 3
-            actions.append('configure_storage_vm')
+            if config.get('addedHost') == socket.gethostname().split('.')[0]:
+                message = 'storage_node_join_required'
+            else:
+                actions.append('configure_storage_vm')
         elif kind in ('ablestack-vm', 'ablestack-hci-filesystem') and raw['gfs_configure'] != 'true':
             stage, message, order = 'gfs_storage_configure', 'gfs_storage_not_configured', 4
             actions.append('configure_gfs_storage')

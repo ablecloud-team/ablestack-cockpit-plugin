@@ -501,6 +501,10 @@ seed ISO에는 비밀키가 들어가므로 접근을 제한하고 배포 산출
 
 ## SSH가 별도로 남아 있는 범위
 
+추가 호스트는 아직 Cube Agent 인증서가 없는 상태에서 기존 클러스터의
+공유 SSH 키로 첫 호스트의 CA에 등록 파일을 한 번 요청합니다. 발급 이후의
+호스트 및 VM 간 구성 작업은 Cube Agent를 사용합니다.
+
 이 변경은 플러그인 코드의 SSH/SCP/Paramiko 실행과 Cockpit `{host: ...}` 채널을
 대체합니다. Cephadm의 자체 배포/오케스트레이션과 Pacemaker `VirtualDomain`의
 `migration_transport=ssh`는 외부 구성 요소의 기능으로 남아 있습니다. 기존 SSH
