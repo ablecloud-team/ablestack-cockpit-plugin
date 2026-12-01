@@ -144,6 +144,15 @@ class ReactBridgeTests(unittest.TestCase):
             self.assertEqual(bridge.cloud_vm_status()['data']['State'], 'running')
         tool.assert_called_once_with('host/virshlist.py', target='cube2')
 
+    def test_ccvm_registered_with_pcs_can_be_stopped_without_a_local_domain(self):
+        for role, expected in [('Stopped', 'shut off'), ('', 'not deployed')]:
+            infrastructure = {'code': 200, 'val': {'ccvm_role': role, 'ccvm_running_node': ''}}
+            with self.subTest(role=role), \
+                 patch.object(bridge, 'cluster', return_value={'type': 'ablestack-hci'}), \
+                 patch.object(bridge, 'pcs_status', return_value=infrastructure), \
+                 patch.object(bridge, 'tool', return_value={'code': 200, 'data': []}):
+                self.assertEqual(bridge.cloud_vm_status()['data']['State'], expected)
+
     def test_removed_ccvm_never_keeps_a_cached_running_state(self):
         with patch.object(bridge, 'cluster', return_value={'type': 'ablestack-standalone'}), \
              patch.object(bridge, 'tool', return_value={'code': 200, 'data': []}):

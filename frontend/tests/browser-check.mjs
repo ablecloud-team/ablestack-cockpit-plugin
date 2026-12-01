@@ -235,7 +235,7 @@ try {
       if (hasHostCluster) {
         const hostCard = page.locator('.ct-status-card').filter({hasText: '호스트 클러스터 상태'});
         await hostCard.getByText('Host Cluster', {exact: true}).waitFor();
-        await hostCard.getByText('호스트 클러스터가 구성되었습니다.', {exact: true}).waitFor();
+        await hostCard.getByText('호스트 클러스터 상태가 Health OK입니다.', {exact: true}).waitFor();
         await hostCard.getByRole('button', {name: '카드 메뉴 열기'}).click();
         const hostMenu = page.locator('.ct-status-card__dropdown').filter({hasText: '클라우드센터 클러스터 클린업'});
         await hostMenu.waitFor();
@@ -329,6 +329,7 @@ try {
         await page.keyboard.press('Escape');
         await managementMenu.waitFor({state: 'hidden'});
         if (product === 'hci' && missing === 'wall_monitoring_status') {
+          await page.locator('.ct-status-card__footer').getByText('클라우드센터 가상머신이 배포되었습니다.', {exact: true}).waitFor();
           const current = page.locator('.ct-deploy-ribbon__stage--current').filter({hasText: '모니터링센터 구성'});
           await current.waitFor();
           const completed = page.locator('.ct-deploy-ribbon__stage--done');
@@ -365,15 +366,30 @@ try {
         await page.evaluate(() => {
           const raw = window.__responses['/api/v1/cube/deploy/status'].data.raw;
           Object.assign(raw, {sc_status: 'HEALTH_WARN', cc_status: 'HEALTH_ERR', scvm_status: 'shut off'});
+          window.__responses['/api/v1/cube/gluecluster/status'].cluster_status = 'HEALTH_WARN';
+          window.__responses['/api/v1/cube/infrastructure/status'].val.health = 'err';
+          window.__responses['/api/v1/cube/scvm/status'].data.scvm_status = 'shut off';
         });
         await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
         await overviewToggle.filter({hasText: 'ABLESTACK 클러스터 요약'}).waitFor();
         await ensureOverviewOpen();
         await clusterStatus.getByText('Stopped', {exact: true}).waitFor();
         assert.deepEqual(await clusterStatus.locator('dd').allTextContents(), ['Health Warn', 'Health Err', 'Stopped', 'Running']);
+        const cardFooters = page.locator('.ct-status-card__footer');
+        for (const message of [
+          '스토리지센터 클러스터 상태가 Health Warn입니다.',
+          '호스트 클러스터 상태가 Health Err입니다.',
+          '스토리지센터 가상머신이 Stopped 상태입니다.',
+          '클라우드센터 가상머신이 Running 상태입니다.',
+        ]) {
+          await cardFooters.getByText(message, {exact: true}).waitFor();
+        }
         await page.evaluate(() => {
           const raw = window.__responses['/api/v1/cube/deploy/status'].data.raw;
           Object.assign(raw, {sc_status: 'HEALTH_OK', cc_status: 'HEALTH_OK', scvm_status: 'running'});
+          window.__responses['/api/v1/cube/gluecluster/status'].cluster_status = 'HEALTH_OK';
+          window.__responses['/api/v1/cube/infrastructure/status'].val.health = 'ok';
+          window.__responses['/api/v1/cube/scvm/status'].data.scvm_status = 'running';
         });
         await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
         await overviewToggle.filter({hasText: 'ABLESTACK 클러스터 요약'}).waitFor();
@@ -1028,7 +1044,7 @@ try {
       const simulateScvmStatus = (scvm_status) => page.evaluate(({path, scvm_status}) => {
         window.__responses[path] = {code: 200, data: {scvm_status}};
       }, {path: scvmStatusPath, scvm_status});
-      await simulateScvmStatus('HEALTH_ERR');
+      await simulateScvmStatus('N/A');
       await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
       await scvmCard.getByText('스토리지센터 가상머신 상태 정보를 확인할 수 없습니다.', {exact: true}).waitFor();
       await openScvmMenu();
@@ -1037,7 +1053,7 @@ try {
       await page.keyboard.press('Escape');
       await simulateScvmStatus('shut off');
       await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
-      await scvmCard.getByText('스토리지센터 가상머신이 배포되었습니다.', {exact: true}).waitFor();
+      await scvmCard.getByText('스토리지센터 가상머신이 Stopped 상태입니다.', {exact: true}).waitFor();
       await openScvmMenu();
       assert.equal(await scvmDeploy.count(), 0, 'a stopped VM is still registered');
       await scvmDelete.click();
@@ -1120,7 +1136,8 @@ try {
       await page.getByRole('button', { name: '상태 새로고침' }).click();
       await page.waitForFunction((previous) => window.__requests.filter((call) => call.request.path === '/api/v1/cube/ccvm/status').length > previous, previousVmQueries);
       const card = page.locator('.ct-status-card').filter({ hasText: '클라우드센터 가상머신 상태' });
-      await card.getByText('N/A', { exact: true }).first().waitFor();
+      await card.getByText('미배포', {exact: true}).waitFor();
+      await card.getByText('클라우드센터 가상머신이 배포되지 않았습니다.', {exact: true}).waitFor();
       await page.evaluate(() => {
         const response = structuredClone(window.__responses['/api/v1/cube/deploy/status']);
         response.data.os_type = '';

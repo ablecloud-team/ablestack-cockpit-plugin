@@ -67,8 +67,8 @@ function readFirstString(data: Record<string, unknown>, keys: string[]): string 
 function normalizeVmStatus(status: string | null): string {
   const normalized = status?.toLowerCase();
 
-  if (normalized === "running") {
-    return "running";
+  if (normalized === "running" || normalized === "not deployed") {
+    return normalized;
   }
 
   if (

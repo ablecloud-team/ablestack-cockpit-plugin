@@ -274,48 +274,89 @@ export default function StatusPage() {
                 <CloudClusterStatus
                   key="cloud-cluster"
                   pollingEnabled={deployStatus.polling.cloudCluster.enabled}
+                  showCurrentStatus={deploymentComplete}
                   onReadyChange={setIsHostClusterReady}
                 />
             );
             cards.push(<GfsDiskStatus key="gfs-disk" pollingEnabled={deployStatus.polling.gfsDisk.enabled} />);
-            cards.push(<CloudVmStatus key="cloud-vm" pollingEnabled={deployStatus.polling.cloudVm.enabled} />);
+            cards.push(
+                <CloudVmStatus
+                  key="cloud-vm"
+                  pollingEnabled={deployStatus.polling.cloudVm.enabled}
+                  showCurrentStatus={deploymentComplete}
+                />
+            );
         } else if (osType === "ablestack-standalone") {
-            cards.push(<CloudVmStatus key="cloud-vm" pollingEnabled={deployStatus.polling.cloudVm.enabled} />);
+            cards.push(
+                <CloudVmStatus
+                  key="cloud-vm"
+                  pollingEnabled={deployStatus.polling.cloudVm.enabled}
+                  showCurrentStatus={deploymentComplete}
+                />
+            );
         } else if (osType === "ablestack-hci-filesystem") {
             cards.push(
                 <StorageClusterStatus
                   key="storage-cluster"
                   pollingEnabled={deployStatus.polling.storageCluster.enabled}
+                  showCurrentStatus={deploymentComplete}
                 />
             );
             cards.push(
                 <CloudClusterStatus
                   key="cloud-cluster"
                   pollingEnabled={deployStatus.polling.cloudCluster.enabled}
+                  showCurrentStatus={deploymentComplete}
                   onReadyChange={setIsHostClusterReady}
                 />
             );
-            cards.push(<StorageVmStatus key="storage-vm" pollingEnabled={deployStatus.polling.storageVm.enabled}
-              onDeploy={(restoreUnavailable) => setStorageVmDeployMode(restoreUnavailable ? "restore-unavailable" : "fresh")} />);
-            cards.push(<CloudVmStatus key="cloud-vm" pollingEnabled={deployStatus.polling.cloudVm.enabled} />);
+            cards.push(
+                <StorageVmStatus
+                  key="storage-vm"
+                  pollingEnabled={deployStatus.polling.storageVm.enabled}
+                  showCurrentStatus={deploymentComplete}
+                  onDeploy={(restoreUnavailable) => setStorageVmDeployMode(restoreUnavailable ? "restore-unavailable" : "fresh")}
+                />
+            );
+            cards.push(
+                <CloudVmStatus
+                  key="cloud-vm"
+                  pollingEnabled={deployStatus.polling.cloudVm.enabled}
+                  showCurrentStatus={deploymentComplete}
+                />
+            );
             addGfsCards();
         } else {
             cards.push(
                 osType === 'powerflex' ? <PowerflexStatus key="powerflex" /> : <StorageClusterStatus
                   key="storage-cluster"
                   pollingEnabled={deployStatus.polling.storageCluster.enabled}
+                  showCurrentStatus={deploymentComplete}
                 />
             );
             cards.push(
                 <CloudClusterStatus
                   key="cloud-cluster"
                   pollingEnabled={deployStatus.polling.cloudCluster.enabled}
+                  showCurrentStatus={deploymentComplete}
                   onReadyChange={setIsHostClusterReady}
                 />
             );
-            cards.push(<StorageVmStatus key="storage-vm" pollingEnabled={deployStatus.polling.storageVm.enabled}
-              onDeploy={(restoreUnavailable) => setStorageVmDeployMode(restoreUnavailable ? "restore-unavailable" : "fresh")} />);
-            cards.push(<CloudVmStatus key="cloud-vm" pollingEnabled={deployStatus.polling.cloudVm.enabled} />);
+            cards.push(
+                <StorageVmStatus
+                  key="storage-vm"
+                  pollingEnabled={deployStatus.polling.storageVm.enabled}
+                  showCurrentStatus={deploymentComplete}
+                  onDeploy={(restoreUnavailable) => setStorageVmDeployMode(restoreUnavailable ? "restore-unavailable" : "fresh")}
+                />
+            );
+            cards.push(
+                <CloudVmStatus
+                  key="cloud-vm"
+                  pollingEnabled={deployStatus.polling.cloudVm.enabled}
+                  showCurrentStatus={deploymentComplete}
+                />
+            );
         }
 
         if (cards.length === 0) {
