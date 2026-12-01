@@ -291,7 +291,7 @@ if not run(['fence_ipmilan', '--ip=' + settings['ip'], '--username=' + settings[
     sys.exit('추가 호스트의 IPMI 전원 상태를 조회하지 못했습니다.')
 if settings['create'] and not run(['pcs', 'stonith', 'create', settings['id'], 'fence_ipmilan', *fields,
         'ipport=623', 'lanplus=1', 'method=onoff', 'delay=10', 'pcmk_host_list=' + settings['address'],
-        'pcmk_off_action=off', 'pcmk_reboot_action=reboot']):
+        'pcmk_off_action=off', 'pcmk_reboot_action=off']):
     sys.exit('추가 호스트의 fencing 리소스 생성에 실패했습니다.')
 """
 
