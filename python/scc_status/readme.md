@@ -94,7 +94,7 @@ json 형태의 return값 확인
                     "restful"
                 ],
                 "services": {
-                    "dashboard": "https://scvm2:8443/",
+                    "dashboard": "https://scvm2:18443/",
                     "prometheus": "http://scvm2:9283/"
                 }
             },

@@ -16,7 +16,8 @@ import socket
 
 from ablestack import *
 from sh import python3
-from sh import ssh
+from sh import Command as _RemoteCommand
+ssh = _RemoteCommand('/usr/libexec/ablestack/node-remote')
 
 hosts_file_path = "/etc/hosts"
 ablecloud_file_path = pluginpath+"/tools/properties/ablestack.json"
@@ -54,7 +55,7 @@ def openClusterJson():
             ret = json.load(json_file)
     except Exception as e:
         ret = createReturn(code=500, val='cluster.json read error')
-        print ('EXCEPTION : ',e)
+
 
     return ret
 json_data = openClusterJson()
@@ -88,7 +89,9 @@ def remove(args):
             outfile.write('    "bootstrap": {\n')
             outfile.write('        "scvm": "false",\n')
             outfile.write('        "ccvm": "false",\n')
-            outfile.write('        "pfmp": "false"\n')
+            outfile.write('        "pfmp": "false",\n')
+            outfile.write('        "gfs_configure": "false",\n')
+            outfile.write('        "local_configure": "false"\n')            
             outfile.write('    },\n')
             outfile.write('    "monitoring": {\n')
             outfile.write('        "wall": "false"\n')
@@ -97,6 +100,9 @@ def remove(args):
             outfile.write('        "status": "false",\n')
             outfile.write('        "type": ""\n')
             outfile.write('    },\n')
+            outfile.write('    "security_patch": {\n')
+            outfile.write('        "status": "false"\n')
+            outfile.write('    }\n')
             outfile.write('}')
         if os_type == 'powerflex':
             with open(cluster_file_path, 'w') as outfile:
@@ -113,7 +119,7 @@ def remove(args):
                 outfile.write('            "pn": ""\n')
                 outfile.write('        },\n')
                 outfile.write('        "pfmp": {\n')
-                outfile.write('            "ip": ""\n')
+                outfile.write('            "ingress_ip": ""\n')
                 outfile.write('        },\n')
                 outfile.write('        "mngtNic": {\n')
                 outfile.write('            "cidr": "",\n')
@@ -135,12 +141,16 @@ def remove(args):
                 outfile.write('{\n')
                 outfile.write('    "clusterConfig": {\n')
                 outfile.write('        "type": "",\n')
+                outfile.write('        "backup_path": "",\n')
                 outfile.write('        "ccvm": {\n')
                 outfile.write('            "ip": ""\n')
                 outfile.write('        },\n')
                 outfile.write('        "gwvm": {\n')
                 outfile.write('            "ip": "",\n')
                 outfile.write('            "pn": ""\n')
+                outfile.write('        },\n')
+                outfile.write('        "pfmp": {\n')
+                outfile.write('            "ingress_ip": ""\n')
                 outfile.write('        },\n')
                 outfile.write('        "mngtNic": {\n')
                 outfile.write('            "cidr": "",\n')
@@ -153,7 +163,9 @@ def remove(args):
                 outfile.write('            "hostname3": ""\n')
                 outfile.write('        },\n')
                 outfile.write('        "hosts": [\n')
-                outfile.write('        ]\n')
+                outfile.write('        ],\n')
+                outfile.write('        "extenal_timeserver": "",\n')
+                outfile.write('        "iscsi_storage": ""\n')
                 outfile.write('    }\n')
                 outfile.write('}\n')
         os.system("rm -rf "+ccvm_config_path)

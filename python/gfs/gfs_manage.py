@@ -3,14 +3,75 @@
 import argparse
 import socket
 import time
-import paramiko
+from typing import Any, Dict, List
+import sys
+sys.path.insert(0, "/usr/libexec/ablestack/node-agent")
+from remote_session import RemoteHost
 import subprocess
 import os
 import json
-
+import stat
+import tempfile
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
+from deployment_progress import copy_image, progress, run_step
 from ablestack import *
 
 json_file_path = pluginpath+"/tools/properties/cluster.json"
+ablestack_json_file_path = pluginpath+"/tools/properties/ablestack.json"
+
+DEFAULT_GFS_JOURNAL_SIZE_MB = 512
+DEFAULT_GFS_RESOURCE_GROUP_SIZE_MB = 1024
+DEFAULT_GFS_STRIPE_SIZE_KIB = 128
+GFS_STRIPE_SIZES_KIB = (64, 128, 256, 512)
+
+
+def validate_gfs_stripe_size(value):
+    if isinstance(value, bool) or str(value) not in {str(size) for size in GFS_STRIPE_SIZES_KIB}:
+        raise ValueError("Stripe size must be 64, 128, 256 or 512 KiB.")
+    return int(value)
+
+
+def get_gfs_stripe_size():
+    try:
+        with open(ablestack_json_file_path, 'r') as stream:
+            config = json.load(stream)
+    except FileNotFoundError:
+        return DEFAULT_GFS_STRIPE_SIZE_KIB
+    return validate_gfs_stripe_size(config.get('gfs', {}).get('stripe_size_kib', DEFAULT_GFS_STRIPE_SIZE_KIB))
+
+
+def set_gfs_stripe_size(value):
+    size = validate_gfs_stripe_size(value)
+    with open(ablestack_json_file_path, 'r') as stream:
+        config = json.load(stream)
+        metadata = os.fstat(stream.fileno())
+    config.setdefault('gfs', {})['stripe_size_kib'] = size
+    config['gfs'].setdefault('stripe_size_kib_description',
+        'LVM stripe size in KiB; choose 64, 128, 256 or 512. Default: 128 KiB.')
+    descriptor, temporary = tempfile.mkstemp(prefix='.ablestack-gfs-', dir=os.path.dirname(ablestack_json_file_path))
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            os.fchmod(stream.fileno(), stat.S_IMODE(metadata.st_mode))
+            os.fchown(stream.fileno(), metadata.st_uid, metadata.st_gid)
+            json.dump(config, stream, indent=4, ensure_ascii=False)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, ablestack_json_file_path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def gfs_settings(stripe_size_kib=None):
+    try:
+        if stripe_size_kib is not None:
+            set_gfs_stripe_size(stripe_size_kib)
+        ret = createReturn(code=200, val={'stripe_size_kib': get_gfs_stripe_size()})
+    except Exception as error:
+        ret = createReturn(code=500, val='GFS settings error: ' + str(error))
+    return print(json.dumps(json.loads(ret), indent=4))
 
 def openClusterJson():
     try:
@@ -18,12 +79,37 @@ def openClusterJson():
             ret = json.load(json_file)
     except Exception as e:
         ret = createReturn(code=500, val='cluster.json read error')
-        print ('EXCEPTION : ',e)
+
 
     return ret
 
 json_data = openClusterJson()
 os_type = json_data["clusterConfig"]["type"]
+
+
+def get_gfs_mkfs_sizes():
+    """Return validated GFS2 journal and resource group sizes in MB."""
+    journal_size_mb = DEFAULT_GFS_JOURNAL_SIZE_MB
+    resource_group_size_mb = DEFAULT_GFS_RESOURCE_GROUP_SIZE_MB
+
+    try:
+        with open(ablestack_json_file_path, 'r') as json_file:
+            gfs_config = json.load(json_file).get("gfs", {})
+
+        configured_journal_size = int(gfs_config.get("journal_size_mb", journal_size_mb))
+        if (8 <= configured_journal_size <= 1024
+                and configured_journal_size & (configured_journal_size - 1) == 0):
+            journal_size_mb = configured_journal_size
+
+        configured_resource_group_size = int(
+            gfs_config.get("resource_group_size_mb", resource_group_size_mb)
+        )
+        if 32 <= configured_resource_group_size <= 2048:
+            resource_group_size_mb = configured_resource_group_size
+    except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
+        pass
+
+    return journal_size_mb, resource_group_size_mb
 
 def run_command(command, ssh_client=None, ignore_errors=False, suppress_errors=True):
     """Run a shell command and return its output. Suppress or handle errors as specified."""
@@ -65,12 +151,9 @@ def run_command(command, ssh_client=None, ignore_errors=False, suppress_errors=T
             raise
 
 def connect_to_host(ip):
-    """Establish an SSH connection to the host."""
-    ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    private_key_path = os.getenv('SSH_PRIVATE_KEY_PATH', '/root/.ssh/id_rsa')
-    ssh.connect(ip, username='root', key_filename=private_key_path)
-    return ssh
+    """Use the enrolled node API; interactive root login is not required."""
+    return RemoteHost(ip)
+
 
 def install_packages(remote_ips):
     """Install required packages on remote hosts."""
@@ -192,29 +275,41 @@ def init_pcs_cluster(disks,vg_name,lv_name,list_ips):
                     ssh_client.close()
 
                 run_command(f"vgremove {vg_name}")
-                for disk in disks:
-                    if "mpath" not in disk:
-                        partition = f"{disk}1"
+                if os_type == "ablestack-hci-filesystem":
+                    partition = f"{disks}p1"
+                    for disk in disks:
                         run_command(f"pvremove {partition}",ignore_errors=True)
                         run_command(f"parted -s {disk} rm 1", ignore_errors=True)
-
-                        for ip in list_ips:
-                            ssh_client = connect_to_host(ip)
-                            single_disk_arr = run_command("lsblk -r -n -o NAME,TYPE -d | grep -v rom | awk '{print $1}'", ssh_client).split()
-                            for single_disk in single_disk_arr:
-                                # lvm.conf 초기화
-                                run_command(f"partprobe /dev/{single_disk}",ssh_client,ignore_errors=True)
-                            ssh_client.close()
-                    else:
-                        partition = disk.replace("dm-uuid-mpath-","dm-uuid-part1-mpath-")
-                        run_command(f"pvremove {partition}",ignore_errors=True)
-                        run_command(f"echo -e 'd\nw\n' | fdisk {disk} >/dev/null 2>&1", ignore_errors=True)
 
                         for ip in list_ips:
                             ssh_client = connect_to_host(ip)
                             # lvm.conf 초기화
                             run_command(f"partprobe {disk}",ssh_client,ignore_errors=True)
                             ssh_client.close()
+                else:
+                    for disk in disks:
+                        if "mpath" not in disk:
+                            partition = f"{disk}1"
+                            run_command(f"pvremove {partition}",ignore_errors=True)
+                            run_command(f"parted -s {disk} rm 1", ignore_errors=True)
+
+                            for ip in list_ips:
+                                ssh_client = connect_to_host(ip)
+                                single_disk_arr = run_command("lsblk -r -n -o NAME,TYPE -d | grep -v rom | awk '{print $1}'", ssh_client).split()
+                                for single_disk in single_disk_arr:
+                                    # lvm.conf 초기화
+                                    run_command(f"partprobe /dev/{single_disk}",ssh_client,ignore_errors=True)
+                                ssh_client.close()
+                        else:
+                            partition = disk.replace("dm-uuid-mpath-","dm-uuid-part1-mpath-")
+                            run_command(f"pvremove {partition}",ignore_errors=True)
+                            run_command(f"echo -e 'd\nw\n' | fdisk {disk} >/dev/null 2>&1", ignore_errors=True)
+
+                            for ip in list_ips:
+                                ssh_client = connect_to_host(ip)
+                                # lvm.conf 초기화
+                                run_command(f"partprobe {disk}",ssh_client,ignore_errors=True)
+                                ssh_client.close()
 
         # rc_local_init_command =(
         #     'systemctl disable --now rc-local.service;'
@@ -265,6 +360,7 @@ def configure_stonith_devices(stonith_info, list_ips):
             command_constraint = (f'pcs constraint location {device_name} avoids {storage_ip}')
             run_command(command_constraint, ignore_errors=True)
         run_command("pcs property set stonith-enabled=true", ignore_errors=True)
+        run_command("pcs property set stonith-action=off", ignore_errors=True)
         run_command("pcs resource create glue-dlm --group glue-locking ocf:pacemaker:controld op monitor interval=45s on-fail=fence", ignore_errors=True)
         run_command("pcs resource create glue-lvmlockd --group glue-locking ocf:heartbeat:lvmlockd op monitor interval=45s on-fail=fence", ignore_errors=True)
         run_command("pcs resource clone glue-locking interleave=true", ignore_errors=True)
@@ -294,10 +390,16 @@ def get_lv_path(vg_name, lv_name):
 
     raise FileNotFoundError(f"Logical Volume {vg_name}/{lv_name} 경로를 찾을 수 없습니다.")
 
-def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num_journals, list_ips):
-    time.sleep(25)
+def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num_journals, list_ips, stripe_size_kib=None):
     """Create and a single GFS2 file system on the provided disks."""
     try:
+        if not disks or any(not disk.strip() for disk in disks) or len(set(disks)) != len(disks):
+            raise ValueError("Select at least one disk without duplicates.")
+        if stripe_size_kib is not None:
+            set_gfs_stripe_size(stripe_size_kib)
+        stripe_size_kib = get_gfs_stripe_size()
+        stripe_count = len(disks)
+        time.sleep(25)
         # Prepare a list to store disk devices
         pv_disks = []
         # Create a physical volume on each disk and add to the volume group
@@ -305,23 +407,27 @@ def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num
             # 파티션 생성
             run_command(f"parted -s {disk} mklabel gpt mkpart {gfs_name} 0% 100% set 1 lvm on ")
             # 파티션 테이블 다시 읽기
-            if "mpath" not in disk:
-                for ip in list_ips:
-                    ssh_client = connect_to_host(ip)
-                    run_command("systemctl disable --now multipathd", ssh_client)
-                    single_disk_arr = run_command("lsblk -r -n -o NAME,TYPE -d | grep -v rom | awk '{print $1}'", ssh_client).split()
-                    for single_disk in single_disk_arr:
-                        run_command(f"partprobe /dev/{single_disk}", ssh_client)
-
-            else:
+            if os_type == "ablestack-hci-filesystem":
                 for ip in list_ips:
                     ssh_client = connect_to_host(ip)
                     run_command(f"partprobe {disk}", ssh_client, ignore_errors=True)
-            # 파티션 이름 확인
-            if "mpath" not in disk:
-                partition = f"{disk}1"
+                # 파티션 이름 확인
+                partition = f"{disk}-part1"
             else:
-                partition = disk.replace("dm-uuid-mpath-","dm-uuid-part1-mpath-")
+                if "mpath" not in disk:
+                    for ip in list_ips:
+                        ssh_client = connect_to_host(ip)
+                        run_command("systemctl disable --now multipathd", ssh_client)
+                        single_disk_arr = run_command("lsblk -r -n -o NAME,TYPE -d | grep -v rom | awk '{print $1}'", ssh_client).split()
+                        for single_disk in single_disk_arr:
+                            run_command(f"partprobe /dev/{single_disk}", ssh_client)
+
+                else:
+                    for ip in list_ips:
+                        ssh_client = connect_to_host(ip)
+                        run_command(f"partprobe {disk}", ssh_client, ignore_errors=True)
+                partition = (f"{disk}1" if "mpath" not in disk else
+                             disk.replace("dm-uuid-mpath-", "dm-uuid-part1-mpath-"))
 
             # 물리 볼륨 생성
             run_command(f"pvcreate -ff --yes {partition}")
@@ -335,35 +441,42 @@ def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num
         # 공유 볼륨 그룹 생성
         run_command(f"vgcreate --yes --shared {vg_name} {' '.join(pv_disks)} ")
         # 논리 볼륨 생성
-        run_command(f"lvcreate --yes --activate sy -l+100%FREE -n {lv_name} {vg_name} ")
+        run_command(
+            f"lvcreate --yes --activate sy -n {lv_name} -i {stripe_count} "
+            f"-I {stripe_size_kib}k -l 100%FREE {vg_name}",
+            suppress_errors=False
+        )
         # GFS2 파일 시스템 생성
         lv_path = get_lv_path(vg_name, lv_name)
-        run_command(f"mkfs.gfs2 -j{num_journals} -p lock_dlm -t {cluster_name}:{gfs_name} {lv_path} -O -K")
+        journal_size_mb, resource_group_size_mb = get_gfs_mkfs_sizes()
+        run_command(
+            f"mkfs.gfs2 -j{num_journals} -p lock_dlm -t {cluster_name}:{gfs_name} "
+            f"{lv_path} -O -K -q -J {journal_size_mb} -r {resource_group_size_mb}"
+        )
 
         for ip in list_ips:
             ssh_client = connect_to_host(ip)
             for disk in disks:
-                if "mpath" not in disk:
-                    single_disk_arr = run_command("lsblk -r -n -o NAME,TYPE -d | grep -v rom | awk '{print $1}'", ssh_client).split()
-                    for single_disk in single_disk_arr:
-                        single_partition = f"{single_disk}1"
-                        run_command(f"partprobe /dev/{single_disk}", ssh_client, ignore_errors=True)
-                        run_command(f"lvmdevices --adddev /dev/{single_partition} ", ssh_client, ignore_errors=True)
-                        # run_command(f"grep -qxF 'partprobe /dev/{single_disk}' /etc/rc.local || echo 'partprobe /dev/{single_disk}' >> /etc/rc.local", ssh_client, ignore_errors=True)
-                        # run_command(f"grep -qxF 'lvmdevices --adddev /dev/{single_partition}' /etc/rc.local || echo 'lvmdevices --adddev -y /dev/{single_partition}' >> /etc/rc.local", ssh_client, ignore_errors=True)
+                if os_type == "ablestack-hci-filesystem":
+                    partition = f"{disk}-part1"
+                    run_command(f"partprobe {disk}", ssh_client, ignore_errors=True)
+                    run_command(f"lvmdevices --adddev {partition} ", ssh_client, ignore_errors=True)
                 else:
-                        partition = disk.replace("dm-uuid-mpath-","dm-uuid-part1-mpath-")
+                    if "mpath" not in disk:
+                        single_disk_arr = run_command("lsblk -r -n -o NAME,TYPE -d | grep -v rom | awk '{print $1}'", ssh_client).split()
+                        for single_disk in single_disk_arr:
+                            single_partition = f"{single_disk}1"
+                            run_command(f"partprobe /dev/{single_disk}", ssh_client, ignore_errors=True)
+                            run_command(f"lvmdevices --adddev /dev/{single_partition} ", ssh_client, ignore_errors=True)
 
-                        run_command(f"partprobe {disk}", ssh_client, ignore_errors=True)
-                        run_command(f"lvmdevices --adddev {partition} ", ssh_client, ignore_errors=True)
-                        # run_command(f"echo -e 'partprobe {disk}\nlvmdevices --adddev {partition}' >> /etc/rc.local ", ssh_client, ignore_errors=True)
+                    else:
+                            partition = disk.replace("dm-uuid-mpath-","dm-uuid-part1-mpath-")
 
-            # status = run_command("systemctl is-active rc-local.service", ssh_client, ignore_errors=True).strip()
+                            run_command(f"partprobe {disk}", ssh_client, ignore_errors=True)
+                            run_command(f"lvmdevices --adddev {partition} ", ssh_client, ignore_errors=True)
+
             run_command("pcs resource cleanup ", ssh_client, ignore_errors=True)
-            # if status != "active":
-                # run_command("chmod +x /etc/rc.local /etc/rc.d/rc.local", ssh_client, ignore_errors=True)
-                # run_command("echo -e '\n[Install]\nWantedBy=multi-user.target' >> /usr/lib/systemd/system/rc-local.service", ssh_client, ignore_errors=True)
-                # run_command("systemctl enable --now rc-local.service", ssh_client, ignore_errors=True)
+
             ssh_client.close()
 
         # Configure GFS2 and LVM resources
@@ -379,66 +492,83 @@ def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num
         for ip in list_ips:
             ssh_client = connect_to_host(ip)
             for disk in disks:
-                if "mpath" not in disk:
-                    single_disk_arr = run_command("lsblk -r -n -o NAME,TYPE -d | grep -v rom | awk '{print $1}'", ssh_client).split()
-
-                    for single_disk in single_disk_arr:
-                        single_partition = f"{single_disk}1"
-                        run_command(f"partprobe /dev/{single_disk}", ssh_client, ignore_errors=True)
-                        run_command(f"lvmdevices --adddev /dev/{single_partition} ", ssh_client, ignore_errors=True)
+                if os_type == "ablestack-hci-filesystem":
+                    partition = f"{disk}-part1"
+                    run_command(f"partprobe {disk}", ssh_client, ignore_errors=True)
+                    run_command(f"lvmdevices --adddev {partition} ", ssh_client, ignore_errors=True)
                 else:
-                        partition = disk.replace("dm-uuid-mpath-","dm-uuid-part1-mpath-")
-                        run_command(f"partprobe {disk}", ssh_client, ignore_errors=True)
-                        run_command(f"lvmdevices --adddev {partition} ", ssh_client, ignore_errors=True)
+                    if "mpath" not in disk:
+                        single_disk_arr = run_command("lsblk -r -n -o NAME,TYPE -d | grep -v rom | awk '{print $1}'", ssh_client).split()
+
+                        for single_disk in single_disk_arr:
+                            single_partition = f"{single_disk}1"
+                            run_command(f"partprobe /dev/{single_disk}", ssh_client, ignore_errors=True)
+                            run_command(f"lvmdevices --adddev /dev/{single_partition} ", ssh_client, ignore_errors=True)
+                    else:
+                            partition = disk.replace("dm-uuid-mpath-","dm-uuid-part1-mpath-")
+                            run_command(f"partprobe {disk}", ssh_client, ignore_errors=True)
+                            run_command(f"lvmdevices --adddev {partition} ", ssh_client, ignore_errors=True)
             run_command("pcs resource cleanup ", ssh_client, ignore_errors=True)
             ssh_client.close()
 
         ret = createReturn(code=200, val="Create GFS Success")
         return print(json.dumps(json.loads(ret), indent=4))
-    except Exception:
-        ret = createReturn(code=500, val="Create GFS Failure")
+    except Exception as error:
+        ret = createReturn(code=500, val="Create GFS Failure: " + str(error))
         return print(json.dumps(json.loads(ret), indent=4))
 
 def create_ccvm_cluster(gfs_name, mount_point, cluster_name, list_ips):
     try:
-        gfs_mount_check = os.system("mount | grep -w 'glue-gfs' > /dev/null 2>&1")
+        progress('CCVM 이미지를 GFS2 공유 볼륨에 적재합니다. 복사 후 디스크 크기 설정, 고가용성 리소스 등록, VM 시작을 진행합니다.')
+        for attempt in range(7):
+            mounted = subprocess.run(['findmnt', '--noheadings', '--mountpoint', mount_point, '--output', 'FSTYPE'],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+            if mounted.returncode == 0 and mounted.stdout.strip() == 'gfs2':
+                break
+            if attempt == 6:
+                raise RuntimeError('GFS2 공유 볼륨이 마운트되지 않아 이미지 복사를 시작하지 않았습니다: ' + mount_point)
+            progress('GFS2 공유 볼륨 마운트를 기다립니다. 5초 후 다시 확인합니다. (' + str(attempt + 1) + '/6)')
+            time.sleep(5)
 
-        if gfs_mount_check != 0:
-            time.sleep(30)
-            file_check = os.system("ls /mnt/glue-gfs/ccvm.qcow2 > /dev/null 2>&1")
-            run_command("cp "+ pluginpath + f"/tools/vmconfig/ccvm/ccvm.xml {mount_point}/ccvm.xml")
-            if file_check != 0:
-                run_command(f"cp /var/lib/libvirt/images/ablestack-template.qcow2 {mount_point}/ccvm.qcow2")
-                run_command(f"qemu-img resize {mount_point}/ccvm.qcow2 +350G")
+        run_step('CCVM 가상머신 설정 파일을 공유 볼륨에 저장합니다.',
+                 ['cp', pluginpath + '/tools/vmconfig/ccvm/ccvm.xml', mount_point + '/ccvm.xml'])
+        image_path = mount_point + '/ccvm.qcow2'
+        if not os.path.isfile(image_path):
+            copy_image('/var/lib/libvirt/images/ablestack-template.qcow2', image_path, 'CCVM 이미지 GFS2 복사')
+            run_step('CCVM 가상디스크 크기를 350 GiB 확장합니다.', ['qemu-img', 'resize', image_path, '+350G'])
         else:
-            file_check = os.system("ls /mnt/glue-gfs/ccvm.qcow2 > /dev/null 2>&1")
-            run_command("cp "+ pluginpath + f"/tools/vmconfig/ccvm/ccvm.xml {mount_point}/ccvm.xml")
-            if file_check != 0:
-                run_command(f"cp /var/lib/libvirt/images/ablestack-template.qcow2 {mount_point}/ccvm.qcow2")
-                run_command(f"qemu-img resize {mount_point}/ccvm.qcow2 +350G")
-
+            progress('공유 볼륨에 기존 CCVM 이미지가 있어 복사를 건너뜁니다. 고가용성 리소스 등록을 진행합니다.')
         config_path = f"{mount_point}/ccvm.xml"
-
-        pcs_resource_command = (
-            f"pcs resource create {cluster_name} VirtualDomain hypervisor=qemu:///system config={config_path} "
-            "migration_transport=ssh meta allow-migrate=true priority=100 "
-            "op start timeout=120s op stop timeout=120s op monitor timeout=120s interval=10s"
-        )
-        run_command(pcs_resource_command)
-
-        # Set PCS constraints
-        run_command(f"pcs constraint order start {gfs_name}-clone then {cluster_name}")
+        run_step('고가용성 리소스에 CCVM을 등록하고 가상머신 시작을 요청합니다.',
+                 ['pcs', 'resource', 'create', cluster_name, 'VirtualDomain', 'hypervisor=qemu:///system',
+                  'config=' + config_path, 'migration_transport=ssh', 'meta', 'allow-migrate=true', 'priority=100',
+                  'op', 'start', 'timeout=120s', 'op', 'stop', 'timeout=120s', 'op', 'monitor', 'timeout=120s', 'interval=10s'])
+        run_step('공유 볼륨 준비 후 가상머신이 시작되도록 순서를 설정합니다.',
+                 ['pcs', 'constraint', 'order', 'start', gfs_name + '-clone', 'then', cluster_name])
+        progress('CCVM 이미지 적재 및 시작 요청이 완료되었습니다. 다음으로 VM 초기 설정 완료를 확인하고 라이선스를 등록합니다.')
 
         ret = createReturn(code=200, val="Create CCVM Cluster Success")
         return print(json.dumps(json.loads(ret), indent=4))
 
-    except Exception:
-        ret = createReturn(code=500, val="Create CCVM Cluster Failure")
+    except Exception as error:
+        ret = createReturn(code=500, val="Create CCVM Cluster Failure: " + str(error))
         return print(json.dumps(json.loads(ret), indent=4))
 
-def extend_pcs_cluster(username,password,stonith_info,mount_point,list_ips):
+def extend_pcs_cluster(username,password,stonith_info,mount_point,iscsi_check,list_ips):
     try:
-        host_ip = socket.gethostbyname(socket.getfqdn())
+        hostname = run_command("hostname").strip()
+        hosts: List[Dict[str, Any]] = json_data.get("clusterConfig", {}).get("hosts", [])
+        host_ip = ""
+        for host in hosts:
+            if host.get("hostname") == hostname:
+                if iscsi_check == "true":
+                    host_ip = (host.get("ablecubePn") or "").strip()
+                    break
+                else:
+                    host_ip = (host.get("ablecube") or "").strip()
+                    break
+        if not host_ip:
+            raise ValueError(f"cluster.json에서 hostname='{hostname}'에 해당하는 ablecubePn을 찾지 못했습니다.")
         # 해당 호스트에서 hacluster에 대한 패스워드 설정
         run_command(f"echo 'hacluster:{password}' | chpasswd")
         # 마스터 노드에서 pcs host auth 설정
@@ -483,7 +613,7 @@ def extend_pcs_cluster(username,password,stonith_info,mount_point,list_ips):
                 run_command(f"gfs2_jadd -j 1 {mount_point}", ssh_client, ignore_errors=True)
                 # 추가할 호스트 pcs 클러스터 노드 추가 및 시작
                 run_command(f"pcs host auth {host_ip} -u {username} -p {password}", ssh_client, ignore_errors=True)
-                run_command(f"pcs cluster node add {host_ip}", ssh_client, ignore_errors=True,)
+                run_command(f"pcs cluster node add {host_ip}", ssh_client, ignore_errors=True)
                 run_command("pcs cluster enable --all", ssh_client, ignore_errors=True)
                 run_command("pcs cluster start --all", ssh_client, ignore_errors=True)
                 # 추가할 호스트 stonith 추가
@@ -603,11 +733,28 @@ def check_stonith(control):
                 run_command(f"pcs stonith enable {host}")
             ret = createReturn(code=200, val="Stonith Enable Pcs Cluster Success")
             return print(json.dumps(json.loads(ret), indent=4))
+
         elif control == "disable":
             hosts = run_command("pcs stonith status | awk '{print $2}'").split()
             for host in hosts:
-                run_command(f"pcs stonith disable {host}")
+                run_command(f"pcs stonith disable {host} --force")
             ret = createReturn(code=200, val="Stonith Disable Pcs Cluster Success")
+            return print(json.dumps(json.loads(ret), indent=4))
+
+        elif control == "security-disable":
+            hosts = run_command("pcs stonith status | awk '{print $2}'").split()
+            for host in hosts:
+                run_command(f"pcs stonith disable {host} --force")
+            run_command("pcs property set maintenance-mode=true")
+            ret = createReturn(code=200, val="Stonith Security Pcs Cluster Success")
+            return print(json.dumps(json.loads(ret), indent=4))
+
+        elif control == "security-enable":
+            hosts = run_command("pcs stonith status | awk '{print $2}'").split()
+            for host in hosts:
+                run_command(f"pcs stonith enable {host}")
+            run_command("pcs property set maintenance-mode=false")
+            ret = createReturn(code=200, val="Stonith Security Success Pcs Cluster Success")
             return print(json.dumps(json.loads(ret), indent=4))
 
     except Exception:
@@ -769,6 +916,10 @@ def main():
     parser.add_argument('--setup-cluster', type=str, help="Setup the cluster with the provided cluster name.")
     parser.add_argument('--configure-stonith', type=str, help="Configure STONITH devices with a list of comma-separated values (ipaddr,port,username,password).")
     parser.add_argument('--create-gfs', action='store_true', help='Flag to create GFS2 file system.')
+    parser.add_argument('--get-gfs-settings', action='store_true', help='Read GFS stripe settings.')
+    parser.add_argument('--set-gfs-settings', action='store_true', help='Save GFS stripe settings.')
+    parser.add_argument('--stripe-size-kib', type=int, choices=GFS_STRIPE_SIZES_KIB,
+                        help='Stripe size in KiB; save to ablestack.json before creating the LV.')
     parser.add_argument('--disks', help='Comma separated list of disks to use.')
     parser.add_argument('--vg-name', help='Volume group name.')
     parser.add_argument('--lv-name', help='Logical volume name.')
@@ -794,10 +945,18 @@ def main():
     parser.add_argument('--password',  help="Extend Host Set the hacluster user password.")
     parser.add_argument('--stonith',  help="Extend Host Set Configure STONITH devices with a list of comma-separated values (ipaddr,port,username,password).")
     parser.add_argument('--extend-pcs-cluster', action='store_true', help='Flag to extend Pcs Cluster.')
+    parser.add_argument('--iscsi-check', type=str, help='Flag to check iscsi network or not.')
 
     parser.add_argument('--list-ip', type=str, help="The IP addresses of the local hosts for cluster operations, separated by spaces.")
 
     args = parser.parse_args()
+
+    if args.get_gfs_settings:
+        return gfs_settings()
+    if args.set_gfs_settings:
+        if args.stripe_size_kib is None:
+            parser.error('--stripe-size-kib is required for --set-gfs-settings')
+        return gfs_settings(args.stripe_size_kib)
 
     if args.configure_stonith:
         if not args.list_ip:
@@ -876,7 +1035,8 @@ def main():
             num_journals = args.journal_nums
             list_ips = args.list_ip.split()
 
-            create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num_journals, list_ips)
+            create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num_journals, list_ips,
+                       stripe_size_kib=args.stripe_size_kib)
 
     if args.create_ccvm_cluster:
         if not all([args.gfs_name, args.cluster_name,args.mount_point, args.list_ip]):
@@ -891,7 +1051,7 @@ def main():
             create_ccvm_cluster(gfs_name, mount_point, cluster_name, list_ips)
 
     if args.extend_pcs_cluster:
-        if not all([args.password, args.stonith, args.mount_point, args.list_ip]):
+        if not all([args.password, args.stonith, args.mount_point, args.iscsi_check, args.list_ip]):
             print("All arguments are required when using --extend-pcs-cluster")
             parser.print_help()
         else:
@@ -905,9 +1065,10 @@ def main():
                 "passwd": passwd
             })
             mount_point = args.mount_point
+            iscsi_check = args.iscsi_check
             list_ips = args.list_ip.split()
 
-            extend_pcs_cluster('hacluster', password, stonith_info, mount_point, list_ips)
+            extend_pcs_cluster('hacluster', password, stonith_info, mount_point, iscsi_check, list_ips)
     if args.check_ipmi:
         if not args.stonith:
             print("--stonith are required when using --check-ipmi")

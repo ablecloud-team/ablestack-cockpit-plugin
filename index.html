@@ -1,28 +1,13 @@
-<!--
-* File Name : index.html
-* Date Created : 2023.04.25
-* Writer  : 배태주
-* Description : ABLESTACK Cockpit Plugin index page
--->
 <!DOCTYPE html>
-<html>
-    <head>
-        <title>ABLESTACK</title>
-
-        <!-- 공통 필요 스타일 및 자바스크립트 영역 시작 -->
-        <meta charset="utf-8">
-        <link href="./node_modules/@patternfly/patternfly/patternfly.css" type="text/css" rel="stylesheet">
-        <script src="../base1/cockpit.js"></script>
-        <script src="./src/common/jquery-3.5.1.js"></script>
-        <link href="./src/common/jquery-ui.css" type="text/css" rel="stylesheet">
-        <link href="./src/common/jquery.timepicker.min.css" type="text/css" rel="stylesheet">
-        <script src="./src/common/jquery-ui.min.js"></script>
-        <script src="./src/common/jquery.timepicker.min.js"></script>
-        <!-- 공통 필요 스타일 및 자바스크립트 영역 끝 -->
-
-    </head>
-    <body id="index-page">
-
-    </body>
-    <script src="./index.js"></script>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ABLESTACK</title>
+    <link rel="stylesheet" href="./src/react/index.css">
+    <script src="../base1/cockpit.js"></script>
+    <script src="./src/common/privileged.js"></script>
+    <script src="./src/react/index.js" defer></script>
+  </head>
+  <body><div id="status"></div></body>
 </html>

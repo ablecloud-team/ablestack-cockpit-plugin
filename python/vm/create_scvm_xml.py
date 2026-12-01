@@ -14,9 +14,12 @@ import sys
 import fileinput
 import random
 import os
+import uuid
+from pathlib import Path
 import sh
 
 from ablestack import *
+from scvm_numa import configure_storage_numa, storage_pci_address
 
 def createArgumentParser():
     '''
@@ -35,14 +38,19 @@ def createArgumentParser():
     parser.add_argument('-c', '--cpu', metavar='[cpu cores]', type=int, help='input Value to cpu cores', required=True)
     parser.add_argument('-m', '--memory', metavar='[memory gb]', type=int, help='input Value to memory GB', required=True)
 
-    #--disk-type { raid_passthrough or lun_passthrough }            | 1택, 선택, 필수
-    parser.add_argument('-dt', '--disk-type', metavar='[raid_passthrough or lun_passthrough]', choices=['raid_passthrough', 'lun_passthrough'], type=str, help='storage center VM disk type choice', required=True)
+    #--disk-type { raid_passthrough or disk_passthrough or lun_passthrough }            | 1택, 선택, 필수
+    parser.add_argument('-dt', '--disk-type', metavar='[raid_passthrough or disk_passthrough or lun_passthrough]', choices=['raid_passthrough', 'disk_passthrough', 'lun_passthrough', 'none'], type=str, help='storage center VM disk type choice', required=True)
+
+    parser.add_argument('--fresh', action='store_true', help='Create separate UEFI variable storage')
 
     #--raid-passthrough-list raid1 raid2                                    | 다중선택, 조건부 필수 (disk-type가 raid_passthrough 일 경우)
     parser.add_argument('-rpl', '--raid-passthrough-list', metavar='[raid pci]', type=str, nargs='+', help='input Value to raid pic list')
 
     #--lun-passthrough-list disk1 disk2                                 | 다중선택, 조건부 필수 (disk-type가 lun_passthrough 일 경우)
     parser.add_argument('-lpl', '--lun-passthrough-list', metavar='[lum]', type=str, nargs='+', help='input Value to LUN list')
+
+    # --disk-passthrough-list disk1 disk2                                 | 다중선택, 조건부 필수 (disk-type가 disk_passthrough 일 경우)
+    parser.add_argument('-dpl', '--disk-passthrough-list', metavar='[disk]', type=str, nargs='+', help='input Value to disk list')
 
     #--management-network-bridge br0                                        | 1택, 필수
     parser.add_argument('-mnb', '--management-network-bridge', metavar='[bridge name]', type=str, help='input Value to bridge name of the management network', required=True)
@@ -86,7 +94,7 @@ def openClusterJson():
             ret = json.load(json_file)
     except Exception as e:
         ret = createReturn(code=500, val='cluster.json read error')
-        print ('EXCEPTION : ',e)
+
 
     return ret
 
@@ -114,6 +122,16 @@ def generateDecToHex():
 json_data = openClusterJson()
 os_type = json_data["clusterConfig"]["type"]
 
+def isNonRotationalDisk(disk, sysfs_root='/sys/class/block'):
+    """Only advertise SSD media when the selected device reports itself as non-rotational."""
+    try:
+        device = Path(disk).resolve(strict=True).name
+        rotational = Path(sysfs_root) / device / 'queue' / 'rotational'
+        return rotational.read_text(encoding='ascii').strip() == '0'
+    except (OSError, RuntimeError, UnicodeError):
+        return False
+
+
 def createScvmXml(args):
     try:
         alphabet = ['a','b','c','d','e','f','g','h','i','j','k','l','m','n','o','p','q','r','s','t','u','v','w','x','y','z',]
@@ -137,6 +155,15 @@ def createScvmXml(args):
                     line = line.replace('<!--memory-->', str(args.memory))
                 elif '<!--cpu-->' in line:
                     line = line.replace('<!--cpu-->', str(args.cpu))
+                elif (args.fresh or args.disk_type == 'none') and '<nvram>' in line:
+                    nvram_path = f"/var/lib/libvirt/qemu/nvram/scvm-{uuid.uuid4().hex}_VARS.fd"
+                    line = f"    <nvram>{nvram_path}</nvram>\n"
+                elif '<!--disk_passthrough_iothreads-->' in line:
+                    line = line.replace('<!--disk_passthrough_iothreads-->',
+                                        "<iothreads>1</iothreads>" if args.disk_type == 'disk_passthrough' else '')
+                elif '<!--disk_passthrough_scsi_driver-->' in line:
+                    line = line.replace('<!--disk_passthrough_scsi_driver-->',
+                                        "<driver iothread='1'/>" if args.disk_type == 'disk_passthrough' else '')
                 elif '<!--scvm_cloudinit-->' in line:
                     sci_txt = "    <disk type='file' device='cdrom'>\n"
                     sci_txt += "      <driver name='qemu' type='raw'/>\n"
@@ -163,6 +190,21 @@ def createScvmXml(args):
                             num += 1
 
                         line = line.replace('<!--lun_passthrough-->', lpl_txt)
+                    elif 'disk_passthrough' == args.disk_type:
+                        dpl_txt = ""
+                        num = 0
+                        for disk in args.disk_passthrough_list:
+                            rotation_rate = " rotation_rate='1'" if isNonRotationalDisk(disk) else ''
+                            dpl_txt += "    <disk type='block' device='disk'>\n"
+                            dpl_txt += "      <driver name='qemu' type='raw' cache='none' io='io_uring' discard='unmap'/>\n"
+                            dpl_txt += "      <source dev='" + disk + "'/>\n"
+                            dpl_txt += "      <target dev='sd"+ alphabet[num] +"' bus='scsi'" + rotation_rate + "/>\n"
+                            dpl_txt += "      <blockio logical_block_size='512' physical_block_size='4096'/>\n"
+                            dpl_txt += "      <alias name='scsi0-0-0-"+ str(num) +"'/>\n"
+                            dpl_txt += "      <address type='drive' controller='0' bus='0' target='0' unit='"+ str(num) +"'/>\n"
+                            dpl_txt += "    </disk>\n"
+                            num += 1
+                        line = line.replace('<!--lun_passthrough-->', dpl_txt)
                     else:
                         # <!--lun_passthrough--> 주석제거
                         line = ''
@@ -176,8 +218,8 @@ def createScvmXml(args):
                     # openvswitch 서비스가 활성화일 경우 해당 코드 추가
                     if openvswitch_service_check == 0:
                         mnb_txt += "      <virtualport type='openvswitch' />\n"
-                    else:
-                        mnb_txt += "      <filterref filter='allow-all-traffic'/>\n"
+                    # A plain bridge needs no pass-through nwfilter. Attaching one
+                    # makes VM startup depend on libvirt's iptables filter chains.
                     mnb_txt += "      <address type='pci' domain='0x0000' bus='0x00' slot='" + slot_hex_num.pop(0) + "' function='0x0'/>\n"
                     mnb_txt += "    </interface>\n"
 
@@ -186,9 +228,6 @@ def createScvmXml(args):
                 elif '<!--server_network_bridge-->' in line:
                     if 'bridge' == args.storage_traffic_network_type:
                         snb_txt = "    <interface type='bridge'>\n"
-                        # openvswitch 서비스가 활성화일 경우 해당 코드 추가
-                        if openvswitch_service_check != 0:
-                            snb_txt += "      <filterref filter='allow-all-traffic'/>\n"
                         snb_txt += "      <mac address='" + generateMacAddress() + "'/>\n"
                         snb_txt += "      <source bridge='" + args.server_network_bridge + "'/>\n"
                         snb_txt += "      <target dev='vnet" + str(br_num) + "'/>\n"
@@ -206,8 +245,6 @@ def createScvmXml(args):
                 elif '<!--replication_network_bridge-->' in line:
                     if 'bridge' == args.storage_traffic_network_type:
                         rnb_txt = "    <interface type='bridge'>\n"
-                        if openvswitch_service_check != 0:
-                            rnb_txt += "      <filterref filter='allow-all-traffic'/>\n"
                         rnb_txt += "      <mac address='" + generateMacAddress() + "'/>\n"
                         rnb_txt += "      <source bridge='" + args.replication_network_bridge + "'/>\n"
                         rnb_txt += "      <target dev='vnet" + str(br_num) + "'/>\n"
@@ -227,18 +264,13 @@ def createScvmXml(args):
 
                         rpl_txt = ""
                         for rpl in args.raid_passthrough_list:
-                            # rpl 변수의 값 pci 예시는 00:00.0 (bus:slot.function) 규칙으로 입력됨
-                            rpl1 = rpl.split(':') # bus와 slot.function 으로 분리
-                            rpl2 = rpl1[1].split('.') # slot과 function 으로 분리
-
-                            bus_num = rpl1[0]
-                            slot_num = rpl2[0]
-                            fun_num = rpl2[1]
+                            domain_num, bus_num, slot_function = storage_pci_address(rpl).split(':')
+                            slot_num, fun_num = slot_function.split('.')
 
                             rpl_txt += "    <hostdev mode='subsystem' type='pci' managed='yes'>\n"
                             rpl_txt += "      <driver name='vfio'/>\n"
                             rpl_txt += "      <source>\n"
-                            rpl_txt += "        <address domain='0x0000' bus='0x"+ bus_num +"' slot='0x"+ slot_num +"' function='0x"+ fun_num +"'/>\n"
+                            rpl_txt += f"        <address domain='0x{domain_num}' bus='0x{bus_num}' slot='0x{slot_num}' function='0x{fun_num}'/>\n"
                             rpl_txt += "      </source>\n"
                             rpl_txt += "      <alias name='hostdev"+ str(host_dev_num) +"'/>\n"
                             rpl_txt += "      <address type='pci' domain='0x0000' bus='0x00' slot='"+ slot_hex_num.pop(0) +"' function='0x0'/>\n"
@@ -346,9 +378,9 @@ def createScvmXml(args):
                 # 라인 수정
                 sys.stdout.write(line)
 
-        # 작업파일 삭제 및 이름 변경
-        os.system("mv "+pluginpath+"/tools/vmconfig/scvm/scvm-temp.xml "+pluginpath+"/tools/vmconfig/scvm/scvm.xml")
-        os.system("rm -f "+pluginpath+"/tools/vmconfig/scvm/scvm-temp.xml.bak")
+        numa = configure_storage_numa(template_file, args)
+        Path(template_file).replace(Path(template_file).with_name("scvm.xml"))
+        Path(template_file + ".bak").unlink(missing_ok=True)
 
         # 폴더 권한 수정
         os.system("chmod 755 -R "+pluginpath+"/tools/vmconfig/scvm")
@@ -361,12 +393,10 @@ def createScvmXml(args):
         #     " /var/lib/libvirt/qemu/nvram/ablestack-template-scvm_VARS.fd")
 
         # 결과값 리턴
-        return createReturn(code=200, val={})
+        return createReturn(code=200, val=numa)
 
-    except Exception as e:
-        # 결과값 리턴
-        #print(e)
-        return createReturn(code=500, val={})
+    except Exception as error:
+        return createReturn(code=500, val=f"SCVM XML을 생성하지 못했습니다. {error}")
 
 def createHugePageConfig(args):
     try:

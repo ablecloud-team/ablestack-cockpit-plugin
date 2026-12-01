@@ -17,7 +17,8 @@ import requests
 import cryptocode
 
 from ablestack import *
-from sh import ssh
+from sh import Command as _RemoteCommand
+ssh = _RemoteCommand('/usr/libexec/ablestack/node-remote')
 from subprocess import check_output
 from requests.packages.urllib3.exceptions import InsecureRequestWarning
 
@@ -365,7 +366,7 @@ def quotaFs(args):
                 if path != '':
                     ssh('-o', 'StrictHostKeyChecking=no', 'ablecube', 'setfattr -n ceph.quota.max_bytes -v '+args.quota+' '+path).splitlines()
                 else:
-                    return createReturn(code=500, val='gluefs.py quotaFs error : ceph is not mounted on the host.')
+                    return createReturn(code=500, val='호스트에 GlueFS가 마운트되어 있지 않아 용량 제한을 설정하지 못했습니다.')
             return createReturn(code=200, val='gluefs service '+args.action+' control success')
     except Exception as e:
         return createReturn(code=500, val='gluefs.py quotaFs error :'+str(e))

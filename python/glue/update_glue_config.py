@@ -16,7 +16,8 @@ import socket
 
 from ablestack import *
 from sh import python3
-from sh import ssh
+from sh import Command as _RemoteCommand
+ssh = _RemoteCommand('/usr/libexec/ablestack/node-remote')
 
 json_file_path = pluginpath+"/tools/properties/cluster.json"
 def createArgumentParser():
@@ -50,7 +51,7 @@ def openClusterJson():
             ret = json.load(json_file)
     except Exception as e:
         ret = createReturn(code=500, val='cluster.json read error')
-        print ('EXCEPTION : ',e)
+
 
     return ret
 
@@ -65,7 +66,7 @@ def updateAllHostGlueConfig(args):
         hostname = socket.gethostname()
 
         # 명령수행 호스트에 ceph.conf 파일 업데이트
-        return_val = "ceph config generate-minimal-conf command failed. Check cube host /etc/ceph/ceph.client.admin.keyring or ceph.conf"
+        return_val = "Glue 설정 파일을 생성하지 못했습니다. Cube 호스트의 Glue 설정과 관리자 키링을 확인해 주세요."
         ret_num = os.system("ceph config generate-minimal-conf > /etc/ceph/ceph_temp.conf")
         ret_num += os.system("mv -f /etc/ceph/ceph_temp.conf /etc/ceph/ceph.conf")
 
@@ -93,14 +94,14 @@ def updateAllHostGlueConfig(args):
                         return createReturn(code=500, val=return_val + " : " + f_val2["scvmMngt"])
 
                 # cube 호스트 및 scvm에 keyring, ceph.conf 파일 전송
-                return_val = "cube host and scvm scp keyring, ceph.conf Failed"
+                return_val = "Cube 호스트와 스토리지센터 VM에 Glue 설정 파일과 키링을 복사하지 못했습니다."
 
                 for f_val3 in json_data["clusterConfig"]["hosts"]:
-                    ret_scp = os.system("scp -q /etc/ceph/* root@"+f_val3["ablecube"]+":/etc/ceph/")
+                    ret_scp = os.system("/usr/libexec/ablestack/node-copy -q /etc/ceph/* root@"+f_val3["ablecube"]+":/etc/ceph/")
                     if ret_scp != 0:
                         return createReturn(code=500, val=f_val3["ablecube"]+" : Glue Config copy Failed.")
 
-                    ret_scp = os.system("scp -q /etc/ceph/* root@"+f_val3["scvmMngt"]+":/etc/ceph/")
+                    ret_scp = os.system("/usr/libexec/ablestack/node-copy -q /etc/ceph/* root@"+f_val3["scvmMngt"]+":/etc/ceph/")
                     if ret_scp != 0:
                         return createReturn(code=500, val=f_val3["scvmMngt"]+" : Glue Config copy Failed.")
 

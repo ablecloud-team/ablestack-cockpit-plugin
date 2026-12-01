@@ -3,7 +3,9 @@ import argparse
 import re
 import sys
 import time
-import paramiko
+import sys
+sys.path.insert(0, "/usr/libexec/ablestack/node-agent")
+from remote_session import RemoteHost
 import subprocess
 import os
 import json
@@ -19,7 +21,7 @@ def openClusterJson():
             ret = json.load(json_file)
     except Exception as e:
         ret = createReturn(code=500, val='cluster.json read error')
-        print ('EXCEPTION : ',e)
+
 
     return ret
 
@@ -76,12 +78,8 @@ def run_command(command, ssh_client=None, ignore_errors=False, suppress_errors=T
             raise
 
 def connect_to_host(ip):
-    """Establish an SSH connection to the host."""
-    ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    private_key_path = os.getenv('SSH_PRIVATE_KEY_PATH', '/root/.ssh/id_rsa')
-    ssh.connect(ip, username='root', key_filename=private_key_path)
-    return ssh
+    """Use the enrolled node API; interactive root login is not required."""
+    return RemoteHost(ip)
 
 
 def create_local_disk(disks):
@@ -94,7 +92,7 @@ def create_local_disk(disks):
             fstab_line = f"/dev/{vg}/{lv_glue} /mnt/glue xfs defaults 0 0"
 
             run_command(f"parted -s {disk} mklabel gpt mkpart primary 0% 100% set 1 lvm on")
-            run_command(f"pvcreate {partition}")
+            run_command(f"pvcreate {partition} -y")
             run_command(f"vgcreate {vg} {partition}")
             run_command(f"lvcreate -n {lv_glue} {vg} -l +100%FREE -y")
             run_command("mkdir -p /mnt/glue")

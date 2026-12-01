@@ -65,7 +65,7 @@ def openClusterJson():
             ret = json.load(json_file)
     except Exception as e:
         ret = createReturn(code=500, val='cluster.json read error')
-        print ('EXCEPTION : ',e)
+
 
     return ret
 def setupHostsAndClusterJson():
@@ -81,7 +81,7 @@ def setupHostsAndClusterJson():
 
         for i in range(len(json_data["clusterConfig"]["hosts"])):
             host = json_data["clusterConfig"]["hosts"][i]["ablecube"]
-            os.system("scp -o StrictHostKeyChecking=no " + json_file_path + " " + host + ":" + json_file_path + " > /dev/null")
+            os.system("/usr/libexec/ablestack/node-copy -o StrictHostKeyChecking=no " + json_file_path + " " + host + ":" + json_file_path + " > /dev/null")
 
         my_hosts.remove_all_matching(name="pfmp")
 

@@ -63,7 +63,7 @@ def openClusterJson():
             ret = json.load(json_file)
     except Exception as e:
         ret = createReturn(code=500, val='cluster.json read error')
-        print ('EXCEPTION : ',e)
+
 
     return ret
 
@@ -90,7 +90,7 @@ def generateDecToHex():
 def createSecretKey(host_names):
 
     for host_name in host_names:
-        ret_num = os.system("ssh root@"+host_name+" 'sh "+pluginpath+"/shell/host/virsh_secret_key.sh'")
+        ret_num = os.system("/usr/libexec/ablestack/node-remote root@"+host_name+" 'sh "+pluginpath+"/shell/host/virsh_secret_key.sh'")
         # 쉘 스크립트 실행 실패
         if ret_num != 0 :
             return createReturn(code=500, val=host_name+" : pcs 클러스터 secret.xm 설정 실패 ")
@@ -131,7 +131,7 @@ def createCcvmXml(args):
 
                     line = line.replace('<!--ccvm_cloudinit-->', cci_txt)
                 elif '<!--ccvm_disk-->' in line:
-                    if os_type == "ablestack-hci":
+                    if os_type == "ablestack-hci" or os_type == "ablestack-hci-filesystem":
                         crd_txt = "    <disk type='network' device='disk'>\n"
                         crd_txt += "      <source protocol='rbd' name='rbd/ccvm'>\n"
                         crd_txt += "        <host name='scvm' port='6789'/>\n"
@@ -171,8 +171,8 @@ def createCcvmXml(args):
                         # openvswitch 서비스가 활성화일 경우 해당 코드 추가
                         if openvswitch_service_check == 0:
                             mnb_txt += "      <virtualport type='openvswitch' />\n"
-                        else:
-                            mnb_txt += "      <filterref filter='allow-all-traffic'/>\n"
+                        # A plain bridge needs no pass-through nwfilter. Attaching one
+                        # makes VM startup depend on libvirt's iptables filter chains.
                         mnb_txt += "      <address type='pci' domain='0x0000' bus='0x00' slot='" + slot_hex_num.pop(0) + "' function='0x0'/>\n"
                         mnb_txt += "    </interface>"
 
@@ -181,9 +181,6 @@ def createCcvmXml(args):
                 elif '<!--service_network_bridge-->' in line:
                     if args.service_network_bridge is not None:
                         snb_txt = "    <interface type='bridge'>\n"
-                        # openvswitch 서비스가 활성화일 경우 해당 코드 추가
-                        if openvswitch_service_check != 0:
-                            snb_txt += "      <filterref filter='allow-all-traffic'/>\n"
                         snb_txt += "      <mac address='" + generateMacAddress() + "'/>\n"
                         snb_txt += "      <source bridge='" + args.service_network_bridge + "'/>\n"
                         snb_txt += "      <target dev='vnet" + str(br_num) + "'/>\n"
@@ -207,7 +204,7 @@ def createCcvmXml(args):
 
             # pcs 클러스터 호스트에 ccvm.xml 복사 실패
             for i in [1,2,3]:
-                ret_num = os.system("scp -q "+pluginpath+"/tools/vmconfig/ccvm/ccvm-temp.xml root@"+host_name+":"+pluginpath+"/tools/vmconfig/ccvm/ccvm.xml")
+                ret_num = os.system("/usr/libexec/ablestack/node-copy -q "+pluginpath+"/tools/vmconfig/ccvm/ccvm-temp.xml root@"+host_name+":"+pluginpath+"/tools/vmconfig/ccvm/ccvm.xml")
                 if ret_num == 0:
                     break
 
@@ -216,7 +213,7 @@ def createCcvmXml(args):
 
             # pcs 클러스터 할 호스트 전체의 폴더 권한 수정
             for i in [1,2,3]:
-                ret_num = os.system("ssh root@"+host_name+" 'chmod 755 -R "+pluginpath+"/tools/vmconfig/ccvm'")
+                ret_num = os.system("/usr/libexec/ablestack/node-remote root@"+host_name+" 'chmod 755 -R "+pluginpath+"/tools/vmconfig/ccvm'")
                 if ret_num == 0:
                     break
 
@@ -225,7 +222,7 @@ def createCcvmXml(args):
 
             # pcs 클러스터 할 호스트 설정 백업전 폴더 생성
             for i in [1,2,3]:
-                ret_num = os.system("ssh root@"+host_name+" 'mkdir -p /usr/share/ablestack/vmconfig'")
+                ret_num = os.system("/usr/libexec/ablestack/node-remote root@"+host_name+" 'mkdir -p /usr/share/ablestack/vmconfig'")
                 if ret_num == 0:
                     break
 
@@ -235,7 +232,7 @@ def createCcvmXml(args):
 
             # pcs 클러스터 할 호스트 설정 복제
             for i in [1,2,3]:
-                ret_num = os.system("ssh root@"+host_name+" 'cp -rf "+pluginpath+"/tools/vmconfig/ccvm /usr/share/ablestack/vmconfig/'")
+                ret_num = os.system("/usr/libexec/ablestack/node-remote root@"+host_name+" 'cp -rf "+pluginpath+"/tools/vmconfig/ccvm /usr/share/ablestack/vmconfig/'")
                 if ret_num == 0:
                     break
 
@@ -277,7 +274,7 @@ if __name__ == '__main__':
     logger = createLogger(verbosity=logging.CRITICAL, file_log_level=logging.ERROR, log_file='test.log')
 
     # secret.xml 생성 및 virsh 등록
-    if os_type == "ablestack-hci":
+    if os_type == "ablestack-hci" or os_type == "ablestack-hci-filesystem":
         secret_ret = json.loads(createSecretKey(args.host_names[0].split()))
 
         if secret_ret["code"] == 200 :

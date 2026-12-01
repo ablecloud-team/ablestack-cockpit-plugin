@@ -24,13 +24,11 @@ echo "$SCVM_HOSTS" | while read -r LINE; do
   SCVM_HOST_IP=$(echo "$LINE" | awk '{print $1}')
   SCVM_HOST_NAME=$(echo "$LINE" | awk '{print $2}')
 
-  ROOT_URL_GLUE="https://$SCVM_HOST_IP:8443"
-
 # 원격 서버($SCVM_HOST_NAME)에서 MGR 컨테이너 검색
-ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$SCVM_HOST_NAME" \
+/usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$SCVM_HOST_NAME" \
   CERT_TARGET_PATH="$CERT_TARGET_PATH" \
   KC_URL="$KC_URL" \
-  ROOT_URL_GLUE="$ROOT_URL_GLUE" \
+  SCVM_HOST_IP="$SCVM_HOST_IP" \
   bash <<'SSH_EOF'
 
   # echo "[INFO] Ceph MGR 컨테이너 검색 중..."
@@ -48,6 +46,13 @@ ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$SCVM_HOST_NAME
 
     if [[ "$ACTIVE_MGR" == "$(hostname)" ]]; then
       echo "[INFO] 현재 노드($(hostname))는 Active MGR 입니다."
+
+      if ! GLUE_DASHBOARD_PORT=$(podman exec "$MGR_CONTAINER" ceph config get mgr mgr/dashboard/ssl_server_port) ||
+         [[ ! "$GLUE_DASHBOARD_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( GLUE_DASHBOARD_PORT > 65535 )); then
+        printf '%s\n' '[ERROR] Glue 대시보드 포트를 확인할 수 없습니다.' >&2
+        exit 1
+      fi
+      ROOT_URL_GLUE="https://$SCVM_HOST_IP:$GLUE_DASHBOARD_PORT"
 
       CURRENT_SP_ENTITYID=$(podman exec "$MGR_CONTAINER" ceph dashboard sso show saml2 \
                           | jq -r '.onelogin_settings.sp.entityId' | sed 's|\(https://[^/]*\)/.*|\1|')

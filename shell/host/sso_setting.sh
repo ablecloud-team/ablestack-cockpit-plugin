@@ -504,10 +504,27 @@ echo "✅ 인증서 생성 완료: sp.crt, sp.key"
 # 2. KC 메타데이터 파일 복사(뒤에서 컨테이너에 복사)
 curl -s -o ${INSTALL_DIR}/idp_metadata.xml https://"$HOST_IP":${KC_PORT}/realms/saml/protocol/saml/descriptor
 
+# Ceph 관리자 설정은 접근 가능한 SCVM에서 읽는다.
+if [ -n "$SCVM_HOSTS" ]; then
+  GLUE_DASHBOARD_PORT=""
+  for scvm_host in $(awk '{print $2}' <<< "$SCVM_HOSTS"); do
+    if port=$(/usr/libexec/ablestack/node-remote "$scvm_host" timeout 8 ceph config get mgr mgr/dashboard/ssl_server_port) &&
+       [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )); then
+      GLUE_DASHBOARD_PORT=$port
+      break
+    fi
+  done
+  if [ -z "$GLUE_DASHBOARD_PORT" ]; then
+    printf '%s\n' '[ERROR] Glue 대시보드 포트를 확인할 수 없습니다.' >&2
+    exit 1
+  fi
+fi
+
 # 3. 각 scvm에 대해 클라이언트 생성
 echo "$SCVM_HOSTS" | while read -r LINE; do
   SCVM_HOST_IP=$(echo "$LINE" | awk '{print $1}')
   SCVM_HOST_NAME=$(echo "$LINE" | awk '{print $2}')
+  [ -n "$SCVM_HOST_NAME" ] || continue
 
   CLIENT_ID_GLUE="https://$SCVM_HOST_IP:${GLUE_PORT}/auth/saml2/metadata"
   CLIENT_ID_GLUE_2="glue"
@@ -556,7 +573,7 @@ GLUE_EOF
     -X PUT "${KC_URL}/admin/realms/${REALM_NAME}/clients/${CLIENT_GLUE_ID}/default-client-scopes/${EXISTING_SCOPE_ID}" \
     -H "Authorization: Bearer ${TOKEN}" \
     >/dev/null
- 
+
   # 기존 role_list 스코프 타입 변경(default->optional)
   curl -s --cacert ${INSTALL_DIR}/ssl/keycloak.crt \
     -X DELETE "${KC_URL}/admin/realms/${REALM_NAME}/clients/${CLIENT_GLUE_ID}/default-client-scopes/${EXISTING_SCOPE_ROLE_ID}" \
@@ -569,17 +586,19 @@ GLUE_EOF
     >/dev/null
 
   # 5. KC 메타데이터 파일 및 인증서파일 원격 서버($SCVM_HOST_NAME)에 전송
-  scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${INSTALL_DIR}/idp_metadata.xml "$SCVM_HOST_NAME:$CERT_TARGET_PATH/"
-  scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${INSTALL_DIR}/sp.crt ${INSTALL_DIR}/sp.key "$SCVM_HOST_NAME:$CERT_TARGET_PATH/"
+  /usr/libexec/ablestack/node-copy -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${INSTALL_DIR}/idp_metadata.xml "$SCVM_HOST_NAME:$CERT_TARGET_PATH/"
+  /usr/libexec/ablestack/node-copy -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${INSTALL_DIR}/sp.crt ${INSTALL_DIR}/sp.key "$SCVM_HOST_NAME:$CERT_TARGET_PATH/"
   if [ $? -ne 0 ]; then
     echo "[ERROR] 원격 서버로 파일 전송 실패"
   fi
-  ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $SCVM_HOST_NAME "echo 'ablestack1!' > ${INSTALL_DIR}/user.txt" # 계정생성시 사용할 임시 비밀번호 파일(sso 계정생성시 필요)
+#  /usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $SCVM_HOST_NAME "echo 'ablestack1!' > ${INSTALL_DIR}/user.txt" # 계정생성시 사용할 임시 비밀번호 파일(sso 계정생성시 필요)
+#  ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $SCVM_HOST_NAME "echo 'ablestack1!' > ${INSTALL_DIR}/user.txt" # 계정생성시 사용할 임시 비밀번호 파일(sso 계정생성시 필요)
 
   echo "✅ 원격 서버에 파일 전송 완료 ($CERT_TARGET_PATH/)"
 
   # 6. 원격 서버($SCVM_HOST_NAME)에서 MGR 컨테이너에 인증서 복사 및 saml관련 패키지 설치
-  ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$SCVM_HOST_NAME" \
+#  /usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$SCVM_HOST_NAME" \
+#  ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$SCVM_HOST_NAME" \
   CERT_TARGET_PATH="$CERT_TARGET_PATH" \
   KC_URL="$KC_URL" \
   ROOT_URL_GLUE="$ROOT_URL_GLUE" \

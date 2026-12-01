@@ -1,0 +1,17 @@
+.ct-nic-select__toggle.pf-v6-c-menu-toggle {
+  --pf-v6-c-menu-toggle--BorderRadius: 6px;
+}
+
+.pf-v6-theme-dark .ct-nic-select__toggle.pf-v6-c-menu-toggle:not(:disabled) {
+  --pf-v6-c-menu-toggle--BackgroundColor: var(--ct-able-dark-surface-muted);
+  --pf-v6-c-menu-toggle--hover--BackgroundColor: var(--ct-able-dark-surface-muted);
+  --pf-v6-c-menu-toggle--expanded--BackgroundColor: var(--ct-able-dark-surface-muted);
+}
+
+.ct-nic-select--connected {
+  color: var(--pf-t--global--text--color--status--success--default);
+}
+
+.ct-nic-select--disconnected {
+  color: var(--pf-t--global--text--color--status--danger--default);
+}

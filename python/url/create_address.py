@@ -12,7 +12,8 @@ import socket
 import logging
 import requests
 import argparse
-from subprocess import check_output
+from subprocess import CalledProcessError, TimeoutExpired, check_output
+from urllib.parse import urlsplit
 from ablestack import *
 
 json_file_path = pluginpath+"/tools/properties/cluster.json"
@@ -36,7 +37,7 @@ def openClusterJson():
             ret = json.load(json_file)
     except Exception as e:
         ret = createReturn(code=500, val='cluster.json read error')
-        print ('EXCEPTION : ',e)
+
 
     return ret
 
@@ -53,11 +54,11 @@ def cloudCenter(action, H=False):
         try:
             # 클라우드센터
             value = "http://"+ip+":8080"
-            request = requests.get(value)
+            with requests.get(value, timeout=3, stream=True) as response:
+                response.raise_for_status()
 
-        except:
-             # http 접속되지않는 경우
-            return createReturn(code=500, val="클라우드센터에 정상적으로 연결되지 않습니다. <br>클라우드센터 서비스 상태를 확인하거나, 잠시 후에 다시 시도해주십시오.")
+        except requests.RequestException:
+            return createReturn(code=500, val="클라우드센터 웹 서비스에 연결할 수 없습니다.\n클라우드센터 서비스 상태를 확인하거나 잠시 후 다시 시도해 주세요.")
 
     if H:
         return json.dumps(json.loads(createReturn(code=200, val=value, retname=action)), indent=4)
@@ -73,9 +74,9 @@ def wallCenter(action, H=False):
 
     if action == 'wallCenter':
         try:
-            # 클라우드센터
-            value = "http://"+ip+":3000/login"
-            request = requests.get(value)
+            # 모니터링센터
+            value = "https://"+ip+":8081/login"
+            request = requests.get(value, verify=False, timeout=3)
 
         except:
              # http 접속되지않는 경우
@@ -83,7 +84,7 @@ def wallCenter(action, H=False):
 
     else:
         # 클라우드센터 가상머신
-        value = 'https://'+ip+':3000/login'
+        value = 'https://'+ip+':8081/login'
 
     if H:
         return json.dumps(json.loads(createReturn(code=200, val=value, retname=action)), indent=4)
@@ -97,24 +98,26 @@ def storageCenter(action, H=False):
 
     if action == 'storageCenter':
         try:
-            if os_type == "ablestack-hci" :
-                # 스토리지센터
-                mgr = check_output(['ceph', 'mgr', 'stat'], universal_newlines=True)
-                mgr_json = json.loads(mgr)
+            if os_type in ("ablestack-hci", "ablestack-hci-filesystem"):
+                mgr = json.loads(check_output(['ceph', 'mgr', 'dump', '--format', 'json'], text=True, timeout=10))
+                active_mgr = mgr.get('active_name')
+                dashboard = urlsplit((mgr.get('services') or {}).get('dashboard') or '')
+                if not active_mgr or dashboard.scheme != 'https' or not dashboard.hostname:
+                    return createReturn(code=500, val="스토리지센터 대시보드 주소를 확인할 수 없습니다.\nGlue 관리자와 대시보드 상태를 확인해 주세요.")
 
-                if "active_name" in mgr_json and mgr_json['active_name'] is not None:
-                    mgr_name = mgr_json['active_name'].split('.')
-                    ip = socket.gethostbyname(mgr_name[0]+'-mngt')
-                    value = 'https://'+ip+':8443'
-                else:
-                # ceph 명령어는 정상적으로 전송되지만 ceph mgr module이 활성화되지 않은 경우
-                    return createReturn(code=500, val="ceph mgr module이 활성화되지 않았습니다. <br>mgr 상태를 확인하십시오.")
+                host = active_mgr.split('.', 1)[0]
+                ip = socket.gethostbyname(f'{host}-mngt')
+                port = dashboard.port
+                address = f'{ip}:{port}' if port is not None else ip
+                # Glue API callers append paths such as /api/auth to this base URL.
+                value = dashboard._replace(
+                    netloc=address, path=dashboard.path.rstrip('/'), query='', fragment=''
+                ).geturl()
             elif os_type == "powerflex":
-                    ip = json_data["clusterConfig"]["pfmp"]["ingress_ip"]
-                    value = 'https://'+ip
-        except:
-             # ceph 설치가 되어있지 않은 경우
-            return createReturn(code=500, val="ceph 명령어 실행에 실패하였습니다. <br>호스트의 ceph 설정 파일을 확인하십시오.")
+                ip = json_data["clusterConfig"]["pfmp"]["ingress_ip"]
+                value = 'https://'+ip
+        except (OSError, CalledProcessError, TimeoutExpired, ValueError, KeyError):
+            return createReturn(code=500, val="Glue 명령어 실행에 실패했습니다.<br>호스트의 Glue 설정 파일을 확인해 주세요.")
 
     else:
         # 스토리지센터 가상머신
@@ -123,7 +126,7 @@ def storageCenter(action, H=False):
             value = 'https://'+ip
         else:
             ip = socket.gethostbyname('scvm-mngt')
-            value = 'https://'+ip+':9090'
+            value = 'https://'+ip+':19090'
 
     if H:
         return json.dumps(json.loads(createReturn(code=200, val=value, retname=action)), indent=4)

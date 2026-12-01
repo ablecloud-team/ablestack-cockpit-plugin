@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ABLESTACK</title>
+    <script src="../base1/cockpit.js"></script>
+    <script>
+      if (window.parent !== window && window.name.startsWith("cockpit1:")) {
+        cockpit.transport.wait(() => {
+          const redirect = () => {
+            if (!cockpit.hidden) cockpit.jump("/ablestack/" + window.location.hash);
+          };
+          cockpit.addEventListener("visibilitychange", redirect);
+          redirect();
+        });
+      } else {
+        window.location.replace("./index.html" + window.location.search + window.location.hash);
+      }
+    </script>
+  </head>
+  <body><a href="./index.html">ABLESTACK</a></body>
+</html>
