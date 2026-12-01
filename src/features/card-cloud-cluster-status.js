@@ -315,6 +315,64 @@ $('#button-execution-modal-monitoring-config-update').on('click', function(){
           var config_update_data = JSON.parse(data);
           if (console_log) { console.log(config_update_data); }
           if(config_update_data.code=="200") { //정상
+    cockpit.spawn(["python3", pluginpath+"/python/cloudinit_status/cloudinit_status.py", "ping", "--target",  "ccvm"])
+    .then(function(data){var retVal = JSON.parse(data);
+        if(retVal.code == 200){
+            $("#modal-status-alert-title").html("모니터링 수집 정보를 업데이트");
+            $("#modal-status-alert-body").html("모니터링센터 수집 정보 업데이트를 실패하였습니다.<br/>cluster.json 파일을 확인해주세요.");
+            // cluster.json 파일 읽어 오기
+            cockpit.spawn(["cat", pluginpath + "/tools/properties/cluster.json"])
+            .then(function(data){
+                const pythonPath = '/usr/share/ablestack/ablestack-wall/python/';
+                var config_json = JSON.parse(data);
+                ccvm_ip = config_json.clusterConfig.ccvm.ip;
+
+                // ccvm의 /usr/share/ablestack/ablestack-wall/python/config_wall.py을 실행시키기 위한 명령어 생성
+                var prometheus_config_cmd = ['python3', pythonPath + 'config_wall.py', 'update','--ccvm', ccvm_ip];
+                prometheus_config_cmd.push('--cube');
+                for(var i = 0 ; i < config_json.clusterConfig.hosts.length ; i ++ ){
+                    prometheus_config_cmd.push(config_json.clusterConfig.hosts[i].ablecube);
+                }
+
+                if (config_json.clusterConfig.type == "ablestack-hci" || config_json.clusterConfig.type == "ablestack-hci-filesystem"){
+                    prometheus_config_cmd.push('--scvm');
+                    for(var i = 0 ; i < config_json.clusterConfig.hosts.length ; i ++ ){
+                        prometheus_config_cmd.push(config_json.clusterConfig.hosts[i].scvmMngt);
+                    }
+                }
+
+                if (console_log) { console.log(prometheus_config_cmd); }
+                cockpit.spawn(prometheus_config_cmd, { host: ccvm_ip })
+                .then(function(data){
+                    var config_update_data = JSON.parse(data);
+                    if (console_log) { console.log(config_update_data); }
+                    if(config_update_data.code=="200") { //정상
+                        $('#div-modal-spinner').hide();
+                        $("#modal-status-alert-body").html("모니터링센터 수집 정보 업데이트를 성공하였습니다");
+                        $('#div-modal-status-alert').show();
+                        createLoggerInfo("update prometheus.yml config spawn success");
+                    } else {
+                        $('#div-modal-spinner').hide();
+                        $("#modal-status-alert-body").html("모니터링센터 수집 정보 업데이트를 실패하였습니다.<br/>prometheus.yml 설정을 실패하였습니다.");
+                        $('#div-modal-status-alert').show();
+                        createLoggerInfo(config_update_data.val);
+                    }
+                })
+                .catch(function(data){
+                    $("#modal-status-alert-body").html("모니터링센터 수집 정보 업데이트를 실패하였습니다.<br/>업데이트를 다시 실행해 주세요.");
+                    $('#div-modal-spinner').hide();
+                    $('#div-modal-status-alert').show();
+                    createLoggerInfo(":::update_wall_config() Error prometheus_config_cmd ::: error");
+                    console.log(":::update_wall_config() Error prometheus_config_cmd :::" + data);
+                });
+            })
+            .catch(function(data){
+                $('#div-modal-spinner').hide();
+                $('#div-modal-status-alert').show();
+                createLoggerInfo(":::update_wall_config() Error ::: error");
+                console.log(":::update_wall_config() Error :::" + data);
+            });
+        }else{
             $('#div-modal-spinner').hide();
             $("#modal-status-alert-body").html("모니터링센터 수집 정보 업데이트를 성공하였습니다");
             $('#div-modal-status-alert').show();
