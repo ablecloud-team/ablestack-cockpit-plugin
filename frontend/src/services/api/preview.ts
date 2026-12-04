@@ -856,6 +856,7 @@ export function getPreviewCubeApiResponse<T>(
         message: isRun ? message : undefined,
         background,
         package_count: updateType === "packages" ? 24 : 0,
+        cluster_type: previewProductType(),
         log_file: "/var/log/ablestack-update.log",
         mount_path: String(body.mount_path ?? "/mnt/ablestack-iso"),
         copy_path: "/opt/ABLESTACK_UPDATE",
@@ -866,7 +867,8 @@ export function getPreviewCubeApiResponse<T>(
         current_kernel: "5.14.0-687.66.1.el9_8.x86_64",
         target_kernel: "5.14.0-687.66.1.el9_8.x86_64",
         update_type: updateType,
-        update_label: updateType === "tools" ? "ABLESTACK Tools 업데이트" : updateType === "mold" ? "Mold 업데이트" : "전체 업데이트",
+        update_label: updateType === "tools" ? "ABLESTACK Tools 업데이트" : updateType === "mold" ? "Mold 업데이트" :
+          updateType === "packages" ? "기타 업데이트" : "전체 업데이트",
         update_script: `/mnt/ablestack-iso/update/${scriptName}`,
         work_update_script: `/opt/ABLESTACK_UPDATE/update/${scriptName}`,
         stdout: isRun ? "preview update completed" : "",

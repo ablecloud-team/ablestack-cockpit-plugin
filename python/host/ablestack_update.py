@@ -32,6 +32,7 @@ TARGET_KS_PATH = Path("ks/ablestack-ks.cfg")
 UPDATE_WORK_DIR = Path("/opt/ABLESTACK_UPDATE")
 UPDATE_LOCK_PATH = Path("/run/lock/ablestack-update.lock")
 HA_HELPER_PATH = Path(__file__).with_name("mold-ha.py")
+CLUSTER_PROFILE = Path(__file__).resolve().parents[2] / 'tools/properties/cluster.json'
 PACKAGE_POLICY_PATH = Path(__file__).with_name('package-policy.py')
 UPDATE_LOG_PATHS = {
     "all": Path("/var/log/ablestack-update.log"),
@@ -49,11 +50,11 @@ MOLD_PACKAGES = (
 MOLD_RPM_QUERY_FORMAT = "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"
 UPDATE_SCRIPT_MAP = {
     "all": {
-        "label": "전체 패키지 업데이트",
+        "label": "전체 업데이트",
         "script": Path("update/update-all.sh"),
     },
     "mold": {
-        "label": "Mold 패키지 업데이트",
+        "label": "Mold 업데이트",
         "script": Path("update/update-mold.sh"),
     },
     "tools": {
@@ -61,7 +62,7 @@ UPDATE_SCRIPT_MAP = {
         "script": Path("update/update-qemu-exec-tools.sh"),
     },
     "packages": {
-        "label": "기타 패키지 업데이트",
+        "label": "기타 업데이트",
         "script": Path("update/update-all.sh"),
     },
 }
@@ -72,6 +73,8 @@ def parse_args():
     parser.add_argument("action", choices=["info", "run", "log"], help="Action to execute")
     parser.add_argument("--mount-path", help="Mounted ABLESTACK ISO path")
     parser.add_argument("--credentials-stdin", action="store_true", help="Read Mold credentials from stdin only")
+    parser.add_argument('--no-maintenance', action='store_true', help='Skip Mold host maintenance and NVRAM cleanup')
+    parser.add_argument('--no-ha', action='store_true', help='Skip Mold cluster and host HA changes')
     parser.add_argument(
         "--update-type",
         choices=sorted(UPDATE_SCRIPT_MAP.keys()),
@@ -282,6 +285,14 @@ def read_mold_iso_info(mount):
     }
 
 
+def read_cluster_type():
+    try:
+        value = json.loads(CLUSTER_PROFILE.read_text(encoding='utf-8'))['clusterConfig']['type']
+    except (OSError, ValueError, KeyError, TypeError):
+        return ''
+    return value.strip().lower() if isinstance(value, str) else ''
+
+
 def read_update_info(mount_path, update_type="all"):
     mount = validate_mount_path(mount_path)
     script_info = get_update_script_info(update_type)
@@ -397,6 +408,16 @@ def read_update_info(mount_path, update_type="all"):
         if target_ablestack_version == "":
             raise ValueError(f"{TARGET_KS_PATH} 파일에서 ABLESTACK_VERSION 값을 찾을 수 없습니다.")
 
+    if mold_info.get('rpm_only'):
+        script_relative_path = UPDATE_SCRIPT_MAP['all']['script']
+        update_script_path = mount / script_relative_path
+        if not update_script_path.is_file():
+            raise FileNotFoundError(f'{script_relative_path} 파일을 찾을 수 없습니다.')
+    maintenance_supported = False
+    if update_type != 'tools':
+        with update_script_path.open(encoding='utf-8') as script:
+            maintenance_supported = any(line.strip().startswith('--no-maintenance)') for line in script)
+    cluster_type = read_cluster_type()
     return {
         "mount_path": str(mount),
         "copy_path": str(UPDATE_WORK_DIR),
@@ -406,6 +427,9 @@ def read_update_info(mount_path, update_type="all"):
         "update_label": script_info["label"],
         "update_script": str(update_script_path),
         "work_update_script": str(UPDATE_WORK_DIR / script_relative_path),
+        'maintenance_supported': maintenance_supported,
+        'cluster_type': cluster_type,
+        'standalone': cluster_type == 'ablestack-standalone',
         **mold_info,
     }
 
@@ -472,23 +496,24 @@ def update_work_lock():
         os.close(lock_fd)
 
 
-def run_update(mount_path, update_type="all", credentials=None):
+def run_update(mount_path, update_type="all", credentials=None, *, no_maintenance=False, no_ha=False):
     with update_work_lock() as lock_fd:
-        return run_update_locked(mount_path, update_type, lock_fd, credentials)
+        return run_update_locked(mount_path, update_type, lock_fd, credentials, no_maintenance=no_maintenance, no_ha=no_ha)
 
 
-def run_update_locked(mount_path, update_type, lock_fd, credentials=None):
+def run_update_locked(mount_path, update_type, lock_fd, credentials=None, *, no_maintenance=False, no_ha=False):
     info = read_update_info(mount_path, update_type)
     if info.get('rpm_only') and info.get('package_count') == 0:
         return {**info, 'message': '선택한 범위의 RPM이 없어 정상 생략했습니다.', 'background': False,
                 'skipped': True, 'pid': None, 'log_file': str(UPDATE_LOG_PATHS[update_type]), 'stdout': '', 'stderr': ''}
-    if update_type != 'tools':
+    no_maintenance = no_maintenance or info['standalone'] or update_type != 'all'
+    no_ha = no_ha or info['standalone'] or update_type == 'tools'
+    requires_credentials = not no_maintenance or not no_ha
+    if requires_credentials:
         if (not isinstance(credentials, dict) or not isinstance(credentials.get('username'), str)
                 or not credentials['username'].strip() or not isinstance(credentials.get('password'), str)
                 or not credentials['password']):
             raise ValueError('Mold 관리자 ID와 비밀번호를 입력해야 합니다.')
-        if not HA_HELPER_PATH.is_file():
-            raise FileNotFoundError('Mold HA 제어 모듈이 없습니다. Cockpit 플러그인을 업데이트하세요.')
         if credentials.get('api_url'):
             try:
                 url = urlsplit(credentials['api_url'])
@@ -498,6 +523,11 @@ def run_update_locked(mount_path, update_type, lock_fd, credentials=None):
                 valid = False
             if not valid:
                 raise ValueError('Mold API 주소에는 인증정보나 쿼리를 넣을 수 없습니다.')
+    if update_type != 'tools':
+        if not HA_HELPER_PATH.is_file():
+            raise FileNotFoundError('Mold 업데이트 제어 모듈이 없습니다. Cockpit 플러그인을 업데이트하세요.')
+        if not no_maintenance and not info['maintenance_supported']:
+            raise ValueError('이 ISO는 호스트 유지보수를 지원하지 않습니다. 새 ISO를 사용하거나 유지보수 모드를 끄세요.')
     script_info = get_update_script_info(update_type)
     mount = Path(info["mount_path"])
     # 재부팅 후에는 전체 업데이트가 복사한 ISO에서 Tools만 바로 실행할 수 있다.
@@ -507,7 +537,8 @@ def run_update_locked(mount_path, update_type, lock_fd, credentials=None):
         work_dir = mount
     else:
         work_dir = prepare_update_work_dir(mount)
-    work_update_script = work_dir / script_info["script"]
+    script_relative_path = Path(info['update_script']).relative_to(mount)
+    work_update_script = work_dir / script_relative_path
 
     if not work_update_script.exists():
         raise FileNotFoundError(f"{work_update_script} 파일을 찾을 수 없습니다.")
@@ -519,24 +550,26 @@ def run_update_locked(mount_path, update_type, lock_fd, credentials=None):
     env["ABLESTACK_UPDATE_TYPE"] = update_type
     env["ABLESTACK_UPDATE_LOCK_FD"] = str(lock_fd)
 
-    command = ["/bin/bash", f"./{script_info['script'].as_posix()}"]
+    command = ["/bin/bash", f"./{script_relative_path.as_posix()}"]
     payload = None
     if update_type != 'tools':
-        kind = {'all': 'full', 'mold': 'mold', 'packages': 'rpms'}[update_type]
+        kind = 'rpms' if info.get('rpm_only') or update_type == 'packages' else {'all': 'full', 'mold': 'mold'}[update_type]
         command = [sys.executable, '-B', str(HA_HELPER_PATH), '--script', str(work_update_script),
-                   '--kind', kind, '--lock-fd', str(lock_fd), '--log-file', str(UPDATE_LOG_PATHS[update_type]),
-                   '--credentials-stdin']
-        if update_type == 'all':
-            if info.get('rpm_only'):
-                command[command.index('--kind') + 1] = 'rpms'
-            else:
-                command.append('--worker-arg=--include-cockpit')
+                   '--kind', kind, '--lock-fd', str(lock_fd), '--log-file', str(UPDATE_LOG_PATHS[update_type])]
+        if no_maintenance:
+            command.append('--no-maintenance')
+        if no_ha:
+            command.append('--no-ha')
+        if kind == 'full':
+            command.append('--worker-arg=--include-cockpit')
         if info.get('rpm_only'):
             command += ['--worker-arg=--scope', '--worker-arg=' + {'all': 'all', 'mold': 'mold', 'packages': 'packages'}[update_type]]
-        for key, flag in (('api_url', '--api-url'), ('domain', '--domain'), ('host_id', '--host-id')):
-            if credentials.get(key):
-                command += [flag, str(credentials[key])]
-        payload = json.dumps({'username': credentials['username'], 'password': credentials['password']})
+        if requires_credentials:
+            command.append('--credentials-stdin')
+            for key, flag in (('api_url', '--api-url'), ('domain', '--domain'), ('host_id', '--host-id')):
+                if credentials.get(key):
+                    command += [flag, str(credentials[key])]
+            payload = json.dumps({'username': credentials['username'], 'password': credentials['password']})
     proc = subprocess.run(
         command,
         input=payload,
@@ -554,7 +587,7 @@ def run_update_locked(mount_path, update_type, lock_fd, credentials=None):
 
     started = re.search(r"^ABLESTACK_UPDATE_STARTED_PID=([0-9]+)$", proc.stdout, re.M)
     background = update_type != "tools" and started is not None
-    message = (f"{script_info['label']}를 백그라운드에서 시작했습니다. 로그에서 업데이트·검증 및 HA 활성화 완료를 확인하세요." if background else
+    message = (f"{script_info['label']}를 백그라운드에서 시작했습니다. 로그에서 업데이트 완료를 확인하세요." if background else
                f"{script_info['label']} 실행이 완료되었습니다.")
     if background and update_type == 'all' and not info.get('rpm_only'):
         message += ' 완료 후 재부팅하고 ABLESTACK Tools를 업데이트하세요.'
@@ -588,7 +621,8 @@ def main():
                     credentials = json.loads(sys.stdin.read(65537))
                 except (ValueError, TypeError):
                     raise ValueError('Mold 인증정보 입력 형식이 잘못되었습니다.') from None
-            ret = createReturn(code=200, val=run_update(args.mount_path, args.update_type, credentials))
+            ret = createReturn(code=200, val=run_update(args.mount_path, args.update_type, credentials,
+                                                        no_maintenance=args.no_maintenance, no_ha=args.no_ha))
     except Exception as e:
         ret = createReturn(code=500, val=str(e))
     print(ret)

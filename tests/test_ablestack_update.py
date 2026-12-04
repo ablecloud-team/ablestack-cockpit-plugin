@@ -32,6 +32,7 @@ class UpdateIsoTests(unittest.TestCase):
         patch.object(update, "OS_RELEASE_PATH", os_release).start()
         patch.object(update, "UPDATE_WORK_DIR", self.work).start()
         patch.object(update, "UPDATE_LOCK_PATH", self.root / "update.lock").start()
+        patch.object(update, "CLUSTER_PROFILE", self.root / "cluster.json").start()
         helper = self.root / 'mold-ha.py'
         helper.write_text('''import json,os,subprocess,sys
 args=sys.argv[1:]
@@ -43,9 +44,9 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
 ''')
         patch.object(update, 'HA_HELPER_PATH', helper).start()
         self.real_update = update.run_update
-        patch.object(update, 'run_update', side_effect=lambda mount, kind='all', credentials=None:
+        patch.object(update, 'run_update', side_effect=lambda mount, kind='all', credentials=None, **options:
                      self.real_update(mount, kind, credentials if credentials is not None else
-                                      {'username':'admin','password':'private-test-password'})).start()
+                                      {'username':'admin','password':'private-test-password'}, **options)).start()
         self.commands = []
         self.available = {"rpm"}
         self.blocked = set()
@@ -78,6 +79,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
     def mold_iso(self, directory="rpms"):
         (self.script_dir / "update-mold.sh").write_text(
             '#!/bin/bash\nset -eu\n'
+            'case "${1:-}" in\n--no-maintenance) shift ;;\nesac\n'
             'test -f rpms/cloudstack-common-2.0-1.noarch.rpm\n'
             'printf "mold:%s:%s" "$PWD" "$ABLESTACK_UPDATE_TYPE"\n')
         for package in update.MOLD_PACKAGES:
@@ -89,11 +91,12 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         ks.write_text('ABLESTACK_VERSION="ABLESTACK Next"\n')
         (self.script_dir / "update-all.sh").write_text(
             '#!/bin/bash\nset -eu\ntest -f ks/ablestack-ks.cfg\n'
+            'case "${1:-}" in\n--no-maintenance) shift ;;\nesac\n'
             'printf "all:%s:%s" "$PWD" "$ABLESTACK_UPDATE_TYPE"\n')
 
     def unified_iso(self):
         (self.script_dir / 'manifest.json').write_text(json.dumps({'format': 'ablestack-rpm-update', 'version': 2}))
-        (self.script_dir / 'update-all.sh').write_text('printf "unified:%s" "$PWD"\n')
+        (self.script_dir / 'update-all.sh').write_text('case "${1:-}" in\n--no-maintenance) shift ;;\nesac\nprintf "unified:%s" "$PWD"\n')
         (self.script_dir / 'update-mold.sh').write_text('printf "mold-scope:%s" "$PWD"\n')
         (self.mount / 'rpms/repodata').mkdir(parents=True)
         (self.mount / 'rpms/repodata/repomd.xml').write_text('<repomd/>')
@@ -362,6 +365,52 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.assertNotIn('private-test-password', str(call.kwargs['env']))
         self.assertEqual(json.loads(call.kwargs['input'])['password'], 'private-test-password')
 
+    def test_partial_updates_force_maintenance_off(self):
+        self.unified_iso()
+        self.add_rpm('cloudstack-agent')
+        self.add_rpm('curl')
+        for update_type in ('mold', 'packages'):
+            with self.subTest(update_type=update_type), patch.object(update.subprocess, 'run', wraps=self.run_command) as execute:
+                update.run_update(str(self.mount), update_type)
+                command = next(call.args[0] for call in execute.call_args_list if '--credentials-stdin' in call.args[0])
+                self.assertIn('--no-maintenance', command)
+                self.assertIn('--worker-arg=' + update_type, command)
+                self.assertEqual(command[command.index('--script') + 1], str(self.work / 'update/update-all.sh'))
+
+    def test_standalone_update_forces_maintenance_off_without_credentials(self):
+        self.full_iso()
+        update.CLUSTER_PROFILE.write_text('{"clusterConfig":{"type":" ABLESTACK-STANDALONE "}}')
+        info = update.read_update_info(str(self.mount))
+        self.assertEqual(info['cluster_type'], 'ablestack-standalone')
+        self.assertTrue(info['standalone'])
+        with patch.object(update, 'prepare_update_work_dir', return_value=self.mount), \
+                patch.object(update.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as execute:
+            self.real_update(str(self.mount), no_maintenance=False)
+        self.assertIn('--no-maintenance', execute.call_args.args[0])
+        self.assertIn('--no-ha', execute.call_args.args[0])
+        self.assertNotIn('--credentials-stdin', execute.call_args.args[0])
+        self.assertIsNone(execute.call_args.kwargs['input'])
+
+    def test_cluster_update_without_both_options_does_not_require_credentials(self):
+        self.full_iso()
+        update.CLUSTER_PROFILE.write_text('{"clusterConfig":{"type":"ablestack-hci"}}')
+        with patch.object(update, 'prepare_update_work_dir', return_value=self.mount), \
+                patch.object(update.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as execute:
+            self.real_update(str(self.mount), no_maintenance=True, no_ha=True)
+        command = execute.call_args.args[0]
+        self.assertIn('--no-maintenance', command)
+        self.assertIn('--no-ha', command)
+        self.assertNotIn('--credentials-stdin', command)
+        self.assertIsNone(execute.call_args.kwargs['input'])
+
+    def test_old_iso_can_run_with_maintenance_disabled(self):
+        self.full_iso()
+        (self.script_dir / 'update-all.sh').write_text('#!/bin/bash\nprintf "legacy update"\n')
+        self.assertFalse(update.read_update_info(str(self.mount))['maintenance_supported'])
+        with self.assertRaisesRegex(ValueError, '호스트 유지보수를 지원하지 않습니다'):
+            update.run_update(str(self.mount))
+        self.assertEqual(update.run_update(str(self.mount), no_maintenance=True)['stdout'], 'legacy update')
+
     def test_missing_credentials_do_not_replace_work(self):
         self.full_iso()
         self.work.mkdir()
@@ -418,7 +467,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.mold_iso()
         (self.script_dir / "update-mold.sh").write_text('echo "update failed" >&2\nexit 7\n')
         with self.assertRaisesRegex(RuntimeError, "update failed"):
-            update.run_update(str(self.mount), "mold")
+            update.run_update(str(self.mount), "mold", no_maintenance=True)
 
     def test_tools_check_and_run_use_separate_script_without_ks(self):
         self.tools_iso()
@@ -454,7 +503,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
     def test_background_start_is_not_reported_as_completed_update(self):
         self.full_iso()
         (self.script_dir / "update-all.sh").write_text('printf "ABLESTACK_UPDATE_STARTED_PID=9876\\n"\n')
-        result = update.run_update(str(self.mount), "all")
+        result = update.run_update(str(self.mount), "all", no_maintenance=True)
         self.assertTrue(result["background"])
         self.assertEqual(result["pid"], 9876)
         self.assertIn("백그라운드에서 시작", result["message"])

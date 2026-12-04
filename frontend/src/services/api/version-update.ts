@@ -4,7 +4,7 @@ export type VersionUpdateType = "all" | "mold" | "packages" | "tools";
 export interface MoldUpdateCredentials {
   username: string;
   password: string;
-  api_url: string;
+  api_url?: string;
 }
 
 export interface VersionUpdateInfo {
@@ -22,6 +22,9 @@ export interface VersionUpdateInfo {
   workUpdateScript: string;
   packageCount: number;
   rpmOnly: boolean;
+  maintenanceSupported: boolean;
+  clusterType: string;
+  standalone: boolean;
   rolePackages: Record<"host" | "scvm" | "ccvm", string[]> | null;
 }
 
@@ -68,6 +71,9 @@ interface VersionUpdateInfoResponse {
   log_file?: string;
   package_count?: number;
   rpm_only?: boolean;
+  maintenance_supported?: boolean;
+  cluster_type?: string;
+  standalone?: boolean;
   role_packages?: Record<"host" | "scvm" | "ccvm", string[]>;
 }
 
@@ -127,6 +133,9 @@ function normalizeVersionInfo(response: VersionUpdateResponse): VersionUpdateInf
     return {
         packageCount: Number(val.package_count) || 0,
         rpmOnly: val.rpm_only === true,
+        maintenanceSupported: val.maintenance_supported !== false,
+        clusterType: normalizeString(val.cluster_type).toLowerCase(),
+        standalone: val.standalone === true,
         rolePackages: val.role_packages || null,
         mountPath: normalizeString(val.mount_path),
         copyPath: normalizeString(val.copy_path),
@@ -140,7 +149,8 @@ function normalizeVersionInfo(response: VersionUpdateResponse): VersionUpdateInf
         targetKernel: normalizeString(val.target_kernel),
         updateType,
         updateLabel: normalizeString(val.update_label) ||
-            (updateType === "tools" ? "ABLESTACK Tools 업데이트" : updateType === "mold" ? "Mold 업데이트" : "전체 업데이트"),
+            (updateType === "tools" ? "ABLESTACK Tools 업데이트" : updateType === "mold" ? "Mold 업데이트" :
+                updateType === "packages" ? "기타 업데이트" : "전체 업데이트"),
         updateScript: normalizeString(val.update_script),
         workUpdateScript: normalizeString(val.work_update_script),
     };
@@ -192,7 +202,9 @@ export async function fetchVersionUpdateInfo(
 export async function runVersionUpdate(
     mountPath: string,
     updateType: VersionUpdateType,
-    credentials?: MoldUpdateCredentials
+    credentials?: MoldUpdateCredentials,
+    noMaintenance = false,
+    noHA = false
 ): Promise<VersionUpdateRunResult> {
     const parsed = await requestCubeApi<VersionUpdateResponse>(
         "/api/v1/cube/version/update",
@@ -204,6 +216,8 @@ export async function runVersionUpdate(
                 action: "run",
                 mount_path: mountPath,
                 update_type: updateType,
+                ...(updateType !== "tools" && noMaintenance ? { no_maintenance: true } : {}),
+                ...(updateType !== "tools" && noHA ? { no_ha: true } : {}),
                 ...(updateType !== "tools" && credentials ? { mold_credentials: credentials } : {}),
             },
         }

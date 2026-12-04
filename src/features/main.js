@@ -4942,11 +4942,13 @@ $(document).on('click', '#button-cloud-vm-snap-rollback', function () {
 
 /** ABLESTACK Version 업데이트 제어 관련 action start */
 let systemUpdateInfo = null;
+let systemUpdateClusterType = '';
+let systemUpdateProfileGeneration = 0;
 const SYSTEM_UPDATE_COPY_PATH = "/opt/ABLESTACK_UPDATE";
 const SYSTEM_UPDATE_TYPE_LABELS = {
-  all: "전체 패키지 업데이트",
-  mold: "Mold 패키지 업데이트",
-  packages: "기타 패키지 업데이트",
+  all: "전체 업데이트",
+  mold: "Mold 업데이트",
+  packages: "기타 업데이트",
   tools: "ABLESTACK Tools 업데이트"
 };
 const SYSTEM_UPDATE_SCRIPT_NAMES = {
@@ -5062,12 +5064,31 @@ function refreshSystemUpdateButton() {
 
 function resetSystemUpdateModal() {
   systemUpdateInfo = null;
+  systemUpdateClusterType = '';
   $('#input-system-update-mount-path').val('');
   $('#input-system-update-mold-password').val('');
-  $('#system-update-ha-credentials').css('display', '');
+  $('#input-system-update-maintenance').prop('checked', true);
+  $('#input-system-update-disable-ha').prop('checked', true);
   $('#radio-system-update-type-all').prop('checked', true);
   $('#system-update-mount-helper').text('').removeAttr('style');
   clearSystemUpdateLoadedInfo();
+}
+
+function renderSystemUpdateClusterType() {
+  const labels = new Map([
+    ['ablestack-hci', 'HCI'], ['ablestack-hci-filesystem', 'HCI (파일시스템)'], ['powerflex', 'HCI (PowerFlex)'],
+    ['ablestack-vm', 'VM'], ['ablestack-standalone', 'Standalone'],
+  ]);
+  $('#system-update-cluster-type').text(labels.get(systemUpdateClusterType) || '확인 필요');
+  const updateType = getSelectedSystemUpdateType();
+  const showMoldOptions = updateType !== 'tools' && systemUpdateClusterType !== 'ablestack-standalone'
+    && (systemUpdateClusterType || systemUpdateInfo);
+  const showMaintenance = showMoldOptions && updateType === 'all';
+  const requiresCredentials = (showMaintenance && $('#input-system-update-maintenance').prop('checked'))
+    || (showMoldOptions && $('#input-system-update-disable-ha').prop('checked'));
+  $('#system-update-ha-option').css('display', showMoldOptions ? '' : 'none');
+  $('#system-update-ha-credentials').css('display', requiresCredentials ? '' : 'none');
+  $('#system-update-maintenance-option').css('display', showMaintenance ? '' : 'none');
 }
 
 function clearSystemUpdateLoadedInfo() {
@@ -5078,6 +5099,7 @@ function clearSystemUpdateLoadedInfo() {
   $('#system-update-target-ablestack-version').text('N/A');
   $('#system-update-role-packages').text('').css('display', 'none');
   $('#button-open-modal-system-update-confirm').prop('disabled', true).attr('aria-disabled', 'true');
+  renderSystemUpdateClusterType();
 }
 
 function setSystemUpdateHelper(message, isError) {
@@ -5108,6 +5130,8 @@ function updateSystemUpdateInfo(info) {
     return role.toUpperCase() + ': ' + (info.role_packages[role].join(', ') || '대상 없음 · 생략');
   }).join('\n') : '';
   $('#system-update-role-packages').text(roleText).css('display', roleText ? '' : 'none');
+  systemUpdateClusterType = info.standalone ? 'ablestack-standalone' : info.cluster_type || systemUpdateClusterType;
+  renderSystemUpdateClusterType();
   $('#button-open-modal-system-update-confirm').prop('disabled', false).attr('aria-disabled', 'false');
 }
 
@@ -5451,9 +5475,17 @@ function openSystemUpdateModal() {
   resetSystemUpdateModal();
   $('#div-modal-system-update').show();
   startSystemUpdateLog();
+  const generation = ++systemUpdateProfileGeneration;
+  ablestack.spawn(['cat', pluginpath + '/tools/properties/cluster.json']).then(function (data) {
+    if (generation !== systemUpdateProfileGeneration || systemUpdateInfo) return;
+    const type = JSON.parse(data).clusterConfig?.type;
+    systemUpdateClusterType = typeof type === 'string' ? type.trim().toLowerCase() : '';
+    renderSystemUpdateClusterType();
+  }).catch(function () {});
 }
 
 function closeSystemUpdateModal() {
+  systemUpdateProfileGeneration++;
   $('#input-system-update-mold-password').val('');
   stopSystemUpdateLog();
   $('#div-modal-system-update').hide();
@@ -5506,7 +5538,6 @@ $(document).on('input', '#input-system-update-mount-path', function () {
 $(document).on('change', 'input[name="radio-system-update-type"]', function () {
   startSystemUpdateLog();
   $('#input-system-update-mold-password').val('');
-  $('#system-update-ha-credentials').css('display', getSelectedSystemUpdateType() == 'tools' ? 'none' : '');
   if (getSelectedSystemUpdateType() == 'tools' && !$.trim($('#input-system-update-mount-path').val())) {
     $('#input-system-update-mount-path').val(SYSTEM_UPDATE_COPY_PATH);
   }
@@ -5519,6 +5550,10 @@ $(document).on('keydown', '#input-system-update-mount-path', function (e) {
     e.preventDefault();
     loadSystemUpdateInfo();
   }
+});
+
+$(document).on('change', '#input-system-update-maintenance, #input-system-update-disable-ha', function () {
+  renderSystemUpdateClusterType();
 });
 
 $(document).on('submit', '#div-modal-system-update form', function (e) {
@@ -5558,10 +5593,14 @@ $(document).on('click', '#button-execution-modal-system-update', function () {
 
   const updateType = systemUpdateInfo.update_type || getSelectedSystemUpdateType();
   const updateLabel = systemUpdateInfo.update_label || getSystemUpdateTypeLabel(updateType);
+  const canUseMold = updateType !== 'tools' && systemUpdateClusterType !== 'ablestack-standalone';
+  const useMaintenance = canUseMold && updateType === 'all' && $('#input-system-update-maintenance').is(':checked');
+  const useHA = canUseMold && $('#input-system-update-disable-ha').is(':checked');
+  const requiresMoldCredentials = useMaintenance || useHA;
   const credentials = { username: $.trim($('#input-system-update-mold-user').val()),
-    password: $('#input-system-update-mold-password').val(), api_url: $.trim($('#input-system-update-mold-api').val()) };
-  if (updateType !== 'tools' && (!credentials.username || !credentials.password || !credentials.api_url)) {
-    setSystemUpdateHelper('Mold API 주소와 관리자 ID, 비밀번호를 입력하세요.', true);
+    password: $('#input-system-update-mold-password').val() };
+  if (requiresMoldCredentials && (!credentials.username || !credentials.password)) {
+    setSystemUpdateHelper('Mold ID와 Mold Password를 입력하세요.', true);
     closeSystemUpdateConfirmModal();
     return;
   }
@@ -5602,9 +5641,11 @@ $(document).on('click', '#button-execution-modal-system-update', function () {
   }
 
   const args = ["python3", pluginpath + "/python/host/ablestack_update.py", "run", "--mount-path", systemUpdateInfo.mount_path, "--update-type", updateType];
-  if (updateType !== 'tools') args.push('--credentials-stdin');
+  if (updateType !== 'tools' && !useMaintenance) args.push('--no-maintenance');
+  if (updateType !== 'tools' && !useHA) args.push('--no-ha');
+  if (requiresMoldCredentials) args.push('--credentials-stdin');
   const updateProcess = ablestack.spawn(args, { superuser: true });
-  if (updateType !== 'tools') updateProcess.input(JSON.stringify(credentials));
+  if (requiresMoldCredentials) updateProcess.input(JSON.stringify(credentials));
   updateProcess
     .then(function (data) {
       const retVal = JSON.parse(data);

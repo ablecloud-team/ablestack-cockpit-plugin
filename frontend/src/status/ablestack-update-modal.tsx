@@ -15,8 +15,11 @@ import {
     Tab,
     TabTitleText,
     TextInput,
+    Tooltip,
 } from "@patternfly/react-core";
+import { QuestionCircleIcon } from "@patternfly/react-icons";
 
+import { fetchClusterConfigProfile } from "../services/api/cluster-config.ts";
 import {
     fetchVersionUpdateInfo,
     fetchVersionUpdateLog,
@@ -45,23 +48,23 @@ const UPDATE_TYPES: Array<{
 }> = [
     {
         type: "all",
-        title: "전체 패키지 업데이트",
-        description: "OS 전체 패키지를 업데이트합니다. HA를 비활성화하고 업데이트·검증 후 다시 활성화합니다.",
+        title: "전체 업데이트",
+        description: "ABLESTACK Cube 및 시스템 가상머신의 패키지를 업데이트합니다. 전체 업데이트 후에는 패키지 및 서비스 적용을 위해 시스템 재부팅이 필요할 수 있습니다.",
     },
     {
         type: "mold",
-        title: "Mold 패키지 업데이트",
-        description: "호스트와 실행 중인 CCVM의 Mold를 업데이트합니다. 검증 후 HA를 다시 활성화합니다.",
+        title: "Mold 업데이트",
+        description: "ABLESTACK Mold 패키지를 업데이트합니다. Mold 서비스가 재시작되어 일시적으로 Mold 웹 콘솔 접속이 불가능할 수 있습니다. 실행 중인 사용자 가상머신과 게스트 서비스는 계속 동작합니다.",
     },
     {
         type: "packages",
-        title: "기타 패키지 업데이트",
-        description: "RPM 전용 ISO로 호스트·SCVM·실행 중인 CCVM을 업데이트합니다. Mold 패키지는 제외합니다.",
+        title: "기타 업데이트",
+        description: "업데이트 전용 ISO를 이용하여 사전 준비된 패키지를 업데이트합니다.",
     },
     {
         type: "tools",
         title: "ABLESTACK Tools 업데이트",
-        description: "전체 업데이트와 재부팅 후 실행합니다. 현재 커널이 설치 대상과 맞는지 확인합니다.",
+        description: "ABLESTACK Tools 패키지를 업데이트합니다.",
     },
 ];
 
@@ -79,6 +82,17 @@ function errorMessage(error: unknown): string {
 
 function displayValue(value: string): string {
     return value.trim() || "확인 필요";
+}
+
+function clusterTypeLabel(type: string): string {
+    switch (type) {
+    case "ablestack-hci": return "HCI";
+    case "ablestack-hci-filesystem": return "HCI (파일시스템)";
+    case "powerflex": return "HCI (PowerFlex)";
+    case "ablestack-vm": return "VM";
+    case "ablestack-standalone": return "Standalone";
+    default: return "확인 필요";
+    }
 }
 
 function resultMessage(result: VersionUpdateRunResult): string {
@@ -112,8 +126,19 @@ export default function AblestackUpdateModal({
     const [logError, setLogError] = React.useState("");
     const [moldUsername, setMoldUsername] = React.useState("admin");
     const [moldPassword, setMoldPassword] = React.useState("");
-    const [moldApiUrl, setMoldApiUrl] = React.useState("http://ccvm:8080/client/api");
+    const [savedClusterType, setSavedClusterType] = React.useState("");
+    const [hostMaintenance, setHostMaintenance] = React.useState(true);
+    const [disableHA, setDisableHA] = React.useState(true);
+    const clusterType = updateInfo?.standalone ? "ablestack-standalone" : updateInfo?.clusterType || savedClusterType;
+    const canUseMold = updateType !== "tools" && clusterType !== "ablestack-standalone";
+    const showMoldOptions = canUseMold && Boolean(clusterType || updateInfo);
+    const showMaintenance = updateType === "all" && showMoldOptions;
+    const useMaintenance = showMaintenance && hostMaintenance;
+    const useHA = showMoldOptions && disableHA;
+    const requiresCredentials = useMaintenance || useHA;
+    const unsupportedMaintenance = useMaintenance && updateInfo?.maintenanceSupported === false;
     React.useEffect(() => { setMoldPassword(""); }, [isOpen, updateType]);
+    React.useEffect(() => { if (!requiresCredentials) setMoldPassword(""); }, [requiresCredentials]);
 
     React.useEffect(() => {
         if (!isOpen) return;
@@ -146,14 +171,23 @@ export default function AblestackUpdateModal({
     React.useEffect(() => {
         if (!isOpen) return;
 
+        let disposed = false;
         setMountPath("");
         setUpdateType("all");
+        setHostMaintenance(true);
+        setDisableHA(true);
+        setSavedClusterType("");
         setVersionInfo(EMPTY_VERSION);
         setUpdateInfo(null);
         setConfirmed(false);
         setSubmitState("idle");
         setMessage("");
 
+        void fetchClusterConfigProfile().then(({ type }) => {
+            if (!disposed) setSavedClusterType(type.trim().toLowerCase());
+        }).catch(() => {
+            if (!disposed) setSavedClusterType("");
+        });
         fetchVersionInfo()
                 .then(setVersionInfo)
                 .catch(() => {
@@ -163,6 +197,7 @@ export default function AblestackUpdateModal({
                         moldVersion: "확인 불가",
                     });
                 });
+        return () => { disposed = true; };
     }, [isOpen]);
 
     const closeModal = () => {
@@ -185,7 +220,7 @@ export default function AblestackUpdateModal({
 
         if (!trimmedPath) {
             setSubmitState("error");
-            setMessage("마운트 경로를 입력해주세요.");
+            setMessage("ABLESTACK ISO 마운트 경로를 입력해 주세요.");
             return;
         }
 
@@ -218,9 +253,9 @@ export default function AblestackUpdateModal({
             setMessage("업데이트 실행 확인을 활성화해주세요.");
             return;
         }
-        if (updateType !== "tools" && (!moldUsername.trim() || !moldPassword || !moldApiUrl.trim())) {
+        if (requiresCredentials && (!moldUsername.trim() || !moldPassword)) {
             setSubmitState("error");
-            setMessage("Mold API 주소와 관리자 ID, 비밀번호를 입력해주세요.");
+            setMessage("Mold ID와 Mold Password를 입력해 주세요.");
             return;
         }
 
@@ -229,7 +264,8 @@ export default function AblestackUpdateModal({
 
         try {
             const result = await runVersionUpdate(updateInfo.mountPath || mountPath.trim(), updateType,
-                updateType === "tools" ? undefined : { username: moldUsername.trim(), password: moldPassword, api_url: moldApiUrl.trim() });
+                requiresCredentials ? { username: moldUsername.trim(), password: moldPassword } : undefined,
+                !useMaintenance, !useHA);
             const nextMessage = resultMessage(result);
 
             setSubmitState(result.background ? "started" : "success");
@@ -248,7 +284,8 @@ export default function AblestackUpdateModal({
     const currentMoldVersion = updateInfo?.currentMoldVersion || versionInfo.moldVersion;
     const canCheck = mountPath.trim() !== "" && submitState !== "checking" && submitState !== "running";
     const canExecute = Boolean(updateInfo) && confirmed && submitState !== "running" && submitState !== "checking"
-        && (updateType === "tools" || Boolean(moldUsername.trim() && moldPassword && moldApiUrl.trim()));
+        && !unsupportedMaintenance
+        && (!requiresCredentials || Boolean(moldUsername.trim() && moldPassword));
     const isBusy = submitState === "checking" || submitState === "running";
     const alertVariant = submitState === "error"
         ? "danger"
@@ -268,8 +305,13 @@ export default function AblestackUpdateModal({
             <ModalBody>
                 <div className="ct-ablestack-update-modal__body">
                     <div className="ct-ablestack-update-modal__summary">
+                        <div className="ct-ablestack-update-modal__cluster-type">
+                            <span>현재 구성</span>
+                            <strong>{clusterTypeLabel(clusterType)}</strong>
+                        </div>
                         {updateType === "packages" || updateInfo?.rpmOnly ? (
-                            <><div><span>대상</span><strong>호스트 · SCVM(HCI) · 실행 중인 CCVM</strong></div>
+                            <><div><span>대상</span><strong>{clusterType === "ablestack-standalone" || clusterType === "ablestack-vm"
+                                ? "호스트 · 실행 중인 CCVM" : "호스트 · SCVM(HCI) · 실행 중인 CCVM"}</strong></div>
                                 <div><span>ISO 패키지</span><strong>{updateInfo ? `${updateInfo.packageCount}개` : "확인 필요"}</strong></div></>
                         ) : updateType === "tools" ? (
                             <>
@@ -298,7 +340,7 @@ export default function AblestackUpdateModal({
 
                     <Form className="ct-ablestack-update-modal__form">
                         <FormGroup
-                          label="업데이트 방식" isRequired
+                          label="업데이트 대상" isRequired
                           fieldId="ablestack-update-type"
                         >
                             <Tabs activeKey={updateType} aria-label="업데이트 종류"
@@ -318,35 +360,59 @@ export default function AblestackUpdateModal({
                                     />
                                 ))}
                             </Tabs>
-                            <Content component="p">{updateInfo?.rpmOnly && updateType === "all"
-                                ? "ISO의 packages.json에 지정된 역할별 패키지만 설치하거나 업데이트합니다."
-                                : UPDATE_TYPES.find((item) => item.type === updateType)?.description}</Content>
+                            <Content component="p">{UPDATE_TYPES.find((item) => item.type === updateType)?.description}</Content>
+                            {updateType === "tools" && <Content component="p">전체 업데이트 후 ABLESTACK Tools 패키지를 업데이트하려면 먼저 시스템을 재부팅하세요.</Content>}
                         </FormGroup>
-                        {updateType !== "tools" && <>
-                            <FormGroup label="Mold API 주소" isRequired fieldId="ablestack-update-mold-api">
-                                <TextInput id="ablestack-update-mold-api" aria-label="Mold API 주소" value={moldApiUrl} isDisabled={isBusy}
-                                  onChange={(_event, value) => setMoldApiUrl(value)} />
+                        {showMaintenance && (
+                            <FormGroup label="호스트 유지보수 모드" fieldId="ablestack-update-host-maintenance"
+                              labelHelp={(
+                                  <Tooltip content="호스트 패치 전에 유지보수 모드로 진입하고, 업데이트가 완료되면 유지보수 모드를 해제합니다." isContentLeftAligned>
+                                      <Button variant="plain" type="button" aria-label="호스트 유지보수 모드 설명"><QuestionCircleIcon /></Button>
+                                  </Tooltip>
+                              )}>
+                                <Switch id="ablestack-update-host-maintenance" aria-label="호스트 유지보수 모드"
+                                  label={hostMaintenance ? "활성화" : "비활성화"} isChecked={hostMaintenance} isDisabled={isBusy}
+                                  onChange={(_event, checked) => {
+                                      setHostMaintenance(checked);
+                                      setConfirmed(false);
+                                  }} />
+                                {unsupportedMaintenance && <Content component="p">이 ISO에서 실행하려면 유지보수 모드를 끄세요.</Content>}
                             </FormGroup>
-                            <FormGroup label="Mold 관리자 ID" isRequired fieldId="ablestack-update-mold-user">
-                                <TextInput id="ablestack-update-mold-user" aria-label="Mold 관리자 ID" value={moldUsername} autoComplete="username" isDisabled={isBusy}
+                        )}
+                        {showMoldOptions && (
+                            <FormGroup label="HA 비활성화" fieldId="ablestack-update-disable-ha"
+                              labelHelp={(
+                                  <Tooltip content="업데이트 전 클러스터 및 호스트 HA를 비활성화 합니다. 업데이트가 완료되면 HA를 활성화 합니다." isContentLeftAligned>
+                                      <Button variant="plain" type="button" aria-label="HA 비활성화 설명"><QuestionCircleIcon /></Button>
+                                  </Tooltip>
+                              )}>
+                                <Switch id="ablestack-update-disable-ha" aria-label="HA 비활성화"
+                                  isChecked={disableHA} isDisabled={isBusy} onChange={(_event, checked) => {
+                                      setDisableHA(checked);
+                                      setConfirmed(false);
+                                  }} />
+                            </FormGroup>
+                        )}
+                        {requiresCredentials && <>
+                            <FormGroup label="Mold ID" isRequired fieldId="ablestack-update-mold-user">
+                                <TextInput id="ablestack-update-mold-user" aria-label="Mold ID" value={moldUsername} autoComplete="username" isDisabled={isBusy}
                                   onChange={(_event, value) => setMoldUsername(value)} />
                             </FormGroup>
-                            <FormGroup label="Mold 관리자 비밀번호" isRequired fieldId="ablestack-update-mold-password">
+                            <FormGroup label="Mold Password" isRequired fieldId="ablestack-update-mold-password">
                                 <TextInput id="ablestack-update-mold-password" type="password" value={moldPassword}
-                                  aria-label="Mold 관리자 비밀번호" autoComplete="off" isDisabled={isBusy} onChange={(_event, value) => setMoldPassword(value)} />
+                                  aria-label="Mold Password" autoComplete="off" isDisabled={isBusy} onChange={(_event, value) => setMoldPassword(value)} />
                             </FormGroup>
-                            <Content component="p">현재 클러스터와 전체 호스트의 HA를 끄고, 업데이트와 검증이 모두 성공한 후 다시 켭니다. 한 호스트씩 순차 실행하세요.</Content>
                         </>}
 
                         <FormGroup
-                          label="마운트 경로" isRequired
+                          label="ABLESTACK ISO 마운트 경로" isRequired
                           fieldId="ablestack-update-mount-path"
                         >
                             <div className="ct-ablestack-update-modal__path-row">
                                 <TextInput
                                   id="ablestack-update-mount-path"
                                   value={mountPath}
-                                  placeholder="마운트 경로를 입력하세요."
+                                  placeholder="ABLESTACK ISO 마운트 경로를 입력하세요."
                                   isDisabled={isBusy}
                                   onChange={(_event, value) => {
                                       setMountPath(value);

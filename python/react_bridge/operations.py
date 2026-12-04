@@ -404,7 +404,19 @@ def dispatch(a, request, reporter=None):
         args = [choice(action, ('info', 'run', 'log')), '--mount-path',
                 atom(body.get('mount_path', '/') if action == 'log' else body['mount_path']), '--update-type', update_type]
         if action == 'run' and update_type != 'tools':
+            no_maintenance = body.get('no_maintenance', False)
+            if type(no_maintenance) is not bool:
+                raise ValueError('호스트 유지보수 모드 설정을 확인하세요.')
+            if no_maintenance:
+                args.append('--no-maintenance')
+            no_ha = body.get('no_ha', False)
+            if type(no_ha) is not bool:
+                raise ValueError('HA 비활성화 설정을 확인하세요.')
+            if no_ha:
+                args.append('--no-ha')
             credentials = body.get('mold_credentials')
+            if credentials is None:
+                return a.success(a.tool('host/ablestack_update.py', args, timeout=21600))
             if not isinstance(credentials, dict):
                 raise ValueError('Mold 관리자 ID와 비밀번호를 입력하세요.')
             return a.success(a.tool('host/ablestack_update.py', args + ['--credentials-stdin'],

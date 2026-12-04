@@ -807,6 +807,24 @@ html.pf-v6-theme-dark #div-modal-disk-image-create .pf-v6-c-form-control {
     background: var(--pf-t--global--background--color--secondary--default, #f0f0f0);
 }
 
+#system-update-maintenance-option, #system-update-ha-option { position: relative; }
+.ablestack-update-help { display: inline-block; }
+.ablestack-update-tooltip {
+    display: none;
+    position: absolute;
+    z-index: 1000;
+    inset-block-end: 100%;
+    inset-inline-start: 0;
+    width: max-content;
+    max-width: min(26rem, 100%);
+    padding: 0.75rem;
+    border-radius: 0.375rem;
+    background: var(--pf-t--global--background--color--inverse--default, #202124);
+    color: var(--pf-t--global--text--color--inverse, #fff);
+}
+.ablestack-update-help:hover .ablestack-update-tooltip,
+.ablestack-update-help:focus-within .ablestack-update-tooltip { display: block; }
+
 /* GFS stripe settings: hover and keyboard focus expose the size guide. */
 .gfs-stripe-setting { margin-top: 1rem; }
 .gfs-stripe-setting > .pf-v6-c-form__group-label { display: flex; align-items: center; gap: 0.25rem; }
