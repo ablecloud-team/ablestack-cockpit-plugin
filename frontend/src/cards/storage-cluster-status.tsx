@@ -416,12 +416,40 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
         </InfoGrid>
 
         <StorageCapacitySummary
+          replicaSize={data.replicaSize}
           total={data.storageTotalCapacity}
           usable={data.storageUsableCapacity}
           available={data.storageAvailableCapacity}
           used={data.storageUsedCapacity}
           usagePercentage={data.storageUsagePercentage}
         />
+        {data.poolCapacities.length > 0 && (
+          <details className="ct-status-card__pool-capacity">
+            <summary>풀별 용량</summary>
+            <div className="ct-status-card__pool-capacity-scroll">
+              <table aria-label="풀별 용량">
+                <thead>
+                  <tr>
+                    <th scope="col">풀 이름</th>
+                    <th scope="col">보호 방식</th>
+                    <th scope="col">저장량</th>
+                    <th scope="col">추가 쓰기 가능 용량</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.poolCapacities.map((pool) => (
+                    <tr key={pool.name}>
+                      <th scope="row">{pool.name}</th>
+                      <td>{pool.protection}</td>
+                      <td>{pool.stored}</td>
+                      <td>{pool.available}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
       </CardBody>
 
       <StatusCardFooter

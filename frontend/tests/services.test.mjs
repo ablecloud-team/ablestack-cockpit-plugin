@@ -13,6 +13,7 @@ before(async () => {
     export { startCCVM, registerCCVMLicense, startAndRegisterCCVMLicense } from './src/services/api/cloud-vm-deploy.ts';
     export * from './src/services/api/license.ts';
     export { fetchCloudClusterStatus } from './src/services/api/cloud-cluster-status.ts';
+    export { fetchStorageClusterStatus } from './src/services/api/storage-cluster-status.ts';
     export { fetchDeployStatus } from './src/services/api/deploy-status.ts';
     export { fetchNicInventory, fetchStorageVmDiskInventory, managementBridgeSelection } from './src/services/api/inventory.ts';
     export { fetchUiFeatures, isClusterTypeVisible } from './src/services/api/system-config.ts';
@@ -127,6 +128,50 @@ test('disk initialization sends each selected identity and requires the exact wa
   const response=await services.initializeDisks(devices,'확인했습니다');
   assert.equal(response.success,false);
   assert.equal(response.results[1].status,'failed');
+});
+
+test('Glue capacity uses the discovered replica size for pools with the same protection and CRUSH rule', async () => {
+  const TiB = 1024 ** 4;
+  handler = request => {
+    assert.equal(request.path, '/api/v1/cube/gluecluster/status');
+    return { total_bytes: 12 * TiB, total_used_raw_bytes: 6 * TiB, total_avail_bytes: 6 * TiB,
+      usage_percentage: '50', pool_capacities: [
+        { name: '.mgr', replica_size: 2, crush_rule: 0 },
+        { name: 'rbd', replica_size: 3, crush_rule: 1, stored_bytes: TiB, max_avail_bytes: TiB },
+        { name: 'backup', replica_size: 3, crush_rule: 1, stored_bytes: 0, max_avail_bytes: TiB },
+      ] };
+  };
+  const data = await services.fetchStorageClusterStatus();
+  assert.equal(data.storageTotalCapacity, '12 TiB');
+  assert.equal(data.replicaSize, 3);
+  assert.equal(data.storageUsableCapacity, '4 TiB');
+  assert.equal(data.storageUsedCapacity, '2 TiB');
+  assert.equal(data.storageAvailableCapacity, '2 TiB');
+  assert.equal(data.storageUsagePercentage, '50 %');
+  assert.deepEqual(data.poolCapacities[2], { name: 'backup', protection: 'Replica 3', stored: '0 B', available: '1 TiB' });
+});
+
+test('Glue capacity displays physical totals and individual pool values when protection or placement differs', async () => {
+  const TiB = 1024 ** 4;
+  const rbd = { name: 'rbd', replica_size: 2, crush_rule: 0, stored_bytes: TiB, max_avail_bytes: TiB };
+  const ec = { name: 'archive', erasure_coded: true, ec_k: '4', ec_m: '2', crush_rule: 5, max_avail_bytes: 2 * TiB };
+  for (const pools of [
+    [rbd, { ...rbd, name: 'backup', replica_size: 3 }],
+    [rbd, { ...rbd, name: 'backup', crush_rule: 7 }],
+    [rbd, ec], [ec, { ...ec, name: 'other', ec_k: '2' }], [{ name: 'metadata-unavailable' }], undefined,
+  ]) {
+    handler = () => ({ total_bytes: 12 * TiB, total_used_raw_bytes: 4 * TiB, total_avail_bytes: 8 * TiB,
+      pool_capacities: pools });
+    const data = await services.fetchStorageClusterStatus();
+    assert.equal(data.replicaSize, null);
+    assert.equal(data.storageUsableCapacity, 'N/A');
+    assert.equal(data.storageUsedCapacity, '4 TiB');
+    assert.equal(data.storageAvailableCapacity, '8 TiB');
+    if (pools?.includes(ec)) {
+      assert.deepEqual(data.poolCapacities.find(pool => pool.name === 'archive'),
+        { name: 'archive', protection: 'EC 4+2', stored: 'N/A', available: '2 TiB' });
+    }
+  }
 });
 
 test('Tools update checks and executes the separate Tools action', async () => {

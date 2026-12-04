@@ -548,6 +548,36 @@
   }
 }
 
+.ct-status-card__pool-capacity {
+  margin-block-start: 12px;
+
+  summary {
+    cursor: pointer;
+    font-size: .875rem;
+    font-weight: 700;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: .875rem;
+  }
+
+  th, td {
+    padding: 6px 8px;
+    border-block-end: 1px solid var(--pf-t--global--border--color--default);
+    text-align: start;
+  }
+
+  td:nth-last-child(-n + 2) {
+    white-space: nowrap;
+  }
+}
+
+.ct-status-card__pool-capacity-scroll {
+  overflow-x: auto;
+}
+
 .ct-status-card__capacity-usage {
   display: flex;
   align-items: center;

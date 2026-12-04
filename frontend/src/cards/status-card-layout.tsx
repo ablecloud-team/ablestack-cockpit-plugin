@@ -90,6 +90,7 @@ interface UsageProgressProps {
 }
 
 interface StorageCapacitySummaryProps {
+  replicaSize: number | null;
   total: string;
   usable: string;
   available: string;
@@ -295,6 +296,7 @@ export function UsageProgress({ label, value }: UsageProgressProps) {
 }
 
 export function StorageCapacitySummary({
+  replicaSize,
   total,
   usable,
   available,
@@ -302,9 +304,10 @@ export function StorageCapacitySummary({
   usagePercentage,
 }: StorageCapacitySummaryProps) {
   const percent = parseUsagePercent(usagePercentage);
+  const isReplicated = replicaSize !== null;
   const progressValue = [
     isKnownValue(used) ? `${used} 사용 중` : "",
-    isKnownValue(available) ? `${available} 사용 가능` : "",
+    isKnownValue(available) ? `${available} 남음` : "",
     isKnownValue(usagePercentage) ? `사용률 ${usagePercentage}` : "",
   ].filter(Boolean).join(" / ") || "N/A";
 
@@ -312,23 +315,26 @@ export function StorageCapacitySummary({
     <div className="ct-status-card__capacity">
       <div className="ct-status-card__capacity-header">
         <span className="ct-status-card__info-label">스토리지 용량</span>
+        {isReplicated && isKnownValue(total) && (
+          <span className="ct-status-card__info-label">물리 전체 용량 {total}</span>
+        )}
       </div>
       <div className="ct-status-card__capacity-grid">
         <div className="ct-status-card__capacity-item">
-          <span>총 용량</span>
-          <strong>{isKnownValue(total) ? total : "N/A"}</strong>
+          <span>{isReplicated ? `전체 용량 (Replica ${replicaSize})` : "물리 전체 용량"}</span>
+          <strong>{isReplicated ? usable : total}</strong>
         </div>
         <div className="ct-status-card__capacity-item">
-          <span>Usable 용량</span>
-          <strong>{isKnownValue(usable) ? usable : "N/A"}</strong>
+          <span>{isReplicated ? "사용 중인 용량" : "물리 사용 중인 용량"}</span>
+          <strong>{used}</strong>
         </div>
         <div className="ct-status-card__capacity-item">
-          <span>사용 가능 용량</span>
+          <span>{isReplicated ? "사용 가능 용량" : "물리 여유 용량"}</span>
           <strong>{isKnownValue(available) ? available : "N/A"}</strong>
         </div>
       </div>
       <div className="ct-status-card__capacity-usage">
-        <span className="ct-status-card__info-label">사용량</span>
+        <span className="ct-status-card__info-label">{isReplicated ? "사용량" : "물리 사용량"}</span>
         <span className="ct-status-card__progress-value">{progressValue}</span>
       </div>
       <div className="ct-status-card__capacity-bar">

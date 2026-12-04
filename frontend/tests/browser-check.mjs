@@ -214,6 +214,17 @@ try {
         await managementMenu.waitFor({state: 'hidden'});
 
         const storageCard = page.locator('.ct-status-card').filter({hasText: '스토리지센터 클러스터 상태'});
+        const capacity = storageCard.locator('.ct-status-card__capacity');
+        await capacity.getByText('물리 전체 용량 20.5 TiB', {exact: true}).waitFor();
+        const replicaTotal = capacity.locator('.ct-status-card__capacity-item').filter({hasText: '전체 용량 (Replica 2)'});
+        await replicaTotal.getByText('10.25 TiB', {exact: true}).waitFor();
+        await capacity.getByText('사용 중인 용량', {exact: true}).waitFor();
+        await capacity.getByText('사용 가능 용량', {exact: true}).waitFor();
+        await storageCard.getByText('풀별 용량', {exact: true}).click();
+        const poolTable = storageCard.getByRole('table', {name: '풀별 용량'});
+        await poolTable.getByRole('row').filter({hasText: 'rbd'}).getByText('Replica 2', {exact: true}).waitFor();
+        await poolTable.getByRole('row').filter({hasText: '.mgr'}).getByText('Replica 3', {exact: true}).waitFor();
+        await storageCard.getByText('풀별 용량', {exact: true}).click();
         await storageCard.getByRole('button', {name: '카드 메뉴 열기'}).click();
         const storageMenu = page.locator('.ct-status-card__dropdown').filter({hasText: 'WWN 목록 조회'});
         await storageMenu.getByText('WWN 목록 조회', {exact: true}).waitFor();
