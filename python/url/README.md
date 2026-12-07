@@ -32,4 +32,6 @@ python3 python/url/create_address.py storageCenter
 
 
 ##기타
-CCVM 의 cloudstack 포트는 8080으로 고정하며, https 로 구성한 경우에는 web.xml 파일에 automatic redirect 설정해야 함
+클라우드센터 관리 페이지 바로가기는 `https://<CCVM IP>:18443`을 사용합니다.
+Wall 모니터링센터 바로가기는 `https://<CCVM IP>:18081/login`을 사용합니다.
+CCVM 내부의 Mold API 호출은 `http://127.0.0.1:8080/client/api`를 사용합니다.

@@ -1,4 +1,4 @@
-"""Exercise dashboard link generation with fixture Ceph output and DNS."""
+"""Exercise management dashboard link generation with fixture responses and DNS."""
 import importlib.util
 import json
 from pathlib import Path
@@ -81,6 +81,27 @@ class StorageDashboardAddressTests(unittest.TestCase):
         self.assertEqual(response['val'], 'https://192.0.2.10:19090')
         resolve.assert_called_once_with('scvm-mngt')
         ceph.assert_not_called()
+
+    def test_cloud_center_shortcut_probes_and_returns_the_https_management_address(self):
+        url = 'https://192.0.2.30:18443'
+        with patch.object(self.addresses.socket, 'gethostbyname', return_value='192.0.2.30') as resolve, \
+             patch.object(self.addresses.requests, 'Session', create=True) as session_factory:
+            response = json.loads(self.addresses.cloudCenter('cloudCenter'))
+        session = session_factory.return_value.__enter__.return_value
+        self.assertEqual(response, {'code': 200, 'val': url, 'retname': 'cloudCenter'})
+        resolve.assert_called_once_with('ccvm-mngt')
+        self.assertIs(session.trust_env, False)
+        session.get.assert_called_once_with(url, timeout=3, stream=True, verify=False, allow_redirects=False)
+        session.get.return_value.__enter__.return_value.raise_for_status.assert_called_once_with()
+
+    def test_wall_center_shortcut_probes_and_returns_the_https_login_address(self):
+        url = 'https://192.0.2.30:18081/login'
+        with patch.object(self.addresses.socket, 'gethostbyname', return_value='192.0.2.30') as resolve, \
+             patch.object(self.addresses.requests, 'get', create=True) as get:
+            response = json.loads(self.addresses.wallCenter('wallCenter'))
+        self.assertEqual(response, {'code': 200, 'val': url, 'retname': 'wallCenter'})
+        resolve.assert_called_once_with('ccvm-mngt')
+        get.assert_called_once_with(url, verify=False, timeout=3)
 
 
 if __name__ == '__main__':

@@ -1231,7 +1231,7 @@ try {
       await connectionNotice.getByText('클라우드센터에 정상적으로 연결되지 않습니다.', {exact: false}).waitFor();
       assert.equal(await connectionNotice.innerText(), connectionError, 'the connection error renders on two lines');
       assert.deepEqual(await page.evaluate(() => window.__centerPopupUrls), [], 'unavailable services do not open a popup');
-      const cloudCenterUrl = 'http://192.0.2.30:8080/';
+      const cloudCenterUrl = 'https://192.0.2.30:18443/';
       await page.evaluate((url) => {
         window.__responses['/api/v1/cube/url?option=cloudCenter'] = {code: 200, val: {cloudCenter: url}};
       }, cloudCenterUrl);
