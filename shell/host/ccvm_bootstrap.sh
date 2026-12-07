@@ -82,7 +82,7 @@ mkdir -p /nfs/secondary
 # 데이터베이스 초기화 및 구성
 progress '클라우드센터 데이터베이스를 초기화합니다.'
 mysqladmin -uroot password $DATABASE_PASSWD
-cloudstack-setup-databases cloud:$DATABASE_PASSWD --deploy-as=root:$DATABASE_PASSWD  2>&1 | tee -a $LOGFILE
+cloudstack-setup-databases "cloud:${DATABASE_PASSWD}@localhost:13306" --deploy-as="root:${DATABASE_PASSWD}" 2>&1 | tee -a "$LOGFILE"
 
 # 글로벌설정 DB 업데이트
 progress '클라우드센터 기본 정책을 적용합니다.'
