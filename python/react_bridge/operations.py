@@ -15,7 +15,7 @@ from progress import report_scvm_placement, run, tool_label
 
 PATHS = {
     'nics', 'disk', 'disk/initialize', 'ssh/key', 'downloads', 'cluster/health', 'cluster/apply-local',
-    'scvm/lifecycle', 'scvm/bootstrap', 'ccvm/lifecycle', 'ccvm/edit', 'ccvm/create',
+    'scvm/lifecycle', 'scvm/bootstrap', 'scvm/reconfigure-plan', 'ccvm/lifecycle', 'ccvm/edit', 'ccvm/create',
     'ccvm/bootstrap', 'ccvm/secondary/resize', 'ccvm/service/control', 'ccvm/snap', 'db/dump',
     'cloudinit/ccvm/generate', 'license/apply', 'pcs/control', 'gluecluster/update',
     'gluecluster/config', 'gluecluster/url', 'gfs/manage', 'clvm/manage', 'hba/manage',
@@ -219,7 +219,7 @@ def dispatch(a, request, reporter=None):
     if not isinstance(body, dict) or method not in ('GET', 'POST'):
         raise ValueError('유효하지 않은 요청입니다.')
     action = body.get('action', '')
-    if method == 'GET' and not (path in {'_tasks', 'deploy/jobs', 'nics', 'disk', 'disk/initialize', 'ssh/key', 'cluster/health',
+    if method == 'GET' and not (path in {'_tasks', 'deploy/jobs', 'nics', 'disk', 'disk/initialize', 'ssh/key', 'cluster/health', 'scvm/reconfigure-plan',
            'system/config', 'security/evidence', 'security/evidence/download', 'url', 'gluecluster/url', 'powerflex/status',
            'system/context', 'glue/catalog'} or
            path.startswith(('_tasks/', 'hosts/remove/jobs/')) or request['path'] == '/api/v1/version'):
@@ -312,8 +312,15 @@ def dispatch(a, request, reporter=None):
         if action == 'resource':
             report_scvm_placement(a, result)
         return result
+    if path == 'scvm/reconfigure-plan' and method == 'GET':
+        from workflows import scvm_reconfigure_status
+        return scvm_reconfigure_status(a)
     if path in ('scvm/bootstrap', 'ccvm/bootstrap'):
         from workflows import bootstrap
+        if 'reconfigure_fsid' in body:
+            if not isinstance(body['reconfigure_fsid'], str):
+                raise ValueError('다시 구성할 Glue FSID를 확인해 주세요.')
+            return bootstrap(a, path[:4], body['reconfigure_fsid'])
         return bootstrap(a, path[:4])
     if path == 'cloudinit/ccvm/generate':
         from workflows import cloudinit

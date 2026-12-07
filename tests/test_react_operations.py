@@ -74,6 +74,17 @@ class OperationTests(unittest.TestCase):
             operations.dispatch(a, request('scvm/lifecycle', {'action': 'delete'}, 'GET'))
         a.tool.assert_not_called()
 
+    def test_scvm_reconfigure_plan_is_read_only_and_does_not_start_bootstrap(self):
+        a = adapter()
+        plan = {'fsid': '12345678-abcd-4321-9876-0123456789ab', 'targets': ['cube1', 'scvm1']}
+        req = request('scvm/reconfigure-plan', method='GET')
+        self.assertFalse(operations.should_queue(req))
+        with patch.object(workflows, 'scvm_reconfigure_status', return_value=plan) as inspect, \
+                patch.object(workflows, 'bootstrap') as bootstrap:
+            self.assertEqual(operations.dispatch(a, req), plan)
+        inspect.assert_called_once_with(a)
+        bootstrap.assert_not_called()
+
     def test_vm_resources_keep_the_existing_cli_contract(self):
         a = adapter()
         a.tool.return_value = {'code': 200, 'val': {'numa_nodes': '2', 'numa_cpus': '8-15',
@@ -378,6 +389,20 @@ class OperationTests(unittest.TestCase):
             workflows.bootstrap(a, 'scvm')
         ready.assert_called_once_with(a, 'scvm-mngt')
         self.assertEqual(a.command.call_args.args[0][-3:], [str(ROOT / 'python/bootstrap/center_bootstrap.py'), 'scvm', 'ablestack'])
+
+    def test_bootstrap_failure_returns_only_the_cause_and_log_location(self):
+        a = adapter()
+        a.tool.return_value = {'code': 200, 'val': {'status': 'active'}}
+        a.command.side_effect = RuntimeError('\n'.join(
+            '[ABLESTACK-PROGRESS] ' + line for line in (
+                'Glue 초기화를 시작합니다.', '오류 원인: scvm1에 process.yml이 없습니다.',
+                '오류: 모니터링 설정을 확인합니다. (종료 코드 1)', '구성 실패: 스크립트를 완료하지 못했습니다.',
+            )
+        ))
+        with patch.object(workflows, 'wait_ready'), self.assertRaises(RuntimeError) as error:
+            workflows.bootstrap(a, 'scvm')
+        self.assertEqual(str(error.exception), 'scvm1에 process.yml이 없습니다.\n'
+                         '자세한 내용은 /var/log/scvm_bootstrap.log에서 확인해 주세요.')
 
     def test_cloud_init_terminal_errors_do_not_retry_for_twenty_minutes(self):
         for status in ('error', 'degraded', 'disabled', 'done'):

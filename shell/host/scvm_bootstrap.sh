@@ -20,6 +20,26 @@ hosts=$(cluster_host_lines | grep scvm | grep -v mngt | grep -v cn | awk '!seen[
 scvms=$hosts
 allhosts=$(cluster_host_lines | grep -v mngt | grep -v cn | grep -v localhost | awk '!seen[$1]++ {print $1}')
 
+if grep -Eq '^[[:space:]]*fsid[[:space:]]*=' /etc/ceph/ceph.conf 2>/dev/null ||
+   compgen -G '/var/lib/ceph/????????-????-????-????-????????????' >/dev/null; then
+  progress '오류 원인: 기존 Glue 클러스터 설정이 발견되었습니다. 다시 구성에서 삭제 대상을 확인해 주세요.'
+  exit 1
+fi
+
+progress 'SCVM의 프로세스 모니터링 설정을 확인합니다.'
+for host in $scvms; do
+  /usr/libexec/ablestack/node-remote "$host" /bin/bash -s <<'PROCESS_EXPORTER'
+set -e
+base=/usr/share/ablestack/ablestack-wall/process-exporter
+if [ -s "$base/scvm_process.yml" ]; then
+  cp -p -- "$base/scvm_process.yml" "$base/process.yml"
+elif [ ! -s "$base/process.yml" ]; then
+  printf '[ABLESTACK-PROGRESS] 오류 원인: %s의 process-exporter 설정 파일(scvm_process.yml, process.yml)이 없습니다.\n' "$(hostname)"
+  exit 1
+fi
+PROCESS_EXPORTER
+done
+
 echo "[global]" > "$conffile"
 echo -n -e "\tmon_host = " >> "$conffile"
 for host in $hosts
@@ -46,7 +66,7 @@ podman start registry
 image=$(/bin/podman inspect --format {{.ID}},{{.RepoDigests}} $imagename | cut -d "," -f 2 | sed 's/\[//' | sed 's/]//' )
 progress 'Glue 클러스터를 초기화합니다. 모니터·관리자·대시보드 서비스를 배포합니다.'
 cephadm --image "$image" bootstrap \
-        --initial-dashboard-user admin \
+        --initial-dashboard-user ablestack \
         --initial-dashboard-password password \
         --ssl-dashboard-port 18443 \
         --ssh-private-key /root/.ssh/id_rsa \
@@ -151,13 +171,11 @@ do
   ceph orch apply "$service" --placement="1 scvm1"
 done
 
-progress '호스트 모니터링 및 스토리지 API 서비스를 시작합니다.'
+progress '호스트 모니터링 서비스를 시작합니다.'
 for host in $hosts
 do
-  /usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no $host /usr/bin/mv -f /usr/share/ablestack/ablestack-wall/process-exporter/scvm_process.yml /usr/share/ablestack/ablestack-wall/process-exporter/process.yml
   /usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no $host systemctl enable --now node-exporter
   /usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no $host systemctl enable --now process-exporter
-  /usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no $host systemctl enable --now glue-api.service
 done
 
 progress '스토리지센터 구성이 완료되었습니다.'

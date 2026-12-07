@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 import sys
 
-from jumbo_precheck import PREFIX, failure_guidance, progress, storage_targets
+from jumbo_precheck import PREFIX, failure_guidance, probe_timeout, progress, storage_targets
+from scvm_reconfigure import node_operation, reconfigure_plan
 
 
 class ProgressStream:
@@ -47,8 +48,13 @@ def execute_logged(client, target, argv, logfile, **options):
     return result.returncode
 
 
-def configure_center(kind, license_type, client, plugin_root, logfile, hosts_file=Path('/etc/hosts')):
-    profile = json.loads((plugin_root / 'tools/properties/cluster.json').read_text())['clusterConfig']
+def read_cluster_profile(plugin_root):
+    return json.loads((plugin_root / 'tools/properties/cluster.json').read_text())['clusterConfig']
+
+
+def configure_center(kind, license_type, client, plugin_root, logfile, hosts_file=Path('/etc/hosts'),
+                     reconfigure_fsid=None):
+    profile = read_cluster_profile(plugin_root)
     hosts = [host['hostname'] for host in profile['hosts']]
     if not hosts:
         raise ValueError('클러스터 프로파일에 호스트가 없습니다.')
@@ -61,13 +67,26 @@ def configure_center(kind, license_type, client, plugin_root, logfile, hosts_fil
         probe = (Path(__file__).with_name('jumbo_precheck.py')).read_text()
         try:
             code = execute_logged(client, 'scvm', ['python3', '-u', '-c', probe], logfile,
-                                  stdin=contents.encode(), timeout=min(3600, 30 + len(targets) * 15))
+                                  stdin=contents.encode(), timeout=probe_timeout(len(targets)))
         except Exception:
             failure_guidance()
             raise
         if code:
             failure_guidance()
             raise RuntimeError('점보 프레임 통신 검사에 실패했습니다. 스토리지센터 구성은 실행하지 않았습니다.')
+
+    if reconfigure_fsid is not None:
+        progress('전체 호스트와 SCVM의 Glue 재구성 대상을 확인합니다.')
+        fsid, targets, properties, monitor = reconfigure_plan(client, profile, plugin_root)
+        if fsid != reconfigure_fsid:
+            raise ValueError('Glue FSID가 확인 시점과 다릅니다. 다시 구성에서 삭제 대상을 다시 확인해 주세요.')
+        if fsid:
+            if monitor and execute_logged(client, monitor, ['ceph', 'mgr', 'module', 'disable', 'cephadm'],
+                                          logfile, timeout=30):
+                raise RuntimeError('정리 중 Glue 데몬의 자동 재배치를 중지하지 못했습니다.')
+            for target, role in targets:
+                progress(f'{target}의 이전 Glue 클러스터 구성을 정리합니다.')
+                node_operation(client, target, ['clean', role, properties, fsid], logfile)
 
     script = 'ccvm_bootstrap.sh' if kind == 'ccvm' else (
         'scvm_pf_bootstrap.sh' if profile['type'] == 'powerflex' else 'scvm_bootstrap.sh')
@@ -102,25 +121,38 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('kind', choices=('scvm', 'ccvm'))
     parser.add_argument('license_type', nargs='?', default='ablestack')
+    recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument('--check-reconfigure', action='store_true')
+    recovery.add_argument('--reconfigure-fsid')
     args = parser.parse_args()
+    if args.kind != 'scvm' and (args.check_reconfigure or args.reconfigure_fsid is not None):
+        parser.error('Glue 재구성은 스토리지센터에서만 실행할 수 있습니다.')
     if os.geteuid() != 0:
         raise PermissionError('Cockpit 관리자 접근이 필요합니다.')
     sys.path.insert(0, '/usr/libexec/ablestack/node-agent')
     from client import Client
+    root = Path(__file__).resolve().parents[2]
+    if args.check_reconfigure:
+        fsid, targets, _, _ = reconfigure_plan(Client(), read_cluster_profile(root), root)
+        print(json.dumps({'fsid': fsid, 'targets': [node for node, _ in targets]}))
+        return 0
     log_path = Path('/var/log') / (args.kind + '_bootstrap.log')
     descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
     os.fchmod(descriptor, 0o600)
     with os.fdopen(descriptor, 'ab') as logfile:
         try:
-            configure_center(args.kind, args.license_type, Client(), Path(__file__).resolve().parents[2], logfile)
-        except Exception:
+            configure_center(args.kind, args.license_type, Client(), root, logfile,
+                             reconfigure_fsid=args.reconfigure_fsid)
+        except Exception as error:
+            progress('구성 실패: ' + str(error))
             progress('상세 실행 로그: ' + str(log_path))
-            raise
+            return 1
+    return 0
 
 
 if __name__ == '__main__':
     try:
-        main()
+        sys.exit(main())
     except Exception as error:
-        progress('구성 실패: ' + str(error))
+        print(str(error), file=sys.stderr)
         sys.exit(1)

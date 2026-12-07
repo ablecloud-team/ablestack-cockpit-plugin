@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 """Check storage-network jumbo frames from a single SCVM; stdin contains the host's /etc/hosts."""
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
+from math import ceil
 import os
 import subprocess
 import sys
+import time
 
 PREFIX = '[ABLESTACK-PROGRESS] '
+PING_COUNT = 3
+PING_TIMEOUT = 4
+PROBE_WORKERS = 8
+RECHECK_COUNT = 3
+RECHECK_DELAY = 10
 
 
 def progress(message):
@@ -55,29 +63,44 @@ def storage_targets(contents):
     return targets
 
 
+def probe_timeout(target_count):
+    batches = ceil(target_count / PROBE_WORKERS)
+    round_timeout = batches * (PING_COUNT * PING_TIMEOUT + 3)
+    return min(3600, 30 + (RECHECK_COUNT + 1) * round_timeout + RECHECK_COUNT * RECHECK_DELAY)
+
+
+def check_address(address):
+    received = 0
+    for _ in range(PING_COUNT):
+        try:
+            result = subprocess.run(
+                ['ping', '-n', '-M', 'do', '-s', '8972', '-c', '1', '-W', '2', address],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=PING_TIMEOUT,
+                env=dict(os.environ, LC_ALL='C'))
+            received += result.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return received == PING_COUNT
+
+
 def check_jumbo(contents):
     targets = storage_targets(contents)
-    failures = []
-    for address, aliases in targets.items():
-        received = 0
-        for _ in range(3):
-            try:
-                result = subprocess.run(
-                    ['ping', '-n', '-M', 'do', '-s', '8972', '-c', '1', '-W', '2', address],
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=4,
-                    env=dict(os.environ, LC_ALL='C'))
-                received += result.returncode == 0
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-        if received != 3:
-            label = '/'.join(aliases) + ' (' + address + ')'
-            failures.append(label)
-            progress('통신 실패: ' + label)
-    if failures:
-        progress('스토리지 네트워크 통신 검사에 실패하여 스토리지센터 구성을 중단합니다.')
-        return 1
-    progress('스토리지 네트워크 통신 검사가 정상적으로 완료되었습니다.')
-    return 0
+    # Limit parallel probes so retries still fit inside the Cube Agent command timeout.
+    with ThreadPoolExecutor(max_workers=PROBE_WORKERS) as executor:
+        for attempt in range(RECHECK_COUNT + 1):
+            if attempt:
+                progress(f'스토리지 네트워크 통신을 {RECHECK_DELAY}초간 기다린 뒤 다시 검사합니다. ({attempt}/{RECHECK_COUNT})')
+                time.sleep(RECHECK_DELAY)
+            failures = [address for address, reachable in zip(targets, executor.map(check_address, targets))
+                        if not reachable]
+            if not failures:
+                progress('스토리지 네트워크 통신 검사가 정상적으로 완료되었습니다.')
+                return 0
+
+    for address in failures:
+        progress('통신 실패: ' + '/'.join(targets[address]) + ' (' + address + ')')
+    progress('스토리지 네트워크 통신 검사에 실패하여 스토리지센터 구성을 중단합니다.')
+    return 1
 
 
 if __name__ == '__main__':

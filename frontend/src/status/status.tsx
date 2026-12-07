@@ -3,7 +3,7 @@ import React from "react";
 import {
     PageSection,
     PageSectionVariants,
-    Button, Flex, FlexItem, Title,
+    Button, Checkbox, Flex, FlexItem, Title,
 } from "@patternfly/react-core";
 import { Gallery } from "@patternfly/react-core/dist/esm/layouts/Gallery";
 
@@ -53,6 +53,11 @@ type DeployClusterType =
     | "ablestack-standalone"
     | "ablestack-hci-filesystem";
 
+interface StorageReconfigurePlan {
+    fsid: string;
+    targets: string[];
+}
+
 export default function StatusPage() {
     const [backupOpen, setBackupOpen] = React.useState(false);
     const [sharedOpen, setSharedOpen] = React.useState(false);
@@ -79,6 +84,9 @@ export default function StatusPage() {
     const [isCloudCenterConfiguring, setIsCloudCenterConfiguring] = React.useState(false);
     const [isCloudCenterConfigured, setIsCloudCenterConfigured] = React.useState(false);
     const [cloudCenterConfigureError, setCloudCenterConfigureError] = React.useState("");
+    const [storageReconfigurePlan, setStorageReconfigurePlan] = React.useState<StorageReconfigurePlan | null>(null);
+    const [isCheckingStorageReconfigure, setIsCheckingStorageReconfigure] = React.useState(false);
+    const [isStorageReconfigureConfirmed, setIsStorageReconfigureConfirmed] = React.useState(false);
     const [deployStatus, setDeployStatus] = React.useState<DeployStatusData>(DEPLOY_STATUS_FALLBACK);
     const [actionNotice, setActionNotice] = React.useState("");
     const [centerLink, setCenterLink] = React.useState<{ url: string; title: string } | null>(null);
@@ -125,27 +133,61 @@ export default function StatusPage() {
     };
 
     const closeCloudCenterConfigure = () => {
-        if (isCloudCenterConfiguring) return;
+        if (isCloudCenterConfiguring || isCheckingStorageReconfigure) return;
         setIsCloudCenterConfigureOpen(false);
         setIsCloudCenterConfigured(false);
         setCloudCenterConfigureError("");
+        setStorageReconfigurePlan(null);
+        setIsStorageReconfigureConfirmed(false);
     };
 
-    const configureCloudCenter = async () => {
+    const configureCloudCenter = async (reconfigureFsid?: string) => {
         setIsCloudCenterConfiguring(true);
         setCloudCenterConfigureError("");
+        setStorageReconfigurePlan(null);
+        setIsStorageReconfigureConfirmed(false);
 
         try {
             if (centerKind === 'ccvm') await bootstrapCCVM();
-            else await requestCubeApi('/api/v1/cube/scvm/bootstrap', { method: 'POST', body: { run_script: true }, maxTimeSeconds: 7800 });
+            else await requestCubeApi('/api/v1/cube/scvm/bootstrap', {
+                method: 'POST',
+                body: { run_script: true, ...(reconfigureFsid === undefined ? {} : { reconfigure_fsid: reconfigureFsid }) },
+                maxTimeSeconds: 7800,
+            });
             setIsCloudCenterConfigured(true);
             refreshDeployOverview();
         } catch (error) {
             setCloudCenterConfigureError(
-                error instanceof Error ? error.message : "클라우드센터 구성에 실패했습니다."
+                error instanceof Error ? error.message : `${centerKind === 'scvm' ? '스토리지센터' : '클라우드센터'} 구성에 실패했습니다.`
             );
         } finally {
             setIsCloudCenterConfiguring(false);
+        }
+    };
+
+    const confirmCenterConfiguration = async () => {
+        if (storageReconfigurePlan) {
+            if (isStorageReconfigureConfirmed) await configureCloudCenter(storageReconfigurePlan.fsid);
+            return;
+        }
+        if (centerKind !== 'scvm' || !cloudCenterConfigureError || deployStatus.osType === 'powerflex') {
+            await configureCloudCenter();
+            return;
+        }
+
+        setIsCheckingStorageReconfigure(true);
+        try {
+            const plan = await requestCubeApi<StorageReconfigurePlan>('/api/v1/cube/scvm/reconfigure-plan');
+            if (typeof plan.fsid !== 'string' || !Array.isArray(plan.targets)) {
+                throw new Error('Glue 재구성 대상을 확인하지 못했습니다.');
+            }
+            if (plan.fsid) setStorageReconfigurePlan(plan);
+            else await configureCloudCenter('');
+        } catch (error) {
+            const reason = error instanceof Error ? error.message : 'Glue 재구성 대상을 확인하지 못했습니다.';
+            setCloudCenterConfigureError(`${reason}\n자세한 내용은 /var/log/scvm_bootstrap.log에서 확인해 주세요.`);
+        } finally {
+            setIsCheckingStorageReconfigure(false);
         }
     };
 
@@ -456,14 +498,27 @@ export default function StatusPage() {
               title={centerKind === 'scvm' ? "스토리지센터 구성" : "클라우드센터 구성"}
               message={isCloudCenterConfiguring
                   ? <><p>구성 작업을 진행하고 있습니다.</p><TaskProgress /></>
-                  : (centerKind === 'scvm' ? "스토리지센터를 구성하시겠습니까?" : "클라우드센터를 구성하시겠습니까?")}
-              confirmLabel="구성"
-              isSubmitting={isCloudCenterConfiguring}
+                  : isCheckingStorageReconfigure
+                      ? "전체 호스트와 SCVM의 Glue 재구성 대상을 확인하고 있습니다."
+                      : storageReconfigurePlan
+                          ? <>
+                              <p>아래 노드에서 FSID <strong>{storageReconfigurePlan.fsid}</strong>에 해당하는 Glue 클러스터와 설정을 삭제한 뒤 다시 구성합니다.</p>
+                              <p>{storageReconfigurePlan.targets.join(', ')}</p>
+                              <Checkbox id="storage-reconfigure-confirm" label="삭제할 FSID와 대상 노드를 확인했습니다."
+                                isChecked={isStorageReconfigureConfirmed}
+                                onChange={(_, checked) => setIsStorageReconfigureConfirmed(checked)} />
+                          </>
+                          : cloudCenterConfigureError ? null
+                              : (centerKind === 'scvm' ? "스토리지센터를 구성하시겠습니까?" : "클라우드센터를 구성하시겠습니까?")}
+              confirmLabel={cloudCenterConfigureError ? "다시 구성" : "구성"}
+              confirmDisabled={Boolean(storageReconfigurePlan) && !isStorageReconfigureConfirmed}
+              isSubmitting={isCloudCenterConfiguring || isCheckingStorageReconfigure}
               isCompleted={isCloudCenterConfigured}
               completedMessage={centerKind === 'scvm' ? "스토리지센터 구성이 완료되었습니다." : "클라우드센터 구성이 완료되었습니다."}
-              errorMessage={cloudCenterConfigureError}
+              errorMessage={cloudCenterConfigureError && !storageReconfigurePlan && !isCheckingStorageReconfigure &&
+                cloudCenterConfigureError.split('\n').map((line, index) => <div key={index}>{line}</div>)}
               onClose={closeCloudCenterConfigure}
-              onConfirm={configureCloudCenter}
+              onConfirm={confirmCenterConfiguration}
             />
 
             <MonitoringCenterWizardModal

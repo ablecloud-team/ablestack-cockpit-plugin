@@ -15,11 +15,12 @@ interface ConfirmActionModalProps {
   title: string;
   message: React.ReactNode;
   confirmLabel?: string;
+  confirmDisabled?: boolean;
   cancelLabel?: string;
   isSubmitting?: boolean;
   isCompleted?: boolean;
   completedMessage?: React.ReactNode;
-  errorMessage?: string;
+  errorMessage?: React.ReactNode;
   onClose: () => void;
   onConfirm: () => void;
 }
@@ -29,6 +30,7 @@ export default function ConfirmActionModal({
   title,
   message,
   confirmLabel = "실행",
+  confirmDisabled = false,
   cancelLabel = "취소",
   isSubmitting = false,
   isCompleted = false,
@@ -73,7 +75,7 @@ export default function ConfirmActionModal({
           <>
             <Button
               variant="primary"
-              isDisabled={isSubmitting}
+              isDisabled={isSubmitting || confirmDisabled}
               isLoading={isSubmitting}
               spinnerAriaLabel="요청 실행 중"
               onClick={onConfirm}

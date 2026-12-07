@@ -8,11 +8,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'python/bootstrap'))
 import center_bootstrap as bootstrap
 import jumbo_precheck as jumbo
+import scvm_reconfigure as reconfigure
 
 HOSTS = '''127.0.0.1 localhost
 # 192.0.2.99 pn-comment
@@ -40,7 +42,22 @@ class FakeClient:
     def execute(self, target, argv, **options):
         if '-c' in argv and argv[0] == 'python3':
             self.events.append(('probe', target, argv, options['timeout']))
-            result = subprocess.run([sys.executable, *argv[1:]], input=options['stdin'],
+            record_waits = '''
+import os
+import time
+
+original_sleep = time.sleep
+
+def record_wait(seconds):
+    # Keep the subprocess timeout polling on the real clock.
+    if seconds < 1:
+        return original_sleep(seconds)
+    with open(os.environ['TEST_JUMBO_WAITS'], 'a') as waits:
+        waits.write(str(seconds) + '\\n')
+
+time.sleep = record_wait
+'''
+            result = subprocess.run([sys.executable, *argv[1:-1], record_waits + argv[-1]], input=options['stdin'],
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.environment, timeout=15)
         elif '/root/bootstrap.sh' in argv:
             self.events.append(('bootstrap', target, argv))
@@ -71,24 +88,26 @@ class CenterBootstrapTests(unittest.TestCase):
         (self.plugin / 'tools/properties').mkdir(parents=True)
         self.profile = {'clusterConfig': {'type': 'ablestack-hci', 'hosts': [{'hostname': 'cube1'}, {'hostname': 'cube2'}]}}
         self.save_profile()
-        self.pings = self.root / 'pings.json'
-        self.pings.write_text('[]')
+        self.pings = self.root / 'pings.jsonl'
+        self.pings.touch()
+        self.waits = self.root / 'waits'
+        self.waits.touch()
         ping = self.root / 'ping'
         ping.write_text('#!' + sys.executable + '\n' + '''
 import json, os, sys
 from pathlib import Path
 path = Path(os.environ['TEST_JUMBO_PINGS'])
-calls = json.loads(path.read_text())
 args = sys.argv[1:]
-calls.append(args)
-path.write_text(json.dumps(calls))
 address = args[-1]
-attempt = sum(call[-1] == address for call in calls)
-sys.exit(1 if address == os.environ.get('TEST_JUMBO_FAIL_IP') and attempt == 2 else 0)
+with path.open('ab', buffering=0) as log:
+    log.write((json.dumps(args) + '\\n').encode())
+attempt = sum(json.loads(line)[-1] == address for line in path.read_text().splitlines())
+failed = address == os.environ.get('TEST_JUMBO_FAIL_IP') and attempt <= int(os.environ.get('TEST_JUMBO_FAIL_COUNT', 0))
+sys.exit(1 if failed else 0)
 ''')
         ping.chmod(0o755)
         self.environment = dict(os.environ, PATH=str(self.root) + ':' + os.environ.get('PATH', ''),
-                                TEST_JUMBO_PINGS=str(self.pings))
+                                TEST_JUMBO_PINGS=str(self.pings), TEST_JUMBO_WAITS=str(self.waits))
 
     def save_profile(self):
         (self.plugin / 'tools/properties/cluster.json').write_text(json.dumps(self.profile))
@@ -117,8 +136,9 @@ sys.exit(1 if address == os.environ.get('TEST_JUMBO_FAIL_IP') and attempt == 2 e
         output, logfile = self.configure(client)
         self.assertEqual([event[0] for event in client.events], ['probe', 'upload', 'bootstrap', 'status', 'status'])
         self.assertEqual(client.events[0][1], 'scvm')
-        calls = json.loads(self.pings.read_text())
+        calls = [json.loads(line) for line in self.pings.read_text().splitlines()]
         self.assertEqual(len(calls), 15)
+        self.assertEqual(self.waits.read_text(), '')
         for address in jumbo.storage_targets(HOSTS):
             self.assertEqual(sum(call[-1] == address for call in calls), 3)
         self.assertTrue(all(call[:-1] == ['-n', '-M', 'do', '-s', '8972', '-c', '1', '-W', '2'] for call in calls))
@@ -131,13 +151,35 @@ sys.exit(1 if address == os.environ.get('TEST_JUMBO_FAIL_IP') and attempt == 2 e
         self.assertNotIn('password=', output)
         self.assertIn(b'password=must-not-reach-the-browser', logfile)
 
-    def test_a_single_lost_reply_blocks_bootstrap_and_completion_flags(self):
+    def test_a_recovered_jumbo_check_continues_to_bootstrap_without_waiting_again(self):
         self.environment['TEST_JUMBO_FAIL_IP'] = '203.0.113.12'
+        for retries in (1, 3):
+            with self.subTest(retries=retries):
+                self.pings.write_text('')
+                self.waits.write_text('')
+                self.environment['TEST_JUMBO_FAIL_COUNT'] = str((retries - 1) * 3 + 1)
+                client = FakeClient(self.environment)
+                output, _ = self.configure(client)
+                self.assertEqual(self.waits.read_text().splitlines(), ['10'] * retries)
+                self.assertEqual(len(self.pings.read_text().splitlines()), 15 * (retries + 1))
+                self.assertEqual([event[0] for event in client.events], ['probe', 'upload', 'bootstrap', 'status', 'status'])
+                wait = f'10초간 기다린 뒤 다시 검사합니다. ({retries}/3)'
+                self.assertLess(output.index(wait), output.index('통신 검사가 정상적으로 완료되었습니다'))
+                self.assertNotIn('통신 실패', output)
+
+    def test_failed_rechecks_block_bootstrap_and_completion_flags(self):
+        self.environment['TEST_JUMBO_FAIL_IP'] = '203.0.113.12'
+        self.environment['TEST_JUMBO_FAIL_COUNT'] = '12'
         client = FakeClient(self.environment)
         output = io.StringIO()
         with contextlib.redirect_stdout(output), self.assertRaisesRegex(RuntimeError, '구성은 실행하지 않았습니다'):
             bootstrap.configure_center('scvm', 'hv', client, self.plugin, io.BytesIO(), self.hosts_file)
         self.assertEqual([event[0] for event in client.events], ['probe'])
+        self.assertEqual(self.waits.read_text().splitlines(), ['10', '10', '10'])
+        self.assertEqual(len(self.pings.read_text().splitlines()), 60)
+        for attempt in range(1, 4):
+            self.assertLess(output.getvalue().index(f'10초간 기다린 뒤 다시 검사합니다. ({attempt}/3)'),
+                            output.getvalue().index('통신 실패:'))
         self.assertIn('cn-scvm2 (203.0.113.12)', output.getvalue())
         self.assertNotIn('응답', output.getvalue())
         self.assertNotIn('통신 검사가 정상적으로 완료되었습니다', output.getvalue())
@@ -166,7 +208,7 @@ sys.exit(1 if address == os.environ.get('TEST_JUMBO_FAIL_IP') and attempt == 2 e
     def test_cloud_bootstrap_streams_progress_without_running_storage_pings(self):
         client = FakeClient(self.environment)
         output, _ = self.configure(client, 'ccvm')
-        self.assertEqual(json.loads(self.pings.read_text()), [])
+        self.assertEqual(self.pings.read_text(), '')
         self.assertEqual(client.events[0], ('upload', 'ccvm', 'ccvm_bootstrap.sh', '/root/bootstrap.sh'))
         self.assertEqual(client.events[1][2][-1], 'hv')
         self.assertIn('데이터베이스 구성 단계', output)
@@ -197,6 +239,80 @@ sys.exit(1 if address == os.environ.get('TEST_JUMBO_FAIL_IP') and attempt == 2 e
         client = FakeClient(self.environment)
         self.configure(client)
         self.assertEqual(client.events[1][2], 'scvm_pf_bootstrap.sh')
+
+    def test_reconfigure_validates_the_fsid_before_any_cleanup_and_bootstraps_after_all_nodes(self):
+        fsid = '12345678-abcd-4321-9876-0123456789ab'
+        targets = [('cube1', 'host'), ('cube2', 'host'), ('scvm2', 'scvm'), ('scvm1', 'scvm')]
+        client = FakeClient(self.environment)
+        def clean(_client, node, arguments, _logfile):
+            client.events.append(('clean', node, arguments))
+        with patch.object(bootstrap, 'reconfigure_plan', return_value=(fsid, targets, '/properties', None)), \
+                patch.object(bootstrap, 'node_operation', side_effect=clean):
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, 'FSID가 확인 시점과 다릅니다'):
+                    bootstrap.configure_center('scvm', 'hv', client, self.plugin, io.BytesIO(), self.hosts_file,
+                                               reconfigure_fsid='')
+                self.assertEqual([event[0] for event in client.events], ['probe'])
+                client.events.clear()
+                bootstrap.configure_center('scvm', 'hv', client, self.plugin, io.BytesIO(), self.hosts_file,
+                                           reconfigure_fsid=fsid)
+        self.assertEqual(client.events[1:5], [('clean', node, ['clean', role, '/properties', fsid])
+                                             for node, role in targets])
+        self.assertEqual([event[0] for event in client.events[5:]], ['upload', 'bootstrap', 'status', 'status'])
+
+    def test_reconfigure_plan_checks_every_host_and_scvm_and_refuses_existing_osds(self):
+        fsid = '12345678-abcd-4321-9876-0123456789ab'
+        profile = self.profile['clusterConfig']
+        for index, row in enumerate(profile['hosts'], 1):
+            row['index'] = str(index)
+        client = Mock()
+        def inspect(_client, node, args):
+            self.assertEqual(args[0], 'inspect')
+            return json.dumps({'daemon_fsids': [fsid] if node == 'scvm1' else [],
+                               'configs': {'ceph.conf': [fsid]}, 'has_monitor': node == 'scvm1'})
+        with patch.object(reconfigure, 'node_operation', side_effect=inspect) as operation:
+            client.execute.return_value = subprocess.CompletedProcess([], 0, json.dumps({
+                'fsid': fsid, 'osds': [{'osd': 0}], 'pools': []}).encode(), b'')
+            with self.assertRaisesRegex(ValueError, '기존 OSD'):
+                reconfigure.reconfigure_plan(client, profile, self.plugin)
+            self.assertEqual({call.args[1] for call in operation.call_args_list},
+                             {'cube1', 'cube2', 'scvm1', 'scvm2'})
+            client.execute.return_value = subprocess.CompletedProcess([], 0, json.dumps({
+                'fsid': fsid, 'osds': [], 'pools': []}).encode(), b'')
+            self.assertEqual(reconfigure.reconfigure_plan(client, profile, self.plugin)[:2],
+                             (fsid, [('cube1', 'host'), ('cube2', 'host'), ('scvm2', 'scvm'), ('scvm1', 'scvm')]))
+
+    def test_cleanup_preserves_files_outside_the_confirmed_glue_configuration(self):
+        config = self.root / 'ceph'
+        config.mkdir()
+        fsid = '12345678-abcd-4321-9876-0123456789ab'
+        for name in ('ceph.conf', 'ceph.conf_'):
+            (config / name).write_text(f'[global]\nfsid = {fsid}\n')
+        (config / 'ceph.client.admin.keyring').touch()
+        (config / 'rbdmap').touch()
+        inventory = {'daemon_fsids': [fsid], 'configs': {name: [fsid] for name in ('ceph.conf', 'ceph.conf_')}}
+        with patch.object(reconfigure, 'CONFIG_DIR', config), \
+                patch.object(reconfigure, 'inspect_node', side_effect=[inventory, {'daemon_fsids': [], 'configs': {}}]), \
+                patch.object(reconfigure.subprocess, 'run') as command:
+            reconfigure.clean_node('scvm', '/properties', fsid)
+        command.assert_called_once_with(['cephadm', 'rm-cluster', '--force', '--fsid', fsid], check=True, timeout=100)
+        self.assertEqual([entry.name for entry in config.iterdir()], ['rbdmap'])
+
+    def test_process_exporter_can_reuse_configuration_from_previous_bootstrap(self):
+        source = (REPO / 'shell/host/scvm_bootstrap.sh').read_text()
+        preparation = source.split("<<'PROCESS_EXPORTER'\n", 1)[1].split('\nPROCESS_EXPORTER', 1)[0]
+        preparation = preparation.replace('/usr/share/ablestack/ablestack-wall/process-exporter', str(self.root))
+        template = self.root / 'scvm_process.yml'
+        active = self.root / 'process.yml'
+        template.write_text('scvm process configuration')
+        subprocess.run(['bash', '-c', preparation], check=True)
+        self.assertEqual(active.read_text(), template.read_text())
+        template.unlink()
+        subprocess.run(['bash', '-c', preparation], check=True)
+        active.unlink()
+        result = subprocess.run(['bash', '-c', preparation], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('오류 원인:', result.stdout)
 
     def test_progress_filter_handles_split_utf8_and_unterminated_lines_without_exposing_raw_output(self):
         logfile, output = io.BytesIO(), io.StringIO()

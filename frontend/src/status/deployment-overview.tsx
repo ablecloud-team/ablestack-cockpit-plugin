@@ -138,6 +138,20 @@ const STAGE_LABELS: Record<string, string> = {
     unsupported_cluster_type: "지원하지 않는 구성",
 };
 
+const STAGE_WAITING_MESSAGES: Record<string, string> = {
+    [LICENSE_STAGE]: "라이선스 등록을 기다리는 중입니다.",
+    cluster_prepare: "클러스터 구성 준비를 기다리는 중입니다.",
+    storage_vm_configure: "스토리지센터 가상머신 배포를 기다리는 중입니다.",
+    [STORAGE_CENTER_CONFIGURE_STAGE]: "스토리지센터 구성을 기다리는 중입니다.",
+    [STORAGE_CLUSTER_CONFIGURE_STAGE]: "스토리지 클러스터 상세 구성을 기다리는 중입니다.",
+    [HCI_SHARED_FILE_CONFIGURE_STAGE]: "RBD/GFS 구성을 기다리는 중입니다.",
+    gfs_storage_configure: "GFS 스토리지 구성을 기다리는 중입니다.",
+    local_storage_configure: "로컬 스토리지 구성을 기다리는 중입니다.",
+    cloud_vm_configure: "클라우드센터 가상머신 배포를 기다리는 중입니다.",
+    [CLOUD_CENTER_CONFIGURE_STAGE]: "클라우드센터 구성을 기다리는 중입니다.",
+    [MONITORING_CENTER_CONFIGURE_STAGE]: "모니터링센터 구성을 기다리는 중입니다.",
+};
+
 const MESSAGE_LABELS: Record<string, string> = {
     cluster_config_required: "클러스터 구성 준비가 필요합니다.",
     storage_vm_not_deployed: "스토리지센터 가상머신 배포가 필요합니다.",
@@ -741,12 +755,16 @@ function actionClassName(action: string): string {
     return "ct-deploy-ribbon__action ct-deploy-ribbon__action--workflow";
 }
 
-function ribbonMessage(currentStageLabel: string, osType: string): string {
-    if (!osType && currentStageLabel !== STAGE_LABELS[LICENSE_STAGE]) {
+function nextStageMessage(currentStage: string, currentStageLabel: string, status: DeployStatusData): string {
+    if (currentStage === PRODUCT_FLOW_PENDING_STAGE || (!status.osType && currentStage !== LICENSE_STAGE)) {
         return "제품 타입을 선택하면 제품별 설치 흐름과 다음 단계가 표시됩니다.";
     }
 
-    return `${currentStageLabel} 단계 확인이 필요합니다.`;
+    if (currentStage === STORAGE_CENTER_CONFIGURE_STAGE && status.messageKey === "storage_node_join_required") {
+        return MESSAGE_LABELS.storage_node_join_required;
+    }
+
+    return STAGE_WAITING_MESSAGES[currentStage] ?? `다음 작업은 ${currentStageLabel}입니다.`;
 }
 
 function ClusterStatusSummary({ status }: { status: DeployStatusData }) {
@@ -965,16 +983,16 @@ export default function DeploymentOverview({
         : STAGE_DESCRIPTIONS[currentStage] ?? "현재 단계의 진행 상태를 확인합니다.";
     const isFlowComplete = !useStatusPlaceholder && isDeploymentComplete(data);
     const blockingWarnings = flowWarnings(data);
-    const message = useStatusPlaceholder
-        ? (isInitialStatusLoading ? "배포 상태를 확인하고 있습니다." : "배포 상태 정보를 확인할 수 없습니다.")
-        : isFlowComplete
-            ? (MESSAGE_LABELS[data.messageKey] ?? data.messageKey)
-            : `${currentStageLabel} 단계 확인이 필요합니다.`;
     const summaryMessage = useStatusPlaceholder
         ? (isInitialStatusLoading
             ? "현재 배포 상태를 불러오는 중입니다. 확인된 상태를 받기 전까지 이전 단계로 이동하지 않습니다."
             : "배포 상태를 확인할 수 없습니다. 호스트 연결 상태를 확인해 주세요.")
-        : ribbonMessage(currentStageLabel, data.osType);
+        : nextStageMessage(currentStage, currentStageLabel, data);
+    const message = useStatusPlaceholder
+        ? (isInitialStatusLoading ? "배포 상태를 확인하고 있습니다." : "배포 상태 정보를 확인할 수 없습니다.")
+        : isFlowComplete
+            ? (MESSAGE_LABELS[data.messageKey] ?? data.messageKey)
+            : summaryMessage;
     const productLabel = useStatusPlaceholder
         ? "확인 중"
         : PRODUCT_LABELS[data.osType] ?? (data.osType || "클러스터 타입 미정");

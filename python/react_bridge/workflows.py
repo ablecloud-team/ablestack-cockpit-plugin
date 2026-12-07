@@ -103,17 +103,42 @@ def apply_license(a, roles):
     return {'code': 200}
 
 
-def bootstrap(a, kind):
+def bootstrap_failure(error, kind):
+    lines = str(error).strip().splitlines()
+    progress = [line.removeprefix('[ABLESTACK-PROGRESS] ') for line in lines
+                if line.startswith('[ABLESTACK-PROGRESS] ')]
+    for prefix in ('오류 원인: ', '오류: ', '구성 실패: '):
+        reason = next((line.removeprefix(prefix) for line in reversed(progress) if line.startswith(prefix)), '')
+        if reason:
+            break
+    else:
+        reason = lines[0] if len(lines) == 1 and not progress else '센터 구성 작업을 완료하지 못했습니다.'
+    return f'{reason}\n자세한 내용은 /var/log/{kind}_bootstrap.log에서 확인해 주세요.'
+
+
+def scvm_reconfigure_status(a):
+    return a.parse_output(a.command(
+        ['python3', '-u', str(a.ROOT / 'python/bootstrap/center_bootstrap.py'), 'scvm', '--check-reconfigure'],
+        timeout=900))
+
+
+def bootstrap(a, kind, reconfigure_fsid=None):
     if kind == 'scvm' and a.cluster().get('addedHost') == socket.gethostname().split('.')[0]:
         raise ValueError('추가 호스트의 SCVM을 기존 Glue 클러스터에 연결해 주세요.')
+    if reconfigure_fsid is not None and (kind != 'scvm' or not isinstance(reconfigure_fsid, str)):
+        raise ValueError('다시 구성할 Glue FSID를 확인해 주세요.')
     title = '스토리지센터' if kind == 'scvm' else '클라우드센터'
     run(a, title + ' 가상머신 초기 설정 확인', lambda: wait_ready(a, kind + '-mngt'))
     info = checked(a, 'license/register_license.py', ['--status']).get('val', {})
     if info.get('status') != 'active':
         raise ValueError('유효한 라이선스 등록이 필요합니다.')
-    run(a, title + ' 구성', lambda: a.command(
-        ['python3', '-u', str(a.ROOT / 'python/bootstrap/center_bootstrap.py'), kind,
-         info.get('oem') or 'ablestack'], timeout=7500))
+    command = ['python3', '-u', str(a.ROOT / 'python/bootstrap/center_bootstrap.py'), kind, info.get('oem') or 'ablestack']
+    if reconfigure_fsid is not None:
+        command.extend(['--reconfigure-fsid', reconfigure_fsid])
+    try:
+        run(a, title + ' 구성', lambda: a.command(command, timeout=7500))
+    except (OSError, RuntimeError, ValueError) as error:
+        raise RuntimeError(bootstrap_failure(error, kind)) from None
     return {'code': 200, 'message': ('스토리지센터' if kind == 'scvm' else '클라우드센터') + ' 구성이 완료되었습니다.'}
 
 

@@ -113,6 +113,9 @@ try {
             if (request.path === '/api/v1/cube/license' && request.body.action === 'register') response = { code: 200, val: 'registered' };
             if (request.path === '/api/v1/cube/system/config' && request.method === 'POST') response = { code: 200 };
             if (request.path === '/api/v1/cube/local/manage') response = {code: 200, val: 'fixture local storage configured'};
+            if (request.path === '/api/v1/cube/scvm/reconfigure-plan') {
+              response = window.__storageReconfigurePlan;
+            }
             if (request.path === '/api/v1/cube/glue/service') response = { code: 200, val: request.body.action === 'list' ? [{ name: 'fixture', status: 'running' }] : [] };
             resolve(JSON.stringify(response || { code: 500, bridge_error: true, message: 'Unknown test route: ' + request.path }));
           };
@@ -899,19 +902,21 @@ try {
         await wizard.waitFor({state: 'hidden'});
       }
       await page.evaluate(status => { window.__responses['/api/v1/cube/deploy/status'] = status; }, completedStatus);
+      const stageSummary = page.locator('.ct-deploy-ribbon__copy');
       for (const kind of ['scvm', 'ccvm']) {
         await page.evaluate((kind) => {
           const id = 'a'.repeat(32);
           window.__responses['/api/v1/cube/deploy/status'].data.raw[kind + '_bootstrap_status'] = 'false';
           window.__responses['/api/v1/cube/' + kind + '/bootstrap'] = {code: 202, bridge_job: id};
           window.__responses['/api/v1/cube/_tasks/' + id] = {code: 200, job: {status: 'running'}};
-          window.__responses['/api/v1/cube/_tasks'] = {code: 200, jobs: [{job_id: id, status: 'running', cancellable:true, message: '구성 작업을 진행합니다.', logs: ['Glue 구성 스크립트를 실행합니다.']}]};
+          window.__responses['/api/v1/cube/_tasks'] = {code: 200, jobs: [{job_id: id, kind: 'center-bootstrap', status: 'running', cancellable:true, message: '구성 작업을 진행합니다.', logs: ['Glue 구성 스크립트를 실행합니다.']}]};
         }, kind);
         await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
         if (!await page.locator('.ct-deploy-details').evaluate((node) => node.open)) {
           await page.locator('.ct-deploy-details > summary').click();
         }
         const title = kind === 'scvm' ? '스토리지센터 구성' : '클라우드센터 구성';
+        await stageSummary.getByText(`${title}을 기다리는 중입니다.`, {exact: true}).waitFor();
         await page.locator('.ct-deploy-ribbon__stage--current').filter({has: page.getByText(title, {exact: true})}).click();
         const dialog = page.getByRole('dialog', { name: title, exact: true });
         await dialog.getByRole('button', { name: '구성', exact: true }).click();
@@ -919,19 +924,29 @@ try {
         assert.ok(await page.evaluate((kind) => window.__requests.some((call) =>
           call.request.path === '/api/v1/cube/' + kind + '/bootstrap' && call.request.body.run_script === true), kind), 'center configuration starts its bootstrap');
         if (kind === 'scvm') {
+          const fsid = '76543210-abcd-4321-9876-0123456789ab';
           await page.evaluate(() => {
             const task = window.__responses['/api/v1/cube/_tasks'].jobs[0];
-            task.status = 'failed'; task.message = '초기 설정에 실패했습니다. cloud-init-output.log를 확인해 주세요.';
+            task.status = 'failed'; task.message = 'scvm1의 process-exporter 설정 파일이 없습니다.\n자세한 내용은 /var/log/scvm_bootstrap.log에서 확인해 주세요.';
             window.__responses['/api/v1/cube/_tasks/' + task.job_id] = {code:200,job:{...task}};
           });
-          await dialog.getByText('초기 설정에 실패했습니다. cloud-init-output.log를 확인해 주세요.', {exact:true}).waitFor();
-          assert.equal(await dialog.getByRole('button',{name:'구성',exact:true}).isEnabled(),true);
-          await page.evaluate(() => {
+          await dialog.getByText('scvm1의 process-exporter 설정 파일이 없습니다.', {exact:true}).waitFor();
+          await dialog.getByText('자세한 내용은 /var/log/scvm_bootstrap.log에서 확인해 주세요.', {exact:true}).waitFor();
+          await page.locator('.pf-v6-c-expandable-section__toggle').filter({hasText:'로그 표시'}).waitFor();
+          await page.evaluate((fsid) => {
             const task = window.__responses['/api/v1/cube/_tasks'].jobs[0];
+            window.__storageReconfigurePlan = {fsid, targets: ['ablecube1', 'ablecube2', 'scvm1', 'scvm2']};
             task.status='running'; task.message='구성 작업을 진행합니다.';
             window.__responses['/api/v1/cube/_tasks/' + task.job_id] = {code:200,job:{...task}};
-          });
-          await dialog.getByRole('button',{name:'구성',exact:true}).click();
+          }, fsid);
+          const retry = dialog.getByRole('button',{name:'다시 구성',exact:true});
+          await retry.click();
+          await dialog.getByText(fsid, {exact:true}).waitFor();
+          assert.equal(await retry.isDisabled(), true);
+          assert.equal(await page.evaluate(() => window.__requests.some(call => call.request.body?.reconfigure_fsid !== undefined)), false);
+          await dialog.getByRole('checkbox', {name:'삭제할 FSID와 대상 노드를 확인했습니다.'}).check();
+          await retry.click();
+          await page.waitForFunction((fsid) => window.__requests.some(call => call.request.body?.reconfigure_fsid === fsid), fsid);
           await dialog.getByRole('button',{name:'작업 중단',exact:true}).click();
           const stopDialog=page.getByRole('dialog',{name:'실행 중인 작업 중단',exact:true});
           await stopDialog.getByText(/이미 적용된 설정은 되돌리지 않습니다/).waitFor();
@@ -953,10 +968,12 @@ try {
           await page.screenshot({path:path.join(captures,'scvm-task-cancelled-retry.png')});
           await page.evaluate(() => {
             const task=window.__responses['/api/v1/cube/_tasks'].jobs[0];
+            window.__storageReconfigurePlan = {fsid: '', targets: ['ablecube1', 'scvm1']};
             task.status='running';task.message='구성 작업을 진행합니다.';
             window.__responses['/api/v1/cube/_tasks/'+task.job_id]={code:200,job:{...task}};
           });
-          await dialog.getByRole('button',{name:'구성',exact:true}).click();
+          await retry.click();
+          await page.waitForFunction(() => window.__requests.some(call => call.request.body?.reconfigure_fsid === ''));
         }
         await page.evaluate(() => { window.__responses['/api/v1/cube/_tasks/' + 'a'.repeat(32)] = {code: 200, job: {status: 'succeeded', result: {code: 200}}}; });
         await dialog.getByRole('button', { name: '닫기', exact: true }).click();
@@ -1010,6 +1027,7 @@ try {
         await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
         const step = page.locator('.ct-deploy-ribbon__stage--current').filter({hasText: label});
         await step.waitFor();
+        await stageSummary.getByText(`${label}를 기다리는 중입니다.`, {exact: true}).waitFor();
         await page.screenshot({path: path.join(captures, kind + '-deployment-step.png')});
         const bootstrapCalls = await page.evaluate(() => window.__requests.filter((call) => call.request.path.endsWith('/bootstrap')).length);
         await step.click();
@@ -1029,6 +1047,12 @@ try {
         await wizard.waitFor({state: 'hidden'});
         assert.equal(await page.evaluate(() => window.__requests.filter((call) => call.request.path.endsWith('/bootstrap')).length), bootstrapCalls, 'opening the deployment wizard never starts bootstrap');
       }
+      await page.evaluate((status) => {
+        status.data.raw.wall_monitoring_status = 'false';
+        window.__responses['/api/v1/cube/deploy/status'] = status;
+      }, completedStatus);
+      await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+      await stageSummary.getByText('모니터링센터 구성을 기다리는 중입니다.', {exact: true}).waitFor();
       await page.evaluate(() => {
         window.__responses['/api/v1/cube/_tasks'] = {code: 200, jobs: [{
           job_id: 'c'.repeat(32), status: 'failed', message: '클러스터 구성 준비에 실패했습니다.', logs: ['호스트 연결 상태를 확인해 주세요.'],

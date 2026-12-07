@@ -106,6 +106,8 @@ def start(request, kind='operation'):
     task_id = uuid.uuid4().hex
     folder = directory(task_id)
     folder.mkdir(mode=0o700)
+    if request['path'] in ('/api/v1/cube/scvm/bootstrap', '/api/v1/cube/ccvm/bootstrap'):
+        kind = 'center-bootstrap'
     state = {'job_id': task_id, 'kind': kind, 'status': 'queued', 'mode': request.get('body', {}).get('mode', 'partial'),
              'cancellable': request.get('path') != '/api/v1/cube/disk/initialize',
              'message': '작업을 준비하고 있습니다.', 'current_step': '', 'steps': [],
