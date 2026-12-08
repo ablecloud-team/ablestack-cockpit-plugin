@@ -71,6 +71,7 @@ const GLUE_CONFIG_UPDATE_ACTION = "update_glue_config";
 const SSH_PORT_CHANGE_ACTION = "change_ssh_port";
 const MONITORING_CONFIG_UPDATE_ACTION = "update_monitoring_config";
 const SECURITY_EVIDENCE_ACTION = "security_evidence";
+const CAPTURE_REPORT_ACTION = "generate_capture_report";
 const SECURITY_PATCH_WARNING_KEY = "security_patch_required";
 const STORAGE_CENTER_PRODUCT_TYPES = new Set([
     "powerflex",
@@ -93,6 +94,7 @@ const CONNECTION_ACTIONS = new Set([
 const ALWAYS_AVAILABLE_ACTIONS = [
     "download_config_file",
     "manage_license",
+    CAPTURE_REPORT_ACTION,
 ];
 const SYSTEM_MANAGEMENT_ACTIONS = ["auto_shutdown_system", "remove_cube_host"];
 const MANAGEMENT_GROUPS = [
@@ -175,6 +177,7 @@ const MESSAGE_LABELS: Record<string, string> = {
 const ACTION_LABELS: Record<string, string> = {
     manage_license: "라이선스 관리",
     download_config_file: "설정파일 다운로드",
+    [CAPTURE_REPORT_ACTION]: "구축 결과 보고서 생성",
     prepare_cluster_config: "클러스터 구성 준비",
     deploy_storage_vm: "스토리지센터 가상머신 배포",
     configure_storage_vm: "스토리지센터 구성",
@@ -875,6 +878,32 @@ export default function DeploymentOverview({
     const [moldVersion, setMoldVersion] = React.useState("확인 중");
     const [moldVersionError, setMoldVersionError] = React.useState("");
     const [isManagementActionsOpen, setIsManagementActionsOpen] = React.useState(false);
+    const managementAnchor = React.useRef<HTMLDivElement>(null);
+    const [managementPosition, setManagementPosition] = React.useState({
+        direction: "up" as "up" | "down",
+        height: "28rem",
+    });
+    const measureManagementMenu = React.useCallback(() => {
+        const anchor = managementAnchor.current?.getBoundingClientRect();
+        if (!anchor) return;
+        // Leave room for the popper gap and the menu's outer padding.
+        const above = Math.floor(anchor.top - 18);
+        const below = Math.floor(window.innerHeight - anchor.bottom - 18);
+        const direction = above >= below ? "up" : "down";
+        const height = "min(28rem, " + Math.max(0, above, below) + "px)";
+        setManagementPosition((previous) => previous.direction === direction && previous.height === height
+            ? previous : { direction, height });
+    }, []);
+    React.useEffect(() => {
+        if (!isManagementActionsOpen) return;
+        measureManagementMenu();
+        window.addEventListener("resize", measureManagementMenu);
+        window.addEventListener("scroll", measureManagementMenu, true);
+        return () => {
+            window.removeEventListener("resize", measureManagementMenu);
+            window.removeEventListener("scroll", measureManagementMenu, true);
+        };
+    }, [isManagementActionsOpen, measureManagementMenu]);
     const [isLicenseInfoOpen, setIsLicenseInfoOpen] = React.useState(false);
     const [licenseInfo, setLicenseInfo] = React.useState<LicenseStatus>({ kind: "loading" });
     const [completedStage, setCompletedStage] = React.useState<StageItem | null>(null);
@@ -1130,16 +1159,16 @@ export default function DeploymentOverview({
                         </div>
                     )}
                     {ribbonManagementGroups.length > 0 && (
-                        <div className="ct-deploy-ribbon__utility-menu">
+                        <div className="ct-deploy-ribbon__utility-menu" ref={managementAnchor}>
                             <Dropdown
                               isOpen={isManagementActionsOpen}
                               onOpenChange={setIsManagementActionsOpen}
                               onSelect={() => setIsManagementActionsOpen(false)}
                               className="ct-deploy-management-menu"
-                              maxMenuHeight="min(28rem, calc(100dvh - 3.5rem))"
+                              maxMenuHeight={managementPosition.height}
                               popperProps={{
                                   appendTo: () => document.body,
-                                  direction: "up",
+                                  direction: managementPosition.direction,
                                   position: "right",
                                   distance: 8,
                                   enableFlip: true,
@@ -1151,7 +1180,10 @@ export default function DeploymentOverview({
                                     className="ct-deploy-management-toggle"
                                     variant="secondary"
                                     isExpanded={isManagementActionsOpen}
-                                    onClick={() => setIsManagementActionsOpen((current) => !current)}
+                                    onClick={() => {
+                                        if (!isManagementActionsOpen) measureManagementMenu();
+                                        setIsManagementActionsOpen((current) => !current);
+                                    }}
                                   >
                                       관리 도구
                                   </MenuToggle>

@@ -21,7 +21,55 @@ before(async () => {
     export { fetchGfsStripeSize, saveGfsStripeSize, createGfsStorage } from './src/services/api/gfs-manage.ts';
     export { fetchClusterConfigDocument } from './src/services/api/cluster-config.ts';
     export { fetchDiskInitializationInventory, initializeDisks } from './src/services/api/disk-initialize.ts';
+    export { buildCaptureReport, createReportDraft, reportHost } from './src/services/api/capture-report.ts';
   `);
+});
+
+test('capture report settings follow product, host-account and CCVM choices', () => {
+  const draft = services.createReportDraft('ablestack-hci');
+  draft.project = 'Fixture Site';
+  draft.operator = 'Fixture Operator';
+  draft.hosts.forEach((host, index) => {
+    host.endpoint.address = '192.0.2.' + (index + 10);
+    host.account.password = 'fixture-password-' + index;
+  });
+  draft.cockpit.password = 'fixture-shared-password';
+  draft.services.glue.endpoint.address = '192.0.2.31';
+  draft.services.mold.endpoint.address = '192.0.2.32';
+  Object.values(draft.services).forEach((service) => { service.account.password = 'fixture-service-password'; });
+  draft.masterHost = 2;
+  draft.evidence = [{ category: '설치', name: '확인', png: '/var/tmp/fixture.png', note: '' }];
+
+  const hci = services.buildCaptureReport(draft).config;
+  assert.equal(hci.master_host, 'Cube 03');
+  assert.deepEqual(hci.hosts.map(({account}) => account), ['cockpit', 'cockpit', 'cockpit']);
+  assert.deepEqual(Object.keys(hci.accounts), ['cockpit', 'glue', 'mold', 'wall']);
+  assert.equal(hci.services.wall.ip, undefined);
+  assert.equal(hci.verification_evidence[0].png, '/var/tmp/fixture.png');
+
+  draft.deployment = 'vm';
+  draft.details = false;
+  draft.sharedHostAccount = false;
+  draft.hosts = draft.hosts.slice(0, 2);
+  draft.services.mold.endpoint.source = 'url';
+  draft.services.mold.endpoint.address = 'https://mold.example.test/client/';
+  assert.throws(() => services.buildCaptureReport(draft), /CCVM IP/);
+  draft.ccvmIp = '2001:db8::5';
+  const vm = services.buildCaptureReport(draft).config;
+  assert.equal(vm.ccvm_ip, '2001:db8::5');
+  assert.equal(vm.master_host, undefined);
+  assert.equal(vm.services.glue, undefined);
+  assert.deepEqual(vm.hosts.map(({account}) => account), ['cockpit_1', 'cockpit_2']);
+  assert.equal(vm.accounts.cockpit_2.password, 'fixture-password-1');
+
+  draft.deployment = 'standalone';
+  draft.hosts = draft.hosts.slice(0, 1);
+  draft.services.wall.endpoint.source = 'ip';
+  draft.services.wall.endpoint.address = '192.0.2.40';
+  const standalone = services.buildCaptureReport(draft).config;
+  assert.deepEqual(Object.keys(standalone.services), ['mold', 'wall']);
+  assert.equal(standalone.ccvm_ip, undefined);
+  assert.equal(standalone.services.wall.ip, '192.0.2.40');
 });
 
 test('CCVM image preparation and guest readiness/license registration are separate awaited steps', async () => {

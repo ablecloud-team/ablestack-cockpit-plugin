@@ -31,6 +31,7 @@ import AblestackUpdateModal from "./ablestack-update-modal.tsx";
 import AllInOneControlModal from "./all-in-one-control-modal.tsx";
 import CloudResourceConfigureModal from "./cloud-resource-configure-modal.tsx";
 import ConfigFileDownloadModal from "./config-file-download-modal.tsx";
+import CaptureReportModal from "./capture-report-modal.tsx";
 import DeploymentOverview, { isDeploymentComplete } from "./deployment-overview.tsx";
 import LicenseManagementModal from "./license-management-modal.tsx";
 import TaskProgress from "../components/common/TaskProgress";
@@ -72,6 +73,7 @@ export default function StatusPage() {
     const [isMonitoringWizardOpen, setIsMonitoringWizardOpen] = React.useState(false);
     const [isGfsWizardOpen, setIsGfsWizardOpen] = React.useState(false);
     const [isConfigFileDownloadOpen, setIsConfigFileDownloadOpen] = React.useState(false);
+    const [isCaptureReportOpen, setIsCaptureReportOpen] = React.useState(false);
     const [isLicenseManagementOpen, setIsLicenseManagementOpen] = React.useState(false);
     const [isAllInOneControlOpen, setIsAllInOneControlOpen] = React.useState(false);
     const [isSecurityPatchOpen, setIsSecurityPatchOpen] = React.useState(false);
@@ -206,6 +208,9 @@ export default function StatusPage() {
             break;
         case "download_config_file":
             setIsConfigFileDownloadOpen(true);
+            break;
+        case "generate_capture_report":
+            setIsCaptureReportOpen(true);
             break;
         case "auto_shutdown_system":
         case "remove_cube_host":
@@ -539,6 +544,10 @@ export default function StatusPage() {
               isOpen={isConfigFileDownloadOpen}
               onClose={() => setIsConfigFileDownloadOpen(false)}
             />
+            {isCaptureReportOpen && <CaptureReportModal
+              clusterType={deployStatus.osType}
+              onClose={() => setIsCaptureReportOpen(false)}
+            />}
             <VmBackupModal isOpen={backupOpen} onClose={() => setBackupOpen(false)} />
             <LocalStorageModal isOpen={localStorageOpen} onClose={() => setLocalStorageOpen(false)} onCompleted={refreshDeployOverview} />
             <SharedStorageModal isOpen={sharedOpen} onClose={() => setSharedOpen(false)} onReady={() => {

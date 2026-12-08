@@ -101,6 +101,11 @@ try {
           const process = new Promise((done) => resolve = done);
           process.input = function (payload) {
             const request = JSON.parse(payload);
+            if (argv[1]?.endsWith('/capture_report_job.py')) {
+              window.__captureReportRequest = request;
+              resolve(JSON.stringify({report: {path: request.output_directory + '/run-123/fixture-report.pptx', filename: 'fixture-report.pptx', size: 4, partial: true}}));
+              return;
+            }
             window.__requests.push({ argv, options, request });
             let response = window.__responses[request.path];
             if (request.path.endsWith('/cancel') && request.method === 'POST') {
@@ -120,7 +125,10 @@ try {
             resolve(JSON.stringify(response || { code: 500, bridge_error: true, message: 'Unknown test route: ' + request.path }));
           };
           return process;
-        }, file(filename) { return { read() { return Promise.resolve(filename.endsWith('cluster.json') ? JSON.stringify({ clusterConfig: { type: 'ablestack-hci', hosts: [{index: '1', hostname: 'ablecube1', ablecube: '10.10.1.1', scvmMngt: '10.10.1.11', ablecubePn: '100.100.1.1', scvm: '100.100.1.11', scvmCn: '100.200.1.11'}], ccvm: {ip:'10.10.1.10'}, mngtNic: {cidr:'24',gw:'10.10.1.254',dns:'8.8.8.8'} } }) : 'fixture'); }, close() {} }; }
+        }, file(filename, options) { return { read() {
+          if (filename.endsWith('.pptx') && options?.binary) return Promise.resolve(new Uint8Array([80, 75, 3, 4]));
+          return Promise.resolve(filename.endsWith('cluster.json') ? JSON.stringify({ clusterConfig: { type: 'ablestack-hci', hosts: [{index: '1', hostname: 'ablecube1', ablecube: '10.10.1.1', scvmMngt: '10.10.1.11', ablecubePn: '100.100.1.1', scvm: '100.100.1.11', scvmCn: '100.200.1.11'}], ccvm: {ip:'10.10.1.10'}, mngtNic: {cidr:'24',gw:'10.10.1.254',dns:'8.8.8.8'} } }) : 'fixture');
+        }, close() {} }; }
       };` }));
     if (product === 'hci') {
       await page.goto(origin + '/react.html#bookmark');
@@ -168,7 +176,7 @@ try {
       assert.equal(await page.getByLabel('배포·운영 작업', {exact: true}).count(), 0);
       await menuTrigger.click();
       await securityPatch.waitFor();
-      for (const name of ['설정파일 다운로드', '보안 증적 다운로드', 'ABLESTACK 업데이트']) {
+      for (const name of ['설정파일 다운로드', '구축 결과 보고서 생성', '보안 증적 다운로드', 'ABLESTACK 업데이트']) {
         assert.equal(await managementMenu.getByRole('menuitem', {name, exact: true}).count(), 1);
       }
       const hasSystemManagement = ['hci', 'filesystem'].includes(product);
@@ -258,6 +266,49 @@ try {
         await hostMenu.waitFor({state: 'hidden'});
       }
       if (product === 'hci') {
+        await menuTrigger.click();
+        await managementMenu.getByRole('menuitem', {name: '구축 결과 보고서 생성', exact: true}).click();
+        const captureReport = page.getByRole('dialog', {name: '구축 결과 보고서 생성', exact: true});
+        const reportType = captureReport.locator('#capture-report-type');
+        await captureReport.getByText('Glue', {exact: true}).waitFor();
+        await reportType.selectOption('standalone');
+        assert.equal(await captureReport.locator('#capture-report-host-count').inputValue(), '1');
+        assert.equal(await captureReport.getByText('Glue', {exact: true}).count(), 0);
+        await reportType.selectOption('vm');
+        assert.equal(await captureReport.locator('#capture-report-host-count').inputValue(), '2');
+        await captureReport.locator('#capture-report-common-account').uncheck();
+        assert.equal(await captureReport.locator('#capture-report-common-password').count(), 0);
+        await captureReport.locator('#capture-report-project').fill('Fixture Site');
+        await captureReport.locator('#capture-report-directory').fill('/var/tmp/fixture report');
+        await captureReport.locator('#capture-report-master').selectOption('1');
+        await captureReport.locator('#capture-report-cube-1-address').fill('192.0.2.11');
+        await captureReport.locator('#capture-report-cube-1-password').fill('fixture-host-1');
+        await captureReport.locator('summary').filter({hasText: /^Cube 02$/}).click();
+        await captureReport.locator('#capture-report-cube-2-address').fill('192.0.2.12');
+        await captureReport.locator('#capture-report-cube-2-password').fill('fixture-host-2');
+        await captureReport.getByText('Mold', {exact: true}).click();
+        await captureReport.locator('#capture-report-mold-address').fill('192.0.2.32');
+        await captureReport.locator('#capture-report-mold-password').fill('fixture-mold');
+        await captureReport.getByText('Wall', {exact: true}).click();
+        assert.equal(await captureReport.locator('#capture-report-wall-address').count(), 0);
+        await captureReport.locator('#capture-report-wall-password').fill('fixture-wall');
+        await captureReport.getByRole('button', {name: '보고서 생성', exact: true}).click();
+        await captureReport.getByRole('heading', {name: /일부 화면 캡처에 실패했습니다/}).waitFor();
+        const captureRequest = await page.evaluate(() => window.__captureReportRequest);
+        assert.equal(captureRequest.output_directory, '/var/tmp/fixture report');
+        assert.equal(captureRequest.config.deployment_type, 'vm');
+        assert.equal(captureRequest.config.master_host, 'Cube 02');
+        assert.equal(captureRequest.config.accounts.cockpit_1.password, 'fixture-host-1');
+        assert.equal(captureRequest.config.accounts.cockpit_2.password, 'fixture-host-2');
+        assert.equal(captureRequest.config.services.glue, undefined);
+        const [pptx] = await Promise.all([
+          page.waitForEvent('download'),
+          captureReport.getByRole('link', {name: 'PPTX 다운로드', exact: true}).click(),
+        ]);
+        assert.equal(pptx.suggestedFilename(), 'fixture-report.pptx');
+        await captureReport.getByRole('button', {name: '닫기', exact: true}).click();
+        await captureReport.waitFor({state: 'hidden'});
+
         await page.evaluate(() => {
           window.__responses['/api/v1/cube/security/evidence'] = {
             code: 200, val: {filename: 'fixture-evidence.zip', download_available: true},
@@ -1298,6 +1349,7 @@ try {
         const menu = page.locator('.ct-deploy-management-menu');
         await menu.getByRole('menuitem', {name: '설정파일 다운로드', exact: true}).waitFor();
         await menu.getByRole('menuitem', {name: '라이선스 관리', exact: true}).waitFor();
+        await menu.getByRole('menuitem', {name: '구축 결과 보고서 생성', exact: true}).waitFor();
         await menu.getByRole('menuitem', {name: '보안 증적 다운로드', exact: true}).waitFor();
         await menu.getByRole('menuitem', {name: 'ABLESTACK 업데이트', exact: true}).waitFor();
         await page.waitForFunction(() => {
@@ -1307,7 +1359,7 @@ try {
           return Number(getComputedStyle(menu).opacity) === 1 && rect.top >= 0 && rect.left >= 0 && rect.right <= innerWidth + 1 && rect.bottom <= innerHeight + 1;
         });
         assert.equal(await menu.evaluate((node) => node.closest('.pf-v6-c-page__main') === null), true, 'menu escapes the scroll container');
-        assert.equal(await menu.evaluate((node) => node.scrollHeight <= node.clientHeight + 1), true, 'setup tools fit without an internal scrollbar');
+        await menu.getByRole('menuitem', {name: 'ABLESTACK 업데이트', exact: true}).scrollIntoViewIfNeeded();
         await page.screenshot({path: path.join(captures, 'management-menu-' + viewport.width + 'x' + viewport.height + '.png')});
         await page.keyboard.press('Escape');
         await menu.waitFor({state: 'hidden'});
