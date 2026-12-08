@@ -649,45 +649,136 @@ try {
           await next.click();
           for (const [id, prompt] of [
             ['storage-vm-mgmt-bridge', '관리 NIC용 Bridge를 선택하세요'],
-            ['storage-vm-storage-nic1', '서버용 NIC를 선택하세요'],
-            ['storage-vm-replica-nic1', '복제용 NIC를 선택하세요'],
+            ['storage-vm-storage-nic1', 'PN 네트워크 NIC를 선택하세요'],
+            ['storage-vm-replica-nic1', 'CN 네트워크 NIC를 선택하세요'],
           ]) {
             assert.equal(await dialog.locator('#' + id).getAttribute('value'), '', 'network devices require an explicit selection');
             assert.equal(await dialog.locator('#' + id).innerText(), prompt);
           }
+          const singleNetwork = 'NIC Passthrough 단일 네트워크 구성';
+          const redundantNetwork = 'NIC Passthrough 이중화 네트워크 구성';
+          const bridgeNetwork = 'Bridge 네트워크 구성';
+          const networkModeGroup = dialog.getByRole('radiogroup', {name: '스토리지 NIC 구성 방식', exact: true});
+          const networkHelp = dialog.locator('.ct-storage-vm-wizard__info').filter({hasText: '네트워크 자원 구성 시 참고사항'});
+          const modeLayout = await networkModeGroup.evaluate((node) => ({
+            available: node.clientWidth,
+            used: node.scrollWidth,
+            tops: Array.from(node.querySelectorAll('input')).map((radio) => radio.getBoundingClientRect().top),
+          }));
+          assert.equal(new Set(modeLayout.tops).size, 1, 'all storage network modes share a row');
+          assert.equal(modeLayout.used, modeLayout.available, 'all storage network modes fit in the desktop wizard');
+          for (const [name, description] of [
+            [singleNetwork, 'PN과 CN에 물리 NIC를 한 개씩 직접 연결'],
+            [redundantNetwork, 'PN과 CN에 물리 NIC를 두 개씩 직접 연결하고 네트워크별 이중화'],
+            [bridgeNetwork, 'PN과 CN을 호스트의 브리지에 연결'],
+          ]) {
+            assert.equal(await networkModeGroup.getByRole('radio', {name, exact: true}).count(), 1);
+            await networkHelp.getByText(name, {exact: true}).waitFor();
+            await networkModeGroup.locator('label').filter({hasText: name}).hover();
+            const tooltip = page.getByRole('tooltip').getByText(description, {exact: true});
+            await tooltip.waitFor();
+            const lines = await tooltip.evaluate((content) => {
+              const range = document.createRange();
+              range.selectNodeContents(content);
+              return range.getClientRects().length;
+            });
+            assert.equal(lines, 1, 'storage network descriptions must fit on one line');
+          }
+          await dialog.getByText('스토리지 NIC 구성 방식', {exact: true}).hover();
+          await page.getByRole('tooltip').waitFor({state: 'hidden'});
           await page.screenshot({path: path.join(captures, 'storage-network-no-defaults.png')});
           await selectNic(dialog, 'storage-vm-mgmt-bridge', /^bridge0 \(/);
-          await dialog.getByRole('radio', {name: 'NIC Passthrough Bonding', exact: true}).check();
+          await networkModeGroup.getByRole('radio', {name: redundantNetwork, exact: true}).check();
+          const pnBondButton = dialog.getByRole('button', {name: 'PN 네트워크 본딩 설정', exact: true});
+          const cnBondButton = dialog.getByRole('button', {name: 'CN 네트워크 본딩 설정', exact: true});
+          await dialog.getByText('PN 네트워크', {exact: true}).waitFor();
+          await dialog.getByText('CN 네트워크', {exact: true}).waitFor();
+          assert.equal(await pnBondButton.isDisabled(), true);
+          assert.equal(await cnBondButton.isDisabled(), true);
           for (const [id, prompt] of [
-            ['storage-vm-storage-nic1', '서버용 NIC 1번을 선택하세요'],
-            ['storage-vm-storage-nic2', '서버용 NIC 2번을 선택하세요'],
-            ['storage-vm-replica-nic1', '복제용 NIC 1번을 선택하세요'],
-            ['storage-vm-replica-nic2', '복제용 NIC 2번을 선택하세요'],
+            ['storage-vm-storage-nic1', 'PN 네트워크 NIC 1번을 선택하세요'],
+            ['storage-vm-storage-nic2', 'PN 네트워크 NIC 2번을 선택하세요'],
+            ['storage-vm-replica-nic1', 'CN 네트워크 NIC 1번을 선택하세요'],
+            ['storage-vm-replica-nic2', 'CN 네트워크 NIC 2번을 선택하세요'],
           ]) {
             assert.equal(await dialog.locator('#' + id).getAttribute('value'), '', 'bonding does not select devices automatically');
             assert.equal(await dialog.locator('#' + id).innerText(), prompt);
           }
-          await dialog.getByRole('radio', {name: 'Bridge Network', exact: true}).check();
+          await networkModeGroup.getByRole('radio', {name: bridgeNetwork, exact: true}).check();
+          assert.equal(await pnBondButton.count(), 0);
           for (const [id, prompt] of [
-            ['storage-vm-storage-bridge', '서버용 Bridge를 선택하세요'],
-            ['storage-vm-replica-bridge', '복제용 Bridge를 선택하세요'],
+            ['storage-vm-storage-bridge', 'PN 네트워크 Bridge를 선택하세요'],
+            ['storage-vm-replica-bridge', 'CN 네트워크 Bridge를 선택하세요'],
           ]) {
             assert.equal(await dialog.locator('#' + id).getAttribute('value'), '', 'bridge mode does not select devices automatically');
             assert.equal(await dialog.locator('#' + id).innerText(), prompt);
           }
-          await dialog.getByRole('radio', {name: 'NIC Passthrough', exact: true}).check();
+          await networkModeGroup.locator('label').filter({hasText: bridgeNetwork}).hover();
+          await page.getByRole('tooltip').getByText('PN과 CN을 호스트의 브리지에 연결', {exact: true}).waitFor();
+          await networkModeGroup.getByRole('radio', {name: singleNetwork, exact: true}).check();
           await selectNic(dialog, 'storage-vm-storage-nic1', /^eno1 \(/);
           const storageNicToggle = dialog.locator('#storage-vm-replica-nic1');
           for (const dark of [false, true]) {
             await page.evaluate((dark) => document.documentElement.classList.toggle('pf-v6-theme-dark', dark), dark);
             await storageNicToggle.press('Enter');
-            await verifyNicColors(nicMenu(dialog, 'storage-vm-replica-nic1'));
+            const storageNicMenu = nicMenu(dialog, 'storage-vm-replica-nic1');
+            await verifyNicColors(storageNicMenu);
+            await storageNicMenu.getByRole('option', {name: /^eno2 \(/})
+              .getByText('ethernet · MAC 02:ab:00:18:00:01 · Intel X710 · 드라이버 i40e', {exact: true}).waitFor();
             await page.keyboard.press('Escape');
             await nicMenu(dialog, 'storage-vm-replica-nic1').waitFor({state: 'hidden'});
           }
           await page.evaluate(() => document.documentElement.classList.remove('pf-v6-theme-dark'));
           await selectNic(dialog, 'storage-vm-replica-nic1', /^eno2 \(/);
           assert.equal(await storageNicToggle.getAttribute('value'), '0000:18:00.1', 'a disconnected passthrough NIC is selectable');
+          assert.equal(await cnBondButton.count(), 0);
+          await networkModeGroup.getByRole('radio', {name: redundantNetwork, exact: true}).check();
+          await selectNic(dialog, 'storage-vm-storage-nic1', /^eno1 \(/);
+          await selectNic(dialog, 'storage-vm-storage-nic2', /^ens1f0 \(/);
+          await selectNic(dialog, 'storage-vm-replica-nic1', /^eno2 \(/);
+          await selectNic(dialog, 'storage-vm-replica-nic2', /^ens1f1 \(/);
+          await pnBondButton.click();
+          const pnBond = page.getByRole('dialog', {name: 'PN 네트워크 본딩 설정', exact: true});
+          assert.deepEqual((await pnBond.getByRole('listitem').allTextContents()).map((text) => text.split(' ')[0]), ['eno1', 'ens1f0']);
+          const pnMtu = pnBond.getByRole('spinbutton', {name: /^MTU/});
+          assert.equal(await pnMtu.inputValue(), '9000');
+          await pnMtu.fill('67');
+          await pnBond.getByRole('button', {name: '저장', exact: true}).click();
+          await pnBond.getByRole('heading', {name: /MTU는 68~65535 사이의 정수/}).waitFor();
+          await pnMtu.fill('8900');
+          await pnBond.getByRole('textbox', {name: /^본드 이름/}).fill('bond0');
+          await pnBond.getByLabel('주 NIC', {exact: true}).selectOption('0000:3b:00.0');
+          await pnBond.getByLabel('링크 동작 지연 (ms)', {exact: true}).fill('150');
+          await pnBond.getByRole('button', {name: '저장', exact: true}).click();
+          await pnBond.getByRole('heading', {name: /링크 동작 및 해제 지연 시간은 검사 주기의 배수로 입력해 주세요/}).waitFor();
+          await pnBond.getByLabel('링크 동작 지연 (ms)', {exact: true}).fill('200');
+          await pnBond.getByRole('button', {name: '저장', exact: true}).click();
+          await pnBond.waitFor({state: 'hidden'});
+          await cnBondButton.click();
+          const cnBond = page.getByRole('dialog', {name: 'CN 네트워크 본딩 설정', exact: true});
+          assert.deepEqual((await cnBond.getByRole('listitem').allTextContents()).map((text) => text.split(' ')[0]), ['eno2', 'ens1f1']);
+          const cnMtu = cnBond.getByRole('spinbutton', {name: /^MTU/});
+          assert.equal(await cnMtu.inputValue(), '9000');
+          await cnMtu.fill('1500');
+          await cnBond.getByLabel('본딩 모드', {exact: true}).selectOption('802.3ad');
+          await cnBond.getByLabel('LACP 전송 주기', {exact: true}).selectOption('fast');
+          assert.equal(await cnBond.getByLabel('주 NIC', {exact: true}).count(), 0);
+          await cnBond.getByRole('button', {name: '저장', exact: true}).click();
+          await cnBond.waitFor({state: 'hidden'});
+          const toggleBounds = [];
+          for (const [id, label, linkState] of [
+            ['storage-vm-storage-nic1', 'eno1 (0000:18:00.0 · connected · 10G)', 'connected'],
+            ['storage-vm-storage-nic2', 'ens1f0 (0000:3b:00.0 · connected · 25G)', 'connected'],
+            ['storage-vm-replica-nic1', 'eno2 (0000:18:00.1 · disconnected · 10G)', 'disconnected'],
+            ['storage-vm-replica-nic2', 'ens1f1 (0000:3b:00.1 · connected · 25G)', 'connected'],
+          ]) {
+            const toggle = dialog.locator('#' + id);
+            assert.equal(await toggle.innerText(), label);
+            assert.equal(await toggle.locator('.ct-nic-select--' + linkState).innerText(), linkState);
+            toggleBounds.push(await toggle.boundingBox());
+          }
+          assert.equal(new Set(toggleBounds.map(({x, width}) => x + ':' + width)).size, 1, 'PN and CN NIC selects align');
+          await verifyNicColors(dialog.locator('.ct-storage-vm-wizard__bond-row'));
           await next.click();
           const profile = dialog.getByRole('table', {name: '클러스터 구성 프로파일', exact: true});
           await profile.waitFor();
@@ -699,12 +790,16 @@ try {
           assert.equal(await profile.getByRole('textbox', {name: '호스트명 1', exact: true}).isDisabled(), true, 'the existing profile stays read-only');
           assert.equal(await dialog.locator('#storage-vm-hostname').inputValue(), 'scvm1');
           assert.equal(await dialog.locator('#storage-vm-mgmt-ip').inputValue(), '10.10.12.10/16');
-          assert.equal(await dialog.locator('#storage-vm-storage-ip').inputValue(), '100.100.12.10');
-          assert.equal(await dialog.locator('#storage-vm-replica-ip').inputValue(), '100.200.12.10');
+          assert.equal(await dialog.getByLabel(/^PN 네트워크 본드 IP/).inputValue(), '100.100.12.10');
+          assert.equal(await dialog.getByLabel(/^CN 네트워크 본드 IP/).inputValue(), '100.200.12.10');
           await page.screenshot({path: path.join(captures, 'storage-additional-network-profile.png')});
           await next.click();
           assert.equal(await dialog.getByText('8 vCore', {exact: true}).count(), 1, 'CPU default is present in React state without changing the select');
           assert.equal(await dialog.getByText('16 GiB', {exact: true}).count(), 1, 'memory default is present in React state without changing the select');
+          assert.equal(await dialog.getByText('PN 네트워크 본드 · bond0 · 활성 백업 · MTU 8900', {exact: true}).count(), 1);
+          assert.equal(await dialog.getByText('CN 네트워크 본드 · bond-cn · 802.3ad (LACP) · MTU 1500', {exact: true}).count(), 1);
+          assert.equal(await dialog.getByText(/PN 네트워크 NIC 1번.*MAC 02:ab:00:18:00:00.*Intel X710/).count(), 1);
+          assert.equal(await dialog.getByText('스토리지 NIC 구성 방식 : ' + redundantNetwork, {exact: true}).count(), 1);
           await page.screenshot({path: path.join(captures, 'storage-compute-defaults-review.png')});
           await dialog.getByRole('button', {name: '구성', exact: true}).click();
           await page.getByRole('dialog', {name: '스토리지센터 가상머신 배포 진행 확인', exact: true}).getByRole('button', {name: '실행', exact: true}).click();
@@ -715,8 +810,17 @@ try {
           assert.equal(submitted.scvm_by_host.ablecube1.memory, 16, 'default memory is included in the deployment request');
           assert.equal(submitted.scvm_by_host.ablecube1.disk_passthrough_list.length, 1, 'only the explicitly selected disk is submitted');
           assert.equal(submitted.scvm_by_host.ablecube1.management_network_bridge, 'bridge0');
-          assert.equal(submitted.scvm_by_host.ablecube1.server_nic_passthrough, '0000:18:00.0');
-          assert.equal(submitted.scvm_by_host.ablecube1.replication_nic_passthrough, '0000:18:00.1');
+          const scvm = submitted.scvm_by_host.ablecube1;
+          assert.equal(scvm.storage_traffic_network_type, 'nic_passthrough_bonding');
+          assert.deepEqual(scvm.server_nic_passthrough_bonding_list, ['0000:18:00.0', '0000:3b:00.0']);
+          assert.deepEqual(scvm.replication_nic_passthrough_bonding_list, ['0000:18:00.1', '0000:3b:00.1']);
+          assert.equal(scvm.storage_bonds.pn.name, 'bond0');
+          assert.equal(scvm.storage_bonds.pn.primary, '0000:3b:00.0');
+          assert.equal(scvm.storage_bonds.pn.updelay_ms, 200);
+          assert.equal(scvm.storage_bonds.pn.mtu, 8900);
+          assert.equal(scvm.storage_bonds.cn.mode, '802.3ad');
+          assert.equal(scvm.storage_bonds.cn.lacp_rate, 'fast');
+          assert.equal(scvm.storage_bonds.cn.mtu, 1500);
           assert.equal(await page.getByRole('dialog', {name: '입력값을 확인해주세요', exact: true}).count(), 0);
           await page.evaluate(() => { window.__responses['/api/v1/cube/_tasks'] = {jobs: [{job_id: 'fixture-scvm-defaults', status: 'running', message: '스토리지센터 가상머신을 배포합니다.', logs: ['스토리지센터 가상머신을 배포합니다.']}]}; });
           const logToggle = dialog.getByRole('button', {name: '로그 숨기기', exact: true});

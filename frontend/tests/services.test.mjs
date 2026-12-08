@@ -300,10 +300,15 @@ test('cancelled jobs stop polling and report the server guidance', async () => {
 
 test('every wizard receives only user bridges and preserves carrier state', async () => {
   handler = () => ({ code: 200, val: { bridges: ['bridge0', 'virbr0', 'lo'].map((DEVICE) => ({DEVICE, TYPE: 'bridge', STATE: 'connected'})),
-    ethernets: [{ DEVICE: 'eno1', TYPE: 'ethernet', STATE: 'connected', PCI: '0000:01:00.0' }] } });
+    ethernets: [{ DEVICE: 'eno1', TYPE: 'ethernet', STATE: 'connected', PCI: '0000:01:00.0', SPEED: '25G',
+      MAC: '02:ab:00:00:00:01', MODEL: 'Fixture NIC', DRIVER: 'mlx5_core' }] } });
   const inventory = await services.fetchNicInventory();
   assert.deepEqual(inventory.bridges.map((item) => item.value), ['', 'bridge0']);
   assert.match(inventory.passthroughNics[0].label, /connected/);
+  assert.deepEqual(inventory.passthroughNics[0].summary, {
+    name: 'eno1', pci: '0000:01:00.0', state: 'connected', speed: '25G',
+    details: 'ethernet · MAC 02:ab:00:00:00:01 · Fixture NIC · 드라이버 mlx5_core',
+  });
   assert.equal(services.managementBridgeSelection(inventory.bridges, ''), 'bridge0');
   const otherBridge = { value: 'bridge1', label: 'bridge1' };
   assert.equal(services.managementBridgeSelection([inventory.bridges[0], otherBridge], ''), '');

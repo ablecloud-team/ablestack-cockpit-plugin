@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'python/react_bridge'))
+sys.path.insert(0, str(ROOT / 'python/vm'))
 import operations
 import tasks
 import workflows
@@ -363,6 +364,45 @@ class OperationTests(unittest.TestCase):
         a = adapter()
         with self.assertRaisesRegex(ValueError, '새 스토리지센터 VM'):
             workflows.deploy(a, {'only': ['scvm_prepare', 'scvm_bootstrap'], 'scvm_missing_only': True}, Mock())
+        a.tool.assert_not_called()
+
+    def test_scvm_bonds_are_forwarded_to_cloudinit_and_all_four_pci_devices_go_to_libvirt(self):
+        definition = {'cpu': 8, 'memory': 16, 'disk_type': 'disk_passthrough',
+                      'disk_passthrough_list': ['/dev/disk/by-id/fixture'], 'management_network_bridge': 'bridge0',
+                      'storage_traffic_network_type': 'nic_passthrough_bonding',
+                      'server_nic_passthrough_bonding_list': ['0000:41:00.0', '0000:42:00.0'],
+                      'replication_nic_passthrough_bonding_list': ['0000:41:00.1', '0000:42:00.1'],
+                      'storage_bonds': {'pn': {'name': 'bond9', 'primary': '0000:42:00.0', 'mtu': 8900},
+                                        'cn': {'mode': '802.3ad', 'lacp_rate': 'fast'}}}
+        for missing_only in (False, True):
+            with self.subTest(missing_only=missing_only):
+                a = adapter()
+                a.vm_state.return_value = 'not deployed'
+                a.command.return_value = 'fixture /etc/hosts'
+                with patch.object(workflows.socket, 'gethostname', return_value='cube1'), \
+                     patch.object(Path, 'read_text', side_effect=('fixture private key', 'fixture public key')):
+                    workflows.scvm_prepare(a, {'cube1': definition}, missing_only=missing_only)
+                calls = {call.args[0]: call.args[1] for call in a.tool.call_args_list}
+                seed = calls['vm/create_scvm_cloudinit.py']
+                bonds = json.loads(seed[seed.index('--storage-bonds') + 1])
+                self.assertEqual(bonds['pn']['name'], 'bond9')
+                self.assertEqual(bonds['pn']['primary'], 'enp0s23')
+                self.assertEqual(bonds['pn']['mtu'], 8900)
+                self.assertEqual(bonds['cn']['lacp_rate'], 'fast')
+                self.assertEqual(bonds['cn']['mtu'], 9000)
+                xml = calls['vm/create_scvm_xml.py']
+                for network in ('server', 'replication'):
+                    offset = xml.index(f'--{network}-nic-passthrough-bonding-list') + 1
+                    self.assertEqual(xml[offset:offset + 2], definition[f'{network}_nic_passthrough_bonding_list'])
+
+        a = adapter()
+        for value in (67, 65536, 9000.5, '9000', True):
+            with self.subTest(mtu=value), self.assertRaisesRegex(ValueError, 'PN MTU'):
+                invalid_bonds = dict(definition['storage_bonds'], pn={'mtu': value})
+                workflows.scvm_prepare(a, {'cube1': dict(definition, storage_bonds=invalid_bonds)})
+        definition['replication_nic_passthrough_bonding_list'][0] = '0000:41:00.0'
+        with self.assertRaisesRegex(ValueError, '서로 다른 물리 NIC'):
+            workflows.scvm_prepare(a, {'cube1': definition})
         a.tool.assert_not_called()
 
     def test_vm_disk_passthrough_still_uses_current_xml_generator(self):

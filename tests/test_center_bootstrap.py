@@ -151,6 +151,19 @@ sys.exit(1 if failed else 0)
         self.assertNotIn('password=', output)
         self.assertIn(b'password=must-not-reach-the-browser', logfile)
 
+    def test_bond_profiles_choose_the_non_fragmenting_ping_size_for_each_network(self):
+        for role, mtu in (('pn', 8900), ('cn', 1500)):
+            (self.root / f'ablestack-storage-{role}.nmconnection').write_text(f'[ethernet]\nmtu={mtu}\n')
+
+        with patch.dict(os.environ, self.environment), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(jumbo.check_jumbo(HOSTS, profiles=self.root), 0)
+
+        calls = [json.loads(line) for line in self.pings.read_text().splitlines()]
+        self.assertEqual(len(calls), 15)
+        for call in calls:
+            payload = '1472' if call[-1].startswith('203.0.113.') else '8872'
+            self.assertEqual(call[:-1], ['-n', '-M', 'do', '-s', payload, '-c', '1', '-W', '2'])
+
     def test_a_recovered_jumbo_check_continues_to_bootstrap_without_waiting_again(self):
         self.environment['TEST_JUMBO_FAIL_IP'] = '203.0.113.12'
         for retries in (1, 3):

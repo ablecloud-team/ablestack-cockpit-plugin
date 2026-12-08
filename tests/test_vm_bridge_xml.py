@@ -19,6 +19,9 @@ import uuid
 import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "python/vm"))
+from scvm_bonding import GUEST_SLOTS
+
 SPEC = importlib.util.spec_from_file_location("scvm_numa", REPO / "python/vm/scvm_numa.py")
 numa = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(numa)
@@ -125,6 +128,21 @@ class VmBridgeXmlTests(unittest.TestCase):
         self.assertFalse(first.findall("devices/hostdev"))
         self.assertTrue(first.findtext("os/nvram").startswith("/var/lib/libvirt/qemu/nvram/scvm-"))
         self.assertNotEqual(first.findtext("os/nvram"), second.findtext("os/nvram"))
+
+    def test_scvm_bonding_pci_mapping_matches_the_nocloud_member_names(self):
+        for kind in ('ablestack-hci', 'powerflex'):
+            with self.subTest(kind=kind):
+                domain = self.render('scvm', cluster_type=kind, disk_type='none',
+                                     storage_traffic_network_type='nic_passthrough_bonding',
+                                     server_nic_passthrough_bonding_list=['0000:41:00.0', '0000:42:00.0'],
+                                     replication_nic_passthrough_bonding_list=['0000:41:00.1', '0000:42:00.1'])
+                slots = {}
+                for nic in domain.findall('devices/hostdev'):
+                    source = nic.find('source/address')
+                    bus, port = int(source.get('bus'), 16), int(source.get('function'), 16)
+                    slots[bus, port] = int(nic.find('address').get('slot'), 16)
+                self.assertEqual(slots, {(0x41, 0): GUEST_SLOTS['pn'][0], (0x42, 0): GUEST_SLOTS['pn'][1],
+                                         (0x41, 1): GUEST_SLOTS['cn'][0], (0x42, 1): GUEST_SLOTS['cn'][1]})
 
     def test_scvm_lifecycle_preserves_the_saved_definition_and_returns_a_distinct_missing_backup_result(self):
         tree = ast.parse((REPO / "python/scvm_status/scvm_status_update.py").read_text())

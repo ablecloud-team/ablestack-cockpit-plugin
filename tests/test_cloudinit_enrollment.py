@@ -1,6 +1,7 @@
 """Check VM identity seeding without running cloud-init, RPM, libvirt, or systemctl."""
 import ast
 import base64
+from configparser import ConfigParser
 import json
 import os
 from pathlib import Path
@@ -17,10 +18,12 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tools/node-agent"))
+sys.path.insert(0, str(REPO / "python/vm"))
 import config
 import cluster_enrollment
 import node_setup
 import provision
+from scvm_bonding import GUEST_NICS, bond_profiles, normalize_storage_bonds, pci_naming_rules
 
 
 class CloudInitEnrollmentTests(unittest.TestCase):
@@ -110,16 +113,21 @@ class CloudInitEnrollmentTests(unittest.TestCase):
         self.assertTrue(entries)
         self.assertTrue(all(item["permissions"] == "0600" for item in entries))
 
-    def role_seed(self, vm, cluster_type="ablestack-hci"):
+    def role_seed(self, vm, cluster_type="ablestack-hci", storage_bonds=None):
         self.data.write_text(yaml.safe_dump({"runcmd": [["existing-bootstrap"]], "write_files": []}))
-        (self.root / "network-config.mgmt").write_text(yaml.safe_dump({"network": {"version": 1, "config": []}}))
+        (self.root / "network-config.mgmt").write_text(yaml.safe_dump({"network": {"version": 1, "config": [
+            {"type": "physical", "name": "enp0s20", "subnets": [{"type": "static", "address": "192.0.2.21/24"}]}
+        ]}}))
         tree = ast.parse((REPO / "tools/cloudinit/gencloudinit.py").read_text())
         function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == vm + "Gen")
         namespace = {"json": json, "yaml": yaml, "base64": base64, "tmpdir": str(self.root),
-                     "pluginpath": str(REPO), "os_type": cluster_type, "createReturn": lambda **kwargs: json.dumps(kwargs)}
+                     "pluginpath": str(REPO), "os_type": cluster_type, "createReturn": lambda **kwargs: json.dumps(kwargs),
+                     "bond_profiles": bond_profiles, "normalize_storage_bonds": normalize_storage_bonds,
+                     "pci_naming_rules": pci_naming_rules}
         exec(compile(ast.Module(body=[function], type_ignores=[]), "gencloudinit.py", "exec"), namespace)
         if vm == "scvm":
-            namespace["scvmGen"](pn_nic="eth1", pn_ip="198.51.100.11", cn_nic="eth2", cn_ip="203.0.113.11")
+            namespace["scvmGen"](pn_nic="eth1", pn_ip="198.51.100.11", cn_nic="eth2", cn_ip="203.0.113.11",
+                                 storage_bonds=storage_bonds)
             hostname, address, bundle = "scvm1", "192.0.2.21", self.bundle
         else:
             namespace["ccvmGen"](sn_nic=None, sn_ip=None, sn_prefix=None, sn_gw=None, sn_dns=None)
@@ -157,6 +165,64 @@ class CloudInitEnrollmentTests(unittest.TestCase):
                              any(str(part).startswith("cockpit.") for part in command)
                              for command in seed.get("bootcmd", []) + commands))
         self.assertEqual(commands[-1], ["existing-bootstrap"])
+
+    def test_scvm_seed_applies_each_mtu_to_its_bond_and_member_interfaces(self):
+        seed = self.role_seed("scvm", storage_bonds={
+            "pn": {"name": "bond0", "primary": "enp0s23", "updelay_ms": 200, "mac": "02:10:22:00:00:01"},
+            "cn": {"name": "bond1", "mode": "balance-xor", "monitoring": "arp", "interval_ms": 300,
+                   "arp_targets": ["203.0.113.12", "203.0.113.13"], "mtu": 1500},
+        })
+        network = yaml.safe_load((self.root / "network-config").read_text())["network"]["config"]
+        self.assertEqual([nic["name"] for nic in network], ["enp0s20"])
+        self.assertNotIn("mtu", network[0])
+        configs = {}
+        controller_paths = {}
+        for file in seed["write_files"]:
+            if file["path"].endswith(".nmconnection"):
+                self.assertTrue(file["path"].startswith("/etc/NetworkManager/system-connections/"))
+                self.assertEqual(file["permissions"], "0600")
+                self.assertEqual(file["encoding"], "b64")
+                profile = ConfigParser()
+                profile.read_string(base64.b64decode(file["content"]).decode())
+                self.assertTrue(profile["connection"].getboolean("autoconnect"))
+                name = profile["connection"]["interface-name"]
+                configs[name] = profile
+                if profile["connection"]["type"] == "bond":
+                    controller_paths[name] = Path(file["path"]).name
+        self.assertEqual(len(configs), 6)
+        for role, name, ip, mtu in (("pn", "bond0", "198.51.100.11/24", 9000), ("cn", "bond1", "203.0.113.11/24", 1500)):
+            self.assertEqual(controller_paths[name], f"ablestack-storage-{role}.nmconnection")
+            self.assertEqual(configs[name]["connection"]["type"], "bond")
+            self.assertEqual(configs[name]["ethernet"].getint("mtu"), mtu)
+            self.assertEqual(configs[name]["connection"].getint("autoconnect-slaves"), 1)
+            self.assertEqual(configs[name]["ipv4"]["method"], "manual")
+            self.assertEqual(configs[name]["ipv4"]["address1"], ip)
+            for port in GUEST_NICS[role]:
+                self.assertEqual(configs[port]["ethernet"].getint("mtu"), mtu)
+                self.assertEqual(configs[port]["connection"]["master"], name)
+                self.assertEqual(configs[port]["connection"]["slave-type"], "bond")
+                self.assertNotIn("ipv4", configs[port])
+                self.assertNotIn("ipv6", configs[port])
+        self.assertEqual(configs["bond0"]["ethernet"]["cloned-mac-address"], "02:10:22:00:00:01")
+        self.assertEqual(dict(configs["bond0"]["bond"]), {"mode": "active-backup", "primary": "enp0s23",
+                                                           "miimon": "100", "updelay": "200", "downdelay": "0"})
+        self.assertEqual(dict(configs["bond1"]["bond"]), {"mode": "balance-xor", "miimon": "0",
+                                                           "arp_interval": "300", "arp_ip_target": "203.0.113.12,203.0.113.13"})
+        rules = next(file for file in seed["write_files"] if file["path"].endswith("71-ablestack-scvm-nics.rules"))
+        names = base64.b64decode(rules["content"]).decode()
+        self.assertEqual(len(names.splitlines()), 5)
+        self.assertIn('KERNELS=="0000:00:17.0", ATTR{type}=="1", NAME="enp0s23"', names)
+        self.assertNotIn('ATTR{address}', names)
+        self.assertEqual(seed["power_state"], {"mode": "reboot"})
+        self.assertFalse(any(file["path"].endswith("sortEth.sh") for file in seed["write_files"]))
+
+    def test_scvm_802_3ad_profile_keeps_the_configured_lacp_rate(self):
+        settings = normalize_storage_bonds({"pn": {"mode": "802.3ad", "lacp_rate": "fast"}})
+        _, profile = next(bond_profiles("pn", settings["pn"], "198.51.100.11/24"))
+        config = ConfigParser()
+        config.read_string(profile)
+        self.assertEqual(config["bond"]["mode"], "802.3ad")
+        self.assertEqual(config["bond"]["lacp_rate"], "fast")
 
     def test_real_certificates_and_seeded_profile_complete_scvm_and_ccvm_registration(self):
         env = dict(os.environ)

@@ -40,6 +40,9 @@ from ablestack import *
 import sh
 import os
 
+sys.path.insert(0, os.path.join(pluginpath, 'python', 'vm'))
+from scvm_bonding import bond_profiles, normalize_storage_bonds, pci_naming_rules
+
 nmcli_cmd = sh.Command('/usr/bin/nmcli')
 ethtool = sh.Command('/usr/sbin/ethtool')
 
@@ -83,6 +86,7 @@ def argumentParser():
     tmp_parser.add_argument('--cn-nic', metavar='Cluster NIC',  help="클러스터 네트워크 NIC         ")
     tmp_parser.add_argument('--cn-ip', metavar='Cluster IP',    help="클러스터 네트워크 IP          ")
     tmp_parser.add_argument('--cn-prefix', metavar='Service prefix', help="클러스터 네트워크 prefix ", default=24)
+    tmp_parser.add_argument('--storage-bonds', type=json.loads, help="SCVM PN·CN 본딩 설정 JSON")
     tmp_parser.add_argument('--master', action='store_const', dest='master', const=True, metavar='SCVM Master', help="SCVM의 마스터로 지정 (scvm만)", default=False)
 
     # ccvm_parser.add_argument('--hostname', metavar='hostname', help="VM의 이름")
@@ -501,18 +505,18 @@ scvm용 네트워크설정(스토리지 네트워크 추가)하는 부분
 :param :cn_ip  :str  CN의 IP
 :return yaml 파일
 """
-def scvmGen(pn_nic=None, pn_ip=None, pn_prefix=24, cn_nic=None, cn_ip=None, cn_prefix=24, master=False):
+def scvmGen(pn_nic=None, pn_ip=None, pn_prefix=24, cn_nic=None, cn_ip=None, cn_prefix=24, master=False,
+            storage_bonds=None):
     with open(f'{tmpdir}/network-config.mgmt', 'rt') as f:
         yam = yaml.safe_load(f)
 
-        yam['network']['config'].append({'mtu': 9000, 'name': pn_nic,
-                                        'subnets': [{'address': f'{pn_ip}/{pn_prefix}',
-                                                    'type': 'static'}],
-                                        'type': 'physical'})
-        yam['network']['config'].append({'mtu': 9000, 'name': cn_nic,
-                                        'subnets': [{'address': f'{cn_ip}/{cn_prefix}',
-                                                    'type': 'static'}],
-                                        'type': 'physical'})
+    networks = (('pn', pn_nic, f'{pn_ip}/{pn_prefix}'), ('cn', cn_nic, f'{cn_ip}/{cn_prefix}'))
+    bonds = normalize_storage_bonds(storage_bonds) if storage_bonds is not None else None
+    if bonds is None:
+        for _, nic, address in networks:
+            yam['network']['config'].append({'mtu': 9000, 'name': nic,
+                                             'subnets': [{'address': address, 'type': 'static'}],
+                                             'type': 'physical'})
 
     with open(f'{tmpdir}/network-config', 'wt') as f:
         f.write(yaml.dump(yam))
@@ -580,24 +584,25 @@ def scvmGen(pn_nic=None, pn_ip=None, pn_prefix=24, cn_nic=None, cn_ip=None, cn_p
                     'permissions': '0777'
                 }
             )
-    with open(f'{pluginpath}/shell/host/sortEth.sh', 'rt') as sort_eth_file:
-        sort_eth = sort_eth_file.read()
-    yam2['write_files'].append(
-        {
-            'encoding': 'base64',
-            'content': base64.encodebytes(sort_eth.encode()),
-            'owner': 'root:root',
-            'path': '/usr/local/sbin/sortEth.sh',
-            'permissions': '0755'
-        }
-    )
-    # 인터페이스 이름이 동일 하지 않을 경우, scvm에 np0, np1이 붙을 수 있기에 고정으로 사용
-    # Enable the socket before sortEth can reboot the VM. Cockpit starts its
-    # service on demand; cube-agent activation is handled by bootstrap-vm.sh.
-    yam2['runcmd'] = [
-        ['/usr/bin/systemctl', 'enable', '--now', 'cockpit.socket'],
-        ['/usr/bin/bash', '/usr/local/sbin/sortEth.sh'],
-    ]
+    # Cockpit must be enabled before the NIC names settle after the first reboot.
+    yam2['runcmd'] = [['/usr/bin/systemctl', 'enable', '--now', 'cockpit.socket']]
+    if bonds is not None:
+        # NetworkManager profiles keep all bond options across cloud-init renderer versions.
+        for role, _, address in networks:
+            for profile_name, profile in bond_profiles(role, bonds[role], address):
+                yam2['write_files'].append({'owner': 'root:root', 'permissions': '0600', 'encoding': 'b64',
+                                            'path': f'/etc/NetworkManager/system-connections/ablestack-{profile_name}.nmconnection',
+                                            'content': base64.b64encode(profile.encode()).decode('ascii')})
+        yam2['write_files'].append({'owner': 'root:root', 'permissions': '0644', 'encoding': 'b64',
+                                    'path': '/etc/udev/rules.d/71-ablestack-scvm-nics.rules',
+                                    'content': base64.b64encode(pci_naming_rules().encode()).decode('ascii')})
+        yam2['power_state'] = {'mode': 'reboot'}
+    else:
+        with open(f'{pluginpath}/shell/host/sortEth.sh', 'rt') as sort_eth_file:
+            sort_eth = sort_eth_file.read()
+        yam2['write_files'].append({'encoding': 'base64', 'content': base64.encodebytes(sort_eth.encode()),
+                                    'owner': 'root:root', 'path': '/usr/local/sbin/sortEth.sh', 'permissions': '0755'})
+        yam2['runcmd'].append(['/usr/bin/bash', '/usr/local/sbin/sortEth.sh'])
 
     with open(f'{tmpdir}/user-data', 'wt') as f:
         f.write('#cloud-config\n')
@@ -763,7 +768,8 @@ def main(args):
     if args.type == 'ccvm':
         ret = ccvmGen(sn_nic=args.sn_nic, sn_ip=args.sn_ip, sn_prefix=args.sn_prefix, sn_gw=args.sn_gw, sn_dns=args.sn_dns)
     elif args.type == 'scvm':
-        ret = scvmGen(pn_nic=args.pn_nic, pn_ip=args.pn_ip, pn_prefix=args.pn_prefix, cn_nic=args.cn_nic, cn_ip=args.cn_ip, cn_prefix=args.cn_prefix, master=args.master)
+        ret = scvmGen(pn_nic=args.pn_nic, pn_ip=args.pn_ip, pn_prefix=args.pn_prefix, cn_nic=args.cn_nic,
+                      cn_ip=args.cn_ip, cn_prefix=args.cn_prefix, master=args.master, storage_bonds=args.storage_bonds)
     elif args.type == 'gwvm':
         ret = gwvmGen(sn_nic=args.sn_nic, sn_ip=args.sn_ip, sn_prefix=args.sn_prefix)
     elif args.type == 'pfmp':

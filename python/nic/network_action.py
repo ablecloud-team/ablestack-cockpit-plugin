@@ -4,6 +4,8 @@
 import argparse
 import json
 import logging
+from pathlib import Path
+import re
 import sys
 
 from ablestack import *
@@ -47,20 +49,41 @@ def createArgumentParser():
     return tmp_parser
 
 
-def getNicLinkState(device):
-    """Report Ethernet carrier state independently of NetworkManager activation."""
+def getNicLinkInfo(device):
+    """Report carrier state and negotiated or supported link speed."""
     try:
         output = ethtool(device, _env=dict(env, LC_ALL='C'), _timeout=3)
     except (sh.ErrorReturnCode, sh.TimeoutException, OSError) as error:
         logger.warning('Unable to read link state for %s: %s', device, error)
-        return 'unknown'
+        return {'STATE': 'unknown'}
+
+    fields = {}
+    supported_modes = []
+    reading_modes = False
     for line in output.splitlines():
         field, separator, value = line.partition(':')
-        if separator and field.strip() == 'Link detected':
-            link = value.split()
-            if link:
-                return {'yes': 'connected', 'no': 'disconnected'}.get(link[0], 'unknown')
-    return 'unknown'
+        if separator:
+            field = field.strip()
+            fields[field] = value.strip()
+            reading_modes = field == 'Supported link modes'
+        if reading_modes:
+            supported_modes.extend((value if separator else line).split())
+
+    carrier = fields.get('Link detected', '').partition(' ')[0]
+    state = {'yes': 'connected', 'no': 'disconnected'}.get(carrier, 'unknown')
+    info = {'STATE': state}
+    speed = re.fullmatch(r'([1-9][0-9]*)Mb/s', fields.get('Speed', ''))
+    maximum = max((int(mode.split('base', 1)[0]) for mode in supported_modes
+                   if re.fullmatch(r'[1-9][0-9]*base\S+/(?:Full|Half)', mode)), default=0)
+    if speed:
+        info['SPEED'] = formatNicSpeed(int(speed[1]))
+    elif maximum:
+        info['SPEED'] = f'최대 {formatNicSpeed(maximum)}'
+    return info
+
+
+def formatNicSpeed(mbps):
+    return f'{mbps / 1000:g}G' if mbps >= 1000 else f'{mbps}M'
 
 
 def listNetworkInterface(H=False):
@@ -83,10 +106,15 @@ def listNetworkInterface(H=False):
         for i in range(0,3):
             item[fields[i]] = fs[i]
         item[fields[-1]] = fs[-1]
+        if 'bridge' in item['TYPE'] or 'ether' in item['TYPE']:
+            try:
+                item['MAC'] = (Path('/sys/class/net') / item['DEVICE'] / 'address').read_text().strip()
+            except OSError:
+                pass
         if 'bridge' in item['TYPE']:
             bridges.append(item)
         elif 'ether' in item['TYPE']:
-            item['STATE'] = getNicLinkState(item['DEVICE'])
+            item.update(getNicLinkInfo(item['DEVICE']))
             fin = ethtool(i=item['DEVICE']).splitlines()
             for line in fin:
                 if "bus-info" in line:

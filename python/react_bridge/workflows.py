@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 from operations import atom, checked, choice, flag, host_list, hosts, number, storage_action
 from progress import emit, report_scvm_placement, run
+from scvm_bonding import passthrough_bonds
 
 
 def pcs_hosts(a):
@@ -28,7 +29,7 @@ def cidr(value, prefix):
     return str(interface.ip), str(interface.network.prefixlen)
 
 
-def cloudinit(a, kind, options, target=None):
+def cloudinit(a, kind, options, target=None, *, storage_bonds=None):
     config = a.cluster()
     row = local_row(a, target)
     manage = config.get('mngtNic', {})
@@ -49,6 +50,8 @@ def cloudinit(a, kind, options, target=None):
         for field, profile_key in [('pn', 'scvm'), ('cn', 'scvmCn')]:
             address, bits = cidr(options.get(field + '_ip') or row[profile_key], options.get(field + '_prefix') or 24)
             args += ['--' + field + '-ip', address, '--' + field + '-prefix', bits]
+        if storage_bonds is not None:
+            args += ['--storage-bonds', json.dumps(storage_bonds)]
     else:
         args += ['--mgmt-nic', 'enp0s20', '--host-names', ' '.join(map(atom, pcs_hosts(a)))]
         if options.get('sn_ip'):
@@ -221,6 +224,8 @@ def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
             raise ValueError('현재 호스트의 스토리지센터 VM만 배포할 수 있습니다.')
         if a.vm_state('scvm') != 'not deployed':
             raise ValueError('스토리지센터 VM이 이미 등록되어 있습니다. 상태를 새로고침해 주세요.')
+    bonds_by_host = {target: passthrough_bonds(definition) for target, definition in definitions.items()
+                     if definition.get('storage_traffic_network_type') == 'nic_passthrough_bonding'}
     for target, definition in definitions.items():
         if target not in hosts(a):
             raise ValueError('클러스터에 등록되지 않은 호스트입니다.')
@@ -247,7 +252,10 @@ def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
                 values = definition[key] if isinstance(definition[key], list) else [definition[key]]
                 args += ['--' + key.replace('_', '-'), *map(atom, values)]
         options = {} if missing_only else (cloudinit_options or {}).get(target, {})
-        cloudinit(a, 'scvm', options, target)
+        if target in bonds_by_host:
+            cloudinit(a, 'scvm', options, target, storage_bonds=bonds_by_host[target])
+        else:
+            cloudinit(a, 'scvm', options, target)
         result = checked(a, 'vm/create_scvm_xml.py', args, target)
         report_scvm_placement(a, result, target)
         if missing_only:
