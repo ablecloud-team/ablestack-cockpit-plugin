@@ -4,10 +4,10 @@ import {
   Modal, ModalBody, ModalFooter, ModalHeader, TextInput,
 } from "@patternfly/react-core";
 import {
-  REPORT_EVIDENCE_CATEGORIES, REPORT_HOST_LIMIT, REPORT_SELECTORS, REPORT_SERVICES, WALL_DASHBOARDS,
-  buildCaptureReport, captureReportDownload, createReportDraft, defaultReportHostCount, generateCaptureReport,
+  REPORT_EVIDENCE_CATEGORIES, REPORT_HOST_COUNTS, REPORT_SELECTORS, REPORT_SERVICES, WALL_DASHBOARDS,
+  buildCaptureReport, buildExistingCaptureReport, captureReportDownload, createReportDraft, generateCaptureReport,
   reportHost, reportServices, type CaptureReportResult, type ReportAccount, type ReportDeployment,
-  type ReportDraft, type ReportEndpoint,
+  type ReportDraft, type ReportEndpoint, type ReportHost,
 } from "../services/api/capture-report";
 import "./capture-report-modal.scss";
 
@@ -22,6 +22,7 @@ type InputOptions = {
   maxLength?: number;
   min?: number;
   max?: number;
+  readOnly?: boolean;
 };
 
 function Field({ id, label, value, onChange, required, type, ...options }: InputOptions) {
@@ -37,8 +38,15 @@ function AccountFields({ id, account, onChange }: {
   return <Grid hasGutter>
     <GridItem sm={6}><Field id={id + "-username"} label="사용자 이름" value={account.username}
       onChange={(username) => onChange({ ...account, username })} required /></GridItem>
-    <GridItem sm={6}><Field id={id + "-password"} label="비밀번호" type="password" value={account.password}
-      onChange={(password) => onChange({ ...account, password })} required /></GridItem>
+    <GridItem sm={6}>{account.usePasswordEnv
+      ? <Field id={id + "-password-env"} label="비밀번호 환경 변수 이름" value={account.passwordEnv}
+        placeholder="CUBE_REPORT_PASSWORD" onChange={(passwordEnv) => onChange({ ...account, passwordEnv })} required />
+      : <Field id={id + "-password"} label="비밀번호" type="password" value={account.password}
+        onChange={(password) => onChange({ ...account, password })} required />}
+    </GridItem>
+    <GridItem><Checkbox id={id + "-use-password-env"} label="비밀번호 환경 변수 사용"
+      description={account.usePasswordEnv ? "보고서 실행 프로세스에 전달되는 환경 변수의 이름을 입력하세요." : undefined}
+      isChecked={account.usePasswordEnv} onChange={(_, usePasswordEnv) => onChange({ ...account, usePasswordEnv })} /></GridItem>
   </Grid>;
 }
 
@@ -107,11 +115,14 @@ function EndpointFields({ id, target, onChange, defaultPort, allowCcvm = false, 
 
 export default function CaptureReportModal({ clusterType, onClose }: { clusterType: string; onClose: () => void }) {
   const [draft, setDraft] = React.useState(() => createReportDraft(clusterType));
+  const [source, setSource] = React.useState("form");
+  const [sitePath, setSitePath] = React.useState("");
   const [hostCount, setHostCount] = React.useState(() => String(draft.hosts.length));
   const [report, setReport] = React.useState<CaptureReportResult | null>(null);
   const [href, setHref] = React.useState("");
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const hostCounts = REPORT_HOST_COUNTS[draft.deployment];
 
   React.useEffect(() => () => { if (href) URL.revokeObjectURL(href); }, [href]);
 
@@ -119,22 +130,34 @@ export default function CaptureReportModal({ clusterType, onClose }: { clusterTy
   const resizeHosts = (value: string) => {
     setHostCount(value);
     const count = Number(value);
-    if (!/^\d+$/.test(value) || count < (draft.deployment === "hci" ? 0 : 1) || count > REPORT_HOST_LIMIT) return;
+    if (!/^\d+$/.test(value) || count < hostCounts.minimum || count > hostCounts.maximum) return;
     setDraft((previous) => ({
-      ...previous, hosts: Array.from({ length: count }, (_, index) => previous.hosts[index] ?? reportHost(index)),
+      ...previous, hosts: Array.from({ length: count }, (_, index) => previous.hosts[index] ?? reportHost(index, previous.allowUntrustedTls)),
       masterHost: previous.masterHost < count ? previous.masterHost : 0,
     }));
   };
   const changeDeployment = (deployment: ReportDeployment) => {
-    const untouched = draft.hosts.length === defaultReportHostCount(draft.deployment)
-      && draft.hosts.every((host) => !host.endpoint.address && !host.account.password);
-    const count = untouched ? defaultReportHostCount(deployment) : Math.max(draft.hosts.length, deployment === "hci" ? 0 : 1);
+    const untouched = draft.hosts.length === hostCounts.initial
+      && draft.hosts.every(({ endpoint, account }, index) =>
+        !endpoint.address && endpoint.name === reportHost(index).endpoint.name && !account.password && !account.passwordEnv);
+    const { minimum, maximum, initial } = REPORT_HOST_COUNTS[deployment];
+    const count = untouched ? initial : Math.min(maximum, Math.max(minimum, draft.hosts.length));
     setHostCount(String(count));
     setDraft((previous) => ({
-      ...previous, deployment, hosts: Array.from({ length: count }, (_, index) => previous.hosts[index] ?? reportHost(index)),
+      ...previous, deployment, hosts: Array.from({ length: count }, (_, index) => previous.hosts[index] ?? reportHost(index, previous.allowUntrustedTls)),
       masterHost: previous.masterHost < count ? previous.masterHost : 0,
     }));
   };
+
+  const activeTargets = [...draft.hosts, ...reportServices(draft.deployment).map((kind) => draft.services[kind])];
+  const allowedTargets = activeTargets.filter(({ endpoint }) => endpoint.allowUntrustedTls).length;
+  const allTargetsAllowTls = allowedTargets === 0 ? false : allowedTargets === activeTargets.length ? true : null;
+  const updateTls = (allowUntrustedTls: boolean) => setDraft((previous) => {
+    const change = (target: ReportHost) => ({ ...target, endpoint: { ...target.endpoint, allowUntrustedTls } });
+    const { glue, mold, wall } = previous.services;
+    return { ...previous, allowUntrustedTls, hosts: previous.hosts.map(change),
+      services: { glue: change(glue), mold: change(mold), wall: change(wall) } };
+  });
 
   const clearSecrets = () => setDraft((previous) => ({
     ...previous, cockpit: { ...previous.cockpit, password: "" },
@@ -156,10 +179,11 @@ export default function CaptureReportModal({ clusterType, onClose }: { clusterTy
     setError("");
     setBusy(true);
     try {
-      if (!/^\d+$/.test(hostCount) || Number(hostCount) !== draft.hosts.length) {
+      if (source === "form" && (!/^\d+$/.test(hostCount) || Number(hostCount) !== draft.hosts.length)) {
         throw new Error("Cube 호스트 수를 확인해 주세요.");
       }
-      const generated = await generateCaptureReport(buildCaptureReport(draft));
+      const request = source === "existing" ? buildExistingCaptureReport(draft.directory, sitePath, draft.operator) : buildCaptureReport(draft);
+      const generated = await generateCaptureReport(request);
       clearSecrets();
       setReport(generated);
       await prepareDownload(generated);
@@ -200,44 +224,60 @@ export default function CaptureReportModal({ clusterType, onClose }: { clusterTy
           <section className="ct-capture-report__section">
             <Content component="h3">보고서 정보</Content>
             <Grid hasGutter>
-              <GridItem sm={6}><Field id="capture-report-project" label="현장명" maxLength={50} value={draft.project}
-                onChange={(value) => update("project", value)} required /></GridItem>
+              <GridItem sm={6}><FormGroup label="보고서 설정 방식" fieldId="capture-report-source">
+                <FormSelect id="capture-report-source" value={source} onChange={(_, value) => setSource(value)}>
+                  <FormSelectOption value="form" label="새로 입력" />
+                  <FormSelectOption value="existing" label="기존 site.json 사용" />
+                </FormSelect>
+              </FormGroup></GridItem>
+              {source === "existing" ? <GridItem sm={6}>
+                <Field id="capture-report-site-path" label="호스트 site.json 경로" value={sitePath}
+                  placeholder="/var/lib/ablestack/reports/site.json" onChange={setSitePath} required />
+              </GridItem> : <GridItem sm={6}><Field id="capture-report-project" label="작업명" maxLength={50} value={draft.project}
+                onChange={(value) => update("project", value)} required /></GridItem>}
               <GridItem sm={6}><Field id="capture-report-operator" label="작업자" maxLength={50} value={draft.operator}
-                onChange={(value) => update("operator", value)} /></GridItem>
-              <GridItem sm={6}>
-                <FormGroup label="구축 유형" fieldId="capture-report-type" isRequired>
-                  <FormSelect id="capture-report-type" value={draft.deployment} onChange={(_, value) => changeDeployment(value as ReportDeployment)}>
-                    <FormSelectOption value="hci" label="HCI" />
-                    <FormSelectOption value="vm" label="VM" />
-                    <FormSelectOption value="standalone" label="Standalone" />
-                  </FormSelect>
-                </FormGroup>
-              </GridItem>
-              <GridItem sm={6}><Field id="capture-report-host-count" label="Cube 호스트 수" type="number" value={hostCount}
-                min={draft.deployment === "hci" ? 0 : 1} max={REPORT_HOST_LIMIT} onChange={resizeHosts} required /></GridItem>
-              <GridItem sm={8}><Field id="capture-report-directory" label="호스트 보고서 저장 경로" value={draft.directory}
+                placeholder={source === "existing" ? "생략하면 site.json의 작업자 사용" : undefined}
+                onChange={(value) => update("operator", value)} required={source === "form"} /></GridItem>
+              <GridItem sm={6}><Field id="capture-report-directory" label="호스트 보고서 저장 경로" value={draft.directory}
                 onChange={(value) => update("directory", value)} required /></GridItem>
-              <GridItem sm={4}><Field id="capture-report-timeout" label="기본 응답 제한 시간(초)" type="number" min={3} max={300}
-                value={draft.timeoutSeconds} onChange={(value) => update("timeoutSeconds", value)} required /></GridItem>
-              <GridItem><Checkbox id="capture-report-detail" label="센터 및 호스트 상세 화면 캡처"
-                isChecked={draft.details} onChange={(_, checked) => update("details", checked)} /></GridItem>
-              {(draft.details || draft.services.wall.endpoint.source === "ccvm") &&
-                <GridItem sm={6}><Field id="capture-report-ccvm" label="CCVM IP" placeholder="생략하면 Mold 주소 사용"
-                  value={draft.ccvmIp} onChange={(value) => update("ccvmIp", value)} /></GridItem>}
-              {draft.details && draft.hosts.length > 0 && <GridItem sm={6}>
-                <FormGroup label="CCVM에 접속할 Cube 호스트" fieldId="capture-report-master" isRequired>
-                  <FormSelect id="capture-report-master" value={String(draft.masterHost)} onChange={(_, value) => update("masterHost", Number(value))}>
-                    {draft.hosts.map((host, index) => <FormSelectOption key={index} value={String(index)}
-                      label={host.endpoint.name || "Cube " + (index + 1)} />)}
-                  </FormSelect>
-                </FormGroup>
-              </GridItem>}
+              {source === "form" && <>
+                <GridItem sm={6}>
+                  <FormGroup label="구축 유형" fieldId="capture-report-type" isRequired>
+                    <FormSelect id="capture-report-type" value={draft.deployment} onChange={(_, value) => changeDeployment(value as ReportDeployment)}>
+                      <FormSelectOption value="hci" label="HCI" />
+                      <FormSelectOption value="vm" label="VM" />
+                      <FormSelectOption value="standalone" label="Standalone" />
+                    </FormSelect>
+                  </FormGroup>
+                </GridItem>
+                <GridItem sm={6}><Field id="capture-report-host-count"
+                  label={draft.deployment === "standalone" ? "Cube 호스트 수" : `Cube 호스트 수 (최소 ${hostCounts.minimum}대)`}
+                  type="number" value={hostCount} min={hostCounts.minimum} max={hostCounts.maximum}
+                  readOnly={draft.deployment === "standalone"} onChange={resizeHosts} required /></GridItem>
+                <GridItem sm={6}><Field id="capture-report-timeout" label="기본 응답 제한 시간(초)" type="number" min={3} max={300}
+                  value={draft.timeoutSeconds} onChange={(value) => update("timeoutSeconds", value)} required /></GridItem>
+                <GridItem><Checkbox id="capture-report-common-tls" label="모든 대상의 신뢰되지 않은 HTTPS 인증서 허용"
+                  isChecked={allTargetsAllowTls} onChange={(_, checked) => updateTls(checked)} /></GridItem>
+                <GridItem><Checkbox id="capture-report-detail" label="센터 및 호스트 상세 화면 캡처"
+                  isChecked={draft.details} onChange={(_, checked) => update("details", checked)} /></GridItem>
+                {(draft.details || draft.services.wall.endpoint.source === "ccvm") &&
+                  <GridItem sm={6}><Field id="capture-report-ccvm" label="CCVM IP" placeholder="생략하면 Mold 주소 사용"
+                    value={draft.ccvmIp} onChange={(value) => update("ccvmIp", value)} /></GridItem>}
+                {draft.details && draft.hosts.length > 1 && <GridItem sm={6}>
+                  <FormGroup label="CCVM에 접속할 Cube 호스트" fieldId="capture-report-master" isRequired>
+                    <FormSelect id="capture-report-master" value={String(draft.masterHost)} onChange={(_, value) => update("masterHost", Number(value))}>
+                      {draft.hosts.map((host, index) => <FormSelectOption key={index} value={String(index)}
+                        label={host.endpoint.name || "Cube " + (index + 1)} />)}
+                    </FormSelect>
+                  </FormGroup>
+                </GridItem>}
+              </>}
             </Grid>
           </section>
-          {draft.hosts.length > 0 && <section className="ct-capture-report__section">
+          {source === "form" && draft.hosts.length > 0 && <section className="ct-capture-report__section">
             <Content component="h3">Cube 호스트</Content>
-            <Checkbox id="capture-report-common-account" label="모든 Cube 호스트에 같은 계정 사용"
-              isChecked={draft.sharedHostAccount} onChange={(_, checked) => update("sharedHostAccount", checked)} />
+            {draft.hosts.length > 1 && <Checkbox id="capture-report-common-account" label="모든 Cube 호스트에 같은 계정 사용"
+              isChecked={draft.sharedHostAccount} onChange={(_, checked) => update("sharedHostAccount", checked)} />}
             {draft.sharedHostAccount && <AccountFields id="capture-report-common" account={draft.cockpit}
               onChange={(account) => update("cockpit", account)} />}
             {draft.hosts.map((host, index) => {
@@ -252,7 +292,7 @@ export default function CaptureReportModal({ clusterType, onClose }: { clusterTy
               </details>;
             })}
           </section>}
-          <section className="ct-capture-report__section">
+          {source === "form" && <section className="ct-capture-report__section">
             <Content component="h3">센터 접속 정보</Content>
             {reportServices(draft.deployment).map((kind) => {
               const id = "capture-report-" + kind;
@@ -276,8 +316,8 @@ export default function CaptureReportModal({ clusterType, onClose }: { clusterTy
                 </details>}
               </details>;
             })}
-          </section>
-          <details className="ct-capture-report__details">
+          </section>}
+          {source === "form" && <details className="ct-capture-report__details">
             <summary>추가 증빙</summary>
             {draft.evidence.map((entry, index) => {
               const id = "capture-report-evidence-" + index;
@@ -301,7 +341,7 @@ export default function CaptureReportModal({ clusterType, onClose }: { clusterTy
             <Button variant="secondary" onClick={() => update("evidence", [...draft.evidence, {
               category: REPORT_EVIDENCE_CATEGORIES[0], name: "", png: "", note: "",
             }])}>증빙 추가</Button>
-          </details>
+          </details>}
         </fieldset>
       </Form>}
     </ModalBody>

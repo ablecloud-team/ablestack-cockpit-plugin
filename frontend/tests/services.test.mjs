@@ -21,7 +21,7 @@ before(async () => {
     export { fetchGfsStripeSize, saveGfsStripeSize, createGfsStorage } from './src/services/api/gfs-manage.ts';
     export { fetchClusterConfigDocument } from './src/services/api/cluster-config.ts';
     export { fetchDiskInitializationInventory, initializeDisks } from './src/services/api/disk-initialize.ts';
-    export { buildCaptureReport, createReportDraft, reportHost } from './src/services/api/capture-report.ts';
+    export { buildCaptureReport, buildExistingCaptureReport, createReportDraft } from './src/services/api/capture-report.ts';
   `);
 });
 
@@ -41,11 +41,16 @@ test('capture report settings follow product, host-account and CCVM choices', ()
   draft.evidence = [{ category: '설치', name: '확인', png: '/var/tmp/fixture.png', note: '' }];
 
   const hci = services.buildCaptureReport(draft).config;
-  assert.equal(hci.master_host, 'Cube 03');
+  assert.equal(hci.master_host, 'ablecube3');
   assert.deepEqual(hci.hosts.map(({account}) => account), ['cockpit', 'cockpit', 'cockpit']);
   assert.deepEqual(Object.keys(hci.accounts), ['cockpit', 'glue', 'mold', 'wall']);
+  assert.equal(hci.hosts[0].allow_untrusted_tls, true);
   assert.equal(hci.services.wall.ip, undefined);
+  assert.equal(hci.services.wall.settle_seconds, 4);
   assert.equal(hci.verification_evidence[0].png, '/var/tmp/fixture.png');
+  for (const count of [0, 1, 2]) {
+    assert.throws(() => services.buildCaptureReport({ ...draft, hosts: draft.hosts.slice(0, count) }), /최소 3대/);
+  }
 
   draft.deployment = 'vm';
   draft.details = false;
@@ -55,21 +60,44 @@ test('capture report settings follow product, host-account and CCVM choices', ()
   draft.services.mold.endpoint.address = 'https://mold.example.test/client/';
   assert.throws(() => services.buildCaptureReport(draft), /CCVM IP/);
   draft.ccvmIp = '2001:db8::5';
+  draft.hosts[0].account.usePasswordEnv = true;
+  assert.throws(() => services.buildCaptureReport(draft), /환경 변수 이름/);
+  draft.hosts[0].account.passwordEnv = 'CUBE_REPORT_PASSWORD';
   const vm = services.buildCaptureReport(draft).config;
   assert.equal(vm.ccvm_ip, '2001:db8::5');
   assert.equal(vm.master_host, undefined);
   assert.equal(vm.services.glue, undefined);
   assert.deepEqual(vm.hosts.map(({account}) => account), ['cockpit_1', 'cockpit_2']);
+  assert.deepEqual(vm.accounts.cockpit_1, {username: 'root', password_env: 'CUBE_REPORT_PASSWORD'});
   assert.equal(vm.accounts.cockpit_2.password, 'fixture-password-1');
+  assert.equal(services.buildCaptureReport({ ...draft, hosts: draft.hosts.slice(0, 1) }).config.hosts.length, 1);
+  assert.throws(() => services.buildCaptureReport({ ...draft, hosts: [] }), /최소 1대/);
 
+  const twoHosts = draft.hosts;
   draft.deployment = 'standalone';
   draft.hosts = draft.hosts.slice(0, 1);
   draft.services.wall.endpoint.source = 'ip';
   draft.services.wall.endpoint.address = '192.0.2.40';
   const standalone = services.buildCaptureReport(draft).config;
   assert.deepEqual(Object.keys(standalone.services), ['mold', 'wall']);
+  assert.equal(standalone.hosts[0].account, 'cockpit');
   assert.equal(standalone.ccvm_ip, undefined);
   assert.equal(standalone.services.wall.ip, '192.0.2.40');
+
+  assert.throws(() => services.buildCaptureReport({ ...draft, hosts: [] }), /Standalone.*1대/);
+  assert.throws(() => services.buildCaptureReport({ ...draft, hosts: twoHosts }), /Standalone.*1대/);
+});
+
+test('capture report can run with the host site file and an optional operator override', () => {
+  const directory = '/var/tmp/fixture reports';
+  const site = '/var/tmp/original/site.json';
+  assert.deepEqual(services.buildExistingCaptureReport(directory, site, ''), {
+    output_directory: directory, config_path: site,
+  });
+  assert.deepEqual(services.buildExistingCaptureReport(directory, site, ' Fixture Operator '), {
+    output_directory: directory, config_path: site, operator: 'Fixture Operator',
+  });
+  assert.throws(() => services.buildExistingCaptureReport(directory, 'site.json', ''), /절대 경로/);
 });
 
 test('CCVM image preparation and guest readiness/license registration are separate awaited steps', async () => {

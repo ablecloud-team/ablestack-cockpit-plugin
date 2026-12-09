@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the installed CaptureReport tool using an ephemeral site configuration."""
+"""Run the installed CaptureReport tool with a generated or existing site configuration."""
 import json
 import os
 from pathlib import Path
@@ -13,10 +13,13 @@ from zipfile import BadZipFile, ZipFile
 CAPTURE_REPORT = Path('/usr/share/ablestack/CaptureReport.sh')
 
 
-def run_report(config_file, output_directory, executable):
+def run_report(config_file, output_directory, executable, operator=None):
+    command = [str(executable), str(config_file), '--out', str(output_directory)]
+    if operator is not None:
+        command.append('--operator=' + operator)
     # An aborted Cockpit session must also stop the collector and its browser.
     with subprocess.Popen(
-        [str(executable), str(config_file), '--out', str(output_directory)],
+        command,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         text=True, encoding='utf-8', errors='replace', start_new_session=True,
     ) as process:
@@ -69,10 +72,35 @@ def generate_report(request, executable=CAPTURE_REPORT):
         raise ValueError('호스트에 /usr/share/ablestack/CaptureReport.sh가 설치되어 있는지 확인해 주세요.')
     directory = request.get('output_directory')
     config = request.get('config')
+    config_path = request.get('config_path')
+    operator = request.get('operator')
     if not isinstance(directory, str) or not Path(directory).is_absolute() or any(ord(c) < 32 for c in directory):
         raise ValueError('보고서 저장 경로를 절대 경로로 입력해 주세요.')
+    if config_path is not None:
+        if (config is not None or not isinstance(config_path, str) or not Path(config_path).is_absolute() or
+                any(ord(c) < 32 for c in config_path)):
+            raise ValueError('호스트 site.json의 절대 경로를 입력해 주세요.')
+        config_path = Path(config_path)
+        if not config_path.is_file():
+            raise ValueError('호스트에서 지정한 site.json 파일을 찾을 수 없습니다.')
+        try:
+            config = json.loads(config_path.read_text(encoding='utf-8-sig'))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            raise ValueError('호스트 site.json 파일을 읽을 수 없습니다. 파일 형식과 권한을 확인해 주세요.') from None
     if not isinstance(config, dict):
         raise ValueError('보고서 설정을 확인해 주세요.')
+    deployment = str(config.get('deployment_type', '')).lower()
+    hosts = config.get('hosts')
+    if deployment == 'standalone':
+        if not isinstance(hosts, list) or len(hosts) != 1:
+            raise ValueError('Standalone은 Cube 호스트 1대로 구성해야 합니다.')
+    elif deployment in ('hci', 'vm'):
+        minimum = 3 if deployment == 'hci' else 1
+        if not isinstance(hosts, list) or len(hosts) < minimum:
+            raise ValueError(f'{deployment.upper()}는 Cube 호스트가 최소 {minimum}대 필요합니다.')
+    if operator is not None and (not isinstance(operator, str) or not operator.strip() or
+                                 len(operator) > 50 or any(ord(c) < 32 for c in operator)):
+        raise ValueError('작업자 값을 확인해 주세요.')
 
     output_directory = Path(directory).resolve()
     try:
@@ -80,12 +108,16 @@ def generate_report(request, executable=CAPTURE_REPORT):
     except OSError:
         raise ValueError('지정한 경로에 보고서를 저장할 수 없습니다.') from None
 
-    with tempfile.TemporaryDirectory(prefix='ablestack-capture-report-') as private_dir:
-        config_file = Path(private_dir) / 'config.json'
-        config_file.touch(mode=0o600)
-        config_file.write_text(json.dumps(config, ensure_ascii=False), encoding='utf-8')
-        status, report_path = run_report(config_file, output_directory, executable)
-        return report_result(report_path, output_directory, status)
+    if config_path is not None:
+        # The collector resolves relative evidence paths from the original site's directory.
+        status, report_path = run_report(config_path, output_directory, executable, operator)
+    else:
+        with tempfile.TemporaryDirectory(prefix='ablestack-capture-report-') as private_dir:
+            config_file = Path(private_dir) / 'config.json'
+            config_file.touch(mode=0o600)
+            config_file.write_text(json.dumps(config, ensure_ascii=False), encoding='utf-8')
+            status, report_path = run_report(config_file, output_directory, executable, operator)
+    return report_result(report_path, output_directory, status)
 
 
 def main():

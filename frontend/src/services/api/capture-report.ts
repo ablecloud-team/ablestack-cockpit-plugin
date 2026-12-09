@@ -11,7 +11,12 @@ export const REPORT_SERVICES = {
   wall: { name: "Wall", port: "18081" },
 } as const;
 
-export const REPORT_HOST_LIMIT = 128;
+const REPORT_HOST_LIMIT = 128;
+export const REPORT_HOST_COUNTS = {
+  hci: { minimum: 3, maximum: REPORT_HOST_LIMIT, initial: 3 },
+  vm: { minimum: 1, maximum: REPORT_HOST_LIMIT, initial: 2 },
+  standalone: { minimum: 1, maximum: 1, initial: 1 },
+} as const;
 export const REPORT_EVIDENCE_CATEGORIES = ["설치", "네트워크 이중화", "물리 전원 케이블 이중화", "HA(고가용성)"] as const;
 export const REPORT_SELECTORS = ["user", "password", "submit", "domain", "ready", "busy", "frame", "authenticated", "login_error"] as const;
 export const WALL_DASHBOARDS = ["overview", "hosts", "vms"] as const;
@@ -19,7 +24,11 @@ export const WALL_DASHBOARDS = ["overview", "hosts", "vms"] as const;
 export interface ReportAccount {
   username: string;
   password: string;
+  usePasswordEnv: boolean;
+  passwordEnv: string;
 }
+
+type ReportAccountConfig = { username: string } & ({ password: string } | { password_env: string });
 
 export interface ReportEndpoint {
   name: string;
@@ -56,6 +65,7 @@ export interface ReportDraft {
   directory: string;
   timeoutSeconds: string;
   ccvmIp: string;
+  allowUntrustedTls: boolean;
   masterHost: number;
   sharedHostAccount: boolean;
   cockpit: ReportAccount;
@@ -66,17 +76,17 @@ export interface ReportDraft {
   evidence: ReportEvidence[];
 }
 
-const account = (username: string): ReportAccount => ({ username, password: "" });
+const account = (username: string): ReportAccount => ({ username, password: "", usePasswordEnv: false, passwordEnv: "" });
 
 function endpoint(name: string, source: ReportEndpoint["source"] = "ip"): ReportEndpoint {
   return {
-    name, source, address: "", port: "", loginUrl: "", domain: "", allowUntrustedTls: false,
+    name, source, address: "", port: "", loginUrl: "", domain: "", allowUntrustedTls: true,
     settleSeconds: "", timeoutSeconds: "", expectedRoute: "", readyText: "", selectors: {},
   };
 }
 
-export function reportHost(index: number): ReportHost {
-  return { endpoint: endpoint("Cube " + String(index + 1).padStart(2, "0")), account: account("root") };
+export function reportHost(index: number, allowUntrustedTls = true): ReportHost {
+  return { endpoint: { ...endpoint("ablecube" + (index + 1)), allowUntrustedTls }, account: account("root") };
 }
 
 export function reportDeployment(clusterType: string): ReportDeployment {
@@ -84,18 +94,16 @@ export function reportDeployment(clusterType: string): ReportDeployment {
   return clusterType === "ablestack-standalone" ? "standalone" : "vm";
 }
 
-export const defaultReportHostCount = (mode: ReportDeployment) => ({ hci: 3, vm: 2, standalone: 1 })[mode];
-
 export function createReportDraft(clusterType: string): ReportDraft {
   const deployment = reportDeployment(clusterType);
   return {
-    project: "", operator: "", deployment, details: true, directory: "/var/lib/ablestack/reports",
-    timeoutSeconds: "45", ccvmIp: "", masterHost: 0, sharedHostAccount: true, cockpit: account("root"),
-    hosts: Array.from({ length: defaultReportHostCount(deployment) }, (_, index) => reportHost(index)),
+    project: "ABLESTACK", operator: "", deployment, details: true, directory: "/var/lib/ablestack/reports",
+    timeoutSeconds: "45", ccvmIp: "", allowUntrustedTls: true, masterHost: 0, sharedHostAccount: true, cockpit: account("root"),
+    hosts: Array.from({ length: REPORT_HOST_COUNTS[deployment].initial }, (_, index) => reportHost(index)),
     services: {
       glue: { endpoint: endpoint("Glue"), account: account("ablestack") },
       mold: { endpoint: endpoint("Mold"), account: account("admin") },
-      wall: { endpoint: endpoint("Wall", "ccvm"), account: account("admin") },
+      wall: { endpoint: { ...endpoint("Wall", "ccvm"), settleSeconds: "4" }, account: account("admin") },
     },
     dashboards: {}, vmGroup: "", evidence: [],
   };
@@ -157,8 +165,13 @@ function directoryPath(value: string) {
   return path;
 }
 
-function checkedAccount(credential: ReportAccount, label: string): ReportAccount {
+function checkedAccount(credential: ReportAccount, label: string): ReportAccountConfig {
   const username = textValue(credential.username, label + " 사용자 이름");
+  if (credential.usePasswordEnv) {
+    const variable = credential.passwordEnv.trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(variable)) throw new Error(label + " 비밀번호 환경 변수 이름을 확인해 주세요.");
+    return { username, password_env: variable };
+  }
   if (!credential.password || credential.password === "CHANGE_ME") throw new Error(label + " 비밀번호를 입력해 주세요.");
   return { username, password: credential.password };
 }
@@ -175,6 +188,7 @@ function checkedEndpoint(kind: EndpointKind, source: ReportEndpoint, accountName
   const login = source.loginUrl.trim() && httpUrl(source.loginUrl, name + " 로그인 URL");
   if (login && login.origin !== base.origin) throw new Error(name + "의 로그인 URL은 접속 주소와 동일한 사이트여야 합니다.");
   const selectorEntries = Object.entries(source.selectors).filter(([, value]) => value.trim());
+  const settle = source.settleSeconds || (kind === "wall" ? "4" : "");
 
   return {
     name, account: accountName, allow_untrusted_tls: source.allowUntrustedTls,
@@ -186,7 +200,7 @@ function checkedEndpoint(kind: EndpointKind, source: ReportEndpoint, accountName
     ...(source.readyText.trim() ? { ready_text: textValue(source.readyText, name + " 표시 확인 문구") } : {}),
     ...(source.expectedRoute.trim() ? { expected_route: textValue(source.expectedRoute, name + " 확인 경로") } : {}),
     ...(selectorEntries.length ? { selectors: Object.fromEntries(selectorEntries.map(([key, value]) => [key, textValue(value, name + " 화면 선택자")])) } : {}),
-    ...(source.settleSeconds ? { settle_seconds: boundedNumber(source.settleSeconds, name + " 화면 안정 대기 시간", 0, 60, true) } : {}),
+    ...(settle ? { settle_seconds: boundedNumber(settle, name + " 화면 안정 대기 시간", 0, 60, true) } : {}),
     ...(source.timeoutSeconds ? { timeout_seconds: boundedNumber(source.timeoutSeconds, name + " 응답 제한 시간", 3, 300) } : {}),
   };
 }
@@ -205,17 +219,19 @@ function checkedEvidence(entry: ReportEvidence, index: number) {
 
 export function buildCaptureReport(draft: ReportDraft) {
   const output_directory = directoryPath(draft.directory);
-  const project = textValue(draft.project, "현장명", 50);
-  const operator = draft.operator.trim() ? textValue(draft.operator, "작업자", 50) : "";
+  const project = textValue(draft.project, "작업명", 50);
+  const operator = textValue(draft.operator, "작업자", 50);
   const timeout_seconds = boundedNumber(draft.timeoutSeconds, "기본 응답 제한 시간", 3, 300);
-  const minimum = draft.deployment === "hci" ? 0 : 1;
-  if (draft.hosts.length < minimum || draft.hosts.length > REPORT_HOST_LIMIT) {
-    throw new Error("Cube 호스트 수를 확인해 주세요.");
+  const { minimum, maximum } = REPORT_HOST_COUNTS[draft.deployment];
+  if (draft.deployment === "standalone" && draft.hosts.length !== 1) {
+    throw new Error("Standalone은 Cube 호스트 1대로 구성해야 합니다.");
   }
-  const accounts: Record<string, ReportAccount> = {};
+  if (draft.hosts.length < minimum) throw new Error("Cube 호스트는 최소 " + minimum + "대가 필요합니다.");
+  if (draft.hosts.length > maximum) throw new Error("Cube 호스트 수를 확인해 주세요.");
+  const accounts: Record<string, ReportAccountConfig> = {};
   if (draft.hosts.length > 0 && draft.sharedHostAccount) accounts.cockpit = checkedAccount(draft.cockpit, "Cube 공통");
   const hosts = draft.hosts.map((host, index) => {
-    const name = draft.sharedHostAccount ? "cockpit" : "cockpit_" + (index + 1);
+    const name = draft.sharedHostAccount || draft.hosts.length === 1 ? "cockpit" : "cockpit_" + (index + 1);
     if (!draft.sharedHostAccount) accounts[name] = checkedAccount(host.account, "Cube " + (index + 1));
     return checkedEndpoint("cockpit", host.endpoint, name);
   });
@@ -248,12 +264,21 @@ export function buildCaptureReport(draft: ReportDraft) {
   return {
     output_directory,
     config: {
-      project, deployment_type: draft.deployment, capture_details: draft.details, timeout_seconds,
+      project, operator, deployment_type: draft.deployment, capture_details: draft.details, timeout_seconds,
       accounts, hosts, services,
-      ...(operator ? { operator } : {}), ...(master ? { master_host: master.name } : {}),
+      ...(master ? { master_host: master.name } : {}),
       ...(ccvm ? { ccvm_ip: ccvm } : {}),
       ...(evidence.length ? { verification_evidence: evidence } : {}),
     },
+  };
+}
+
+export function buildExistingCaptureReport(directory: string, existingPath: string, operator: string) {
+  const config_path = textValue(existingPath, "호스트 site.json 경로");
+  if (!config_path.startsWith("/")) throw new Error("호스트 site.json의 절대 경로를 입력해 주세요.");
+  return {
+    output_directory: directoryPath(directory), config_path,
+    ...(operator.trim() ? { operator: textValue(operator, "작업자", 50) } : {}),
   };
 }
 
@@ -264,7 +289,9 @@ export interface CaptureReportResult {
   partial: boolean;
 }
 
-export async function generateCaptureReport(request: ReturnType<typeof buildCaptureReport>): Promise<CaptureReportResult> {
+export async function generateCaptureReport(
+  request: ReturnType<typeof buildCaptureReport> | ReturnType<typeof buildExistingCaptureReport>,
+): Promise<CaptureReportResult> {
   const process = cockpit.spawn(
     ["/usr/bin/python3", "/usr/share/cockpit/ablestack/python/report/capture_report_job.py"],
     { err: "ignore" },
