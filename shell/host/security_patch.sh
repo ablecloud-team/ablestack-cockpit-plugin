@@ -306,20 +306,19 @@ chgrp wheel /usr/bin/su
 chmod 4750 /usr/bin/su
 echo "/usr/bin/su 파일의 소유 그룹이 wheel로 변경되었고 권한이 설정되었습니다."
 
-# ablecloud 계정 보장(존재하면 속성만 보정)
-if id -u ablecloud >/dev/null 2>&1; then
-  # 쉘을 보정하고(필요 시), 홈 옮길 땐 -d/-m 조합 사용
-  usermod -s /bin/bash ablecloud
+# 기존 호스트와 게스트에서 사용하는 관리자 계정을 유지합니다.
+operator_account=ablecloud
+if id -u ablestack >/dev/null 2>&1; then
+  operator_account=ablestack
+fi
+if id -u "$operator_account" >/dev/null 2>&1; then
+  usermod -s /bin/bash "$operator_account"
 else
-  # 최초 생성: 홈 만들고 기본 쉘 지정
-  useradd -m -s /bin/bash ablecloud
+  useradd -m -s /bin/bash "$operator_account"
 fi
 
-# wheel 그룹 편성 보장(이미 포함이면 아무 것도 안 함)
-if id -nG ablecloud | tr ' ' '\n' | grep -qx wheel; then
-  :  # no-op
-else
-  usermod -aG wheel ablecloud
+if ! id -nG "$operator_account" | tr ' ' '\n' | grep -qx wheel; then
+  usermod -aG wheel "$operator_account"
 fi
 
 # /etc/pam.d/su 파일에서 auth required pam_wheel.so use_uid 줄의 주석 해제

@@ -71,8 +71,8 @@ $(document).ready(function(){
   $('#button-cancel-config-modal-gfs-storage-wizard-config').attr('disabled', false);
 
   // 루트 디스크
-  $('#form-select-cloud-vm-root-disk-size').text("500 GiB (THIN Provisioning)");
-  $('#span-cloud-vm-root-disk-size').text("500 GiB");
+  $('#form-select-cloud-vm-root-disk-size').text("650 GiB (THIN Provisioning)");
+  $('#span-cloud-vm-root-disk-size').text("650 GiB");
   // 첫번째 스텝에서 시작
   cur_step_wizard_gfs_config = "1";
 

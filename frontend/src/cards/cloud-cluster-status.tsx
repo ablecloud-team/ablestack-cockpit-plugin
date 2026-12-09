@@ -248,14 +248,14 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
 
       <CardBody>
         <InfoGrid>
-          <InfoItem label="클러스터 상태">
-              <DotStatus tone={statusMeta.color}>
-                {statusMeta.label}
-              </DotStatus>
+          <InfoItem label="클러스터 상태" full>
+            <DotStatus tone={statusMeta.color}>
+              {statusMeta.label}
+            </DotStatus>
           </InfoItem>
           <InfoItem label="노드 구성" full mono>{data.nodeStatus}</InfoItem>
           <InfoItem label="CCVM 실행 노드" mono>{data.executionNode}</InfoItem>
-          <InfoItem label="현재 DC" mono>{data.currentDc}</InfoItem>
+          <InfoItem label="클러스터 마스터 노드(DC)" mono>{data.currentDc}</InfoItem>
         </InfoGrid>
       </CardBody>
 

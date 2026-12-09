@@ -63,21 +63,68 @@ if [ "${os_type}" = "ablestack-hci" ]; then
   fi
 fi
 
-# resize partition
-progress '디스크 용량을 확장하고 NFS 스토리지를 구성합니다.'
+# CCVM storage
+progress 'CCVM 디스크를 확장하고 NFS와 Wall 저장소를 구성합니다.'
 sgdisk -e /dev/vda
 parted --script /dev/vda resizepart 3 100%
 pvresize /dev/vda3
-lvcreate rl -n nfs --extents 100%FREE
-mkfs.xfs /dev/rl/nfs
-mkdir -p /nfs
-echo  '/dev/mapper/rl-nfs /nfs                    xfs    defaults        0 0' >> /etc/fstab
-echo '/nfs *(rw,no_root_squash,async)' >> /etc/exports
+
+storage_volumes=('nfs 350' 'wall 150')
+required_mib=0
+for entry in "${storage_volumes[@]}"; do
+  read -r volume size_gib <<< "$entry"
+  if ! lvs "rl/$volume" >/dev/null 2>&1; then
+    required_mib=$((required_mib + size_gib * 1024))
+  fi
+done
+
+if ! LC_ALL=C vgs --noheadings --units m --nosuffix -o vg_free rl |
+     awk -v required="$required_mib" 'NF && $1 >= required { enough = 1 } END { exit !enough }'; then
+  progress '오류 원인: CCVM 디스크에 NFS 350 GiB와 Wall 150 GiB를 할당할 여유 공간이 부족합니다.'
+  exit 1
+fi
+
+for entry in "${storage_volumes[@]}"; do
+  read -r volume size_gib <<< "$entry"
+  device="/dev/rl/$volume"
+  target="/$volume"
+  if ! lvs "rl/$volume" >/dev/null 2>&1; then
+    lvcreate --name "$volume" --size "${size_gib}G" rl
+  fi
+
+  filesystem=$(blkid -p -s TYPE -o value "$device" || [ "$?" -eq 2 ])
+  case "$filesystem" in
+    '') mkfs.xfs "$device" ;;
+    xfs) ;;
+    *) progress "오류 원인: $device 파일시스템이 XFS가 아닙니다."; exit 1 ;;
+  esac
+
+  uuid=$(blkid -p -s UUID -o value "$device")
+  mkdir -p "$target"
+  if ! awk -v target="$target" '$1 !~ /^#/ && $2 == target { found = 1 }
+       END { exit !found }' /etc/fstab; then
+    printf 'UUID=%s %s xfs defaults 0 0\n' "$uuid" "$target" >> /etc/fstab
+  fi
+done
+
+systemctl daemon-reload
+for volume in nfs wall; do
+  target="/$volume"
+  if ! mountpoint -q "$target"; then
+    mount "$target"
+  fi
+  if ! findmnt --noheadings --mountpoint "$target" --source "/dev/rl/$volume" --types xfs >/dev/null; then
+    progress "오류 원인: $target 경로에 예상한 XFS 볼륨이 마운트되지 않았습니다."
+    exit 1
+  fi
+done
+
+mkdir -p /nfs/primary /nfs/secondary
+nfs_export='/nfs *(rw,no_root_squash,async)'
+if ! grep -Fqx -- "$nfs_export" /etc/exports; then
+  printf '%s\n' "$nfs_export" >> /etc/exports
+fi
 systemctl enable --now nfs-server.service
-
-mkdir -p /nfs/primary
-mkdir -p /nfs/secondary
-
 
 # 데이터베이스 초기화 및 구성
 progress '클라우드센터 데이터베이스를 초기화합니다.'

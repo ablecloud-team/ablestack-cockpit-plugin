@@ -19,6 +19,7 @@ imagename="localhost:15000/glue/daemon:Europa"
 hosts=$(cluster_host_lines | grep scvm | grep -v mngt | grep -v cn | awk '!seen[$1]++ {print $1}')
 scvms=$hosts
 allhosts=$(cluster_host_lines | grep -v mngt | grep -v cn | grep -v localhost | awk '!seen[$1]++ {print $1}')
+cephadm_user=ablestack-cephadm
 
 if grep -Eq '^[[:space:]]*fsid[[:space:]]*=' /etc/ceph/ceph.conf 2>/dev/null ||
    compgen -G '/var/lib/ceph/????????-????-????-????-????????????' >/dev/null; then
@@ -38,6 +39,36 @@ elif [ ! -s "$base/process.yml" ]; then
   exit 1
 fi
 PROCESS_EXPORTER
+done
+
+progress 'SCVM의 Glue 자동화용 SSH 계정을 확인합니다.'
+for host in $scvms; do
+  /usr/libexec/ablestack/node-remote "$host" /bin/bash -s -- "$cephadm_user" <<'CEPHADM_SSH'
+set -e
+account=$1
+# Support SCVMs deployed before their cloud-init seeds provided this account.
+test -s /root/.ssh/id_rsa.pub
+if ! id -u "$account" >/dev/null 2>&1; then
+  useradd -m -s /bin/bash "$account"
+fi
+home=$(getent passwd "$account" | cut -d: -f6)
+if [ ! -s "$home/.ssh/authorized_keys" ]; then
+  group=$(id -gn "$account")
+  install -d -m 0700 -o "$account" -g "$group" "$home/.ssh"
+  install -m 0600 -o "$account" -g "$group" /root/.ssh/id_rsa.pub "$home/.ssh/authorized_keys"
+  restorecon -R "$home/.ssh"
+fi
+if runuser -u "$account" -- sudo -n /usr/bin/true 2>/dev/null; then
+  exit 0
+fi
+rule=$(mktemp "/etc/sudoers.d/90-${account}.XXXXXX")
+trap 'rm -f -- "$rule"' EXIT
+printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$account" > "$rule"
+chmod 0440 "$rule"
+visudo -cf "$rule"
+mv -f -- "$rule" "/etc/sudoers.d/90-$account"
+runuser -u "$account" -- sudo -n /usr/bin/true
+CEPHADM_SSH
 done
 
 echo "[global]" > "$conffile"
@@ -69,6 +100,7 @@ cephadm --image "$image" bootstrap \
         --initial-dashboard-user ablestack \
         --initial-dashboard-password password \
         --ssl-dashboard-port 18443 \
+        --ssh-user "$cephadm_user" \
         --ssh-private-key /root/.ssh/id_rsa \
         --ssh-public-key /root/.ssh/id_rsa.pub \
         --no-minimize-config \
@@ -159,9 +191,10 @@ ceph mgr module enable dashboard
 
 ceph config set mon mon_warn_on_insecure_global_id_reclaim_allowed false
 
+progress 'Glue Exporter 서비스 배포를 요청합니다.'
 for service in ceph-exporter node-exporter
 do
-  progress "Glue 모니터링 서비스 배포를 요청합니다: $service"
+  printf 'Glue Exporter 서비스 배포 요청: %s\n' "$service"
   ceph orch apply "$service"
 done
 

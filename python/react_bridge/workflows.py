@@ -80,11 +80,15 @@ def wait_ready(a, target, timeout=1200):
             last_error = status
         except (OSError, RuntimeError) as error:
             last_error = str(error)
-        if time.monotonic() >= next_progress:
-            remaining = max(0, int(deadline - time.monotonic()))
-            emit(a, '가상머신 초기 설정 완료를 기다리고 있습니다. 남은 대기 시간: ' + str(remaining) +
-                 '초. 연결 상태와 cloud-init 진행 상태를 확인 중입니다.')
-            next_progress = time.monotonic() + 30
+        if next_progress is not None and time.monotonic() >= next_progress:
+            if target == 'ccvm-mngt':
+                emit(a, '클라우드센터 가상머신 초기 설정을 하는 중입니다.')
+                next_progress = None
+            else:
+                remaining = max(0, int(deadline - time.monotonic()))
+                emit(a, '가상머신 초기 설정 완료를 기다리고 있습니다. 남은 대기 시간: ' + str(remaining) +
+                     '초. 연결 상태와 cloud-init 진행 상태를 확인 중입니다.')
+                next_progress = time.monotonic() + 30
         time.sleep(3)
     raise RuntimeError(target + ' 초기 설정 완료를 기다리는 시간이 초과되었습니다. ' + last_error[-500:])
 

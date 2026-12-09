@@ -356,12 +356,16 @@ export default function CloudVmStatus({ pollingEnabled = true, readOnly = false,
         </InfoGrid>
 
         <UsageProgress
-          label="ROOT Disk 사용량"
+          label="ROOT 디스크 사용량"
           value={compactDiskUsage(data.rootDiskSize)}
         />
         <UsageProgress
-          label="세컨더리 Disk 사용량"
-          value={compactDiskUsage(data.secondaryDiskSize)}
+          label="NFS 디스크 사용량"
+          value={compactDiskUsage(data.nfsDiskSize)}
+        />
+        <UsageProgress
+          label="Wall 디스크 사용량"
+          value={compactDiskUsage(data.wallDiskSize)}
         />
 
         <CardDivider />

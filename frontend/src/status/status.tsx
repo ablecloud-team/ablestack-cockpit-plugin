@@ -128,9 +128,8 @@ export default function StatusPage() {
             }
         } catch (error) {
             if (request !== actionRequest.current) return;
-            setActionNotice(
-                error instanceof Error ? error.message : `${title} 주소 조회에 실패했습니다.`
-            );
+            const message = error instanceof Error ? error.message : `${title} 주소 조회에 실패했습니다.`;
+            setActionNotice(option === "cloudCenter" ? message.replace(/\s*\n\s*/g, " ") : message);
         }
     };
 

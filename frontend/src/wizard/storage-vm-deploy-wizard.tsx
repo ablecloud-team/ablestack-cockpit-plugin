@@ -1443,23 +1443,26 @@ export default function StorageVmDeployWizardModal({
                 <Content component="p">현재 호스트에 새 스토리지센터 VM이 배포되었습니다.</Content>
               ) : (
                 <>
+                  <Content component="p">스토리지 가상머신을 배포 완료하였습니다.</Content>
                   <Content component="p">
-                    스토리지 가상머신을 배포 완료하였습니다. 다음의 내용을 참고하여 배포된 스토리지 가상머신을 이용해
-                    스토리지 클러스터를 구성해야 합니다.
+                    다음의 내용을 참고하여 배포된 스토리지 가상머신을 이용해 스토리지 클러스터를 구성해야 합니다.
                   </Content>
                   <Content component="ul">
-                    <Content component="li">모든 호스트에 스토리지센터 가상머신을 배포 완료 했는지 확인합니다.</Content>
-                    <Content component="li">스토리지센터 접속 방법: https://ip:9090</Content>
-                    <Content component="li">스토리지센터에 접속하여 스토리지 클러스터를 구성하십시오.</Content>
-                  </Content>
-                  <Content component="p">
-                    {isAdditionalHost
-                      ? "신규 SCVM 배포가 완료되었습니다. 스토리지센터에서 기존 Glue 클러스터에 호스트를 추가하십시오."
-                      : "초기 SCVM 배포가 완료되었습니다. 스토리지센터 구성 단계에서 Glue 클러스터를 구성하십시오."}
+                    <Content component="li">모든 호스트에 스토리지센터 가상머신 배포 확인</Content>
+                    <Content component="li">스토리지센터 구성하기</Content>
+                    <Content component="li">스토리지센터 대시보드 접속</Content>
+                    <Content component="li">스토리지 디바이스 및 스토리지 풀 생성</Content>
                   </Content>
                 </>
               )}
-              <Content component="p">마법사를 종료하려면 화면 상단의 닫기 버튼을 클릭하십시오.</Content>
+              {(!missingOnly || isAdditionalHost) && (
+                <>
+                  <Content component="p">
+                    호스트 추가 구성의 스토리지센터 가상머신을 배포한 경우 Glue 대시보드에 접속하여 호스트를 추가합니다.
+                  </Content>
+                  <Content component="p">위 작업은 ABLESTACK 구성 마법사 및 스토리지센터 대시보드에서 진행합니다.</Content>
+                </>
+              )}
             </Content>
           </div>
         </WizardStep>

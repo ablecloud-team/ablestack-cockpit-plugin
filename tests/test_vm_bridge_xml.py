@@ -197,6 +197,8 @@ class VmBridgeXmlTests(unittest.TestCase):
         root = self.render("scvm")
         self.assertEqual([source.get("bridge") for source in root.findall("./devices/interface/source")],
                          ["bridge0", "storage0", "replication0"])
+        self.assertEqual([address.get("slot") for address in root.findall("./devices/interface/address")],
+                         ["0x14", "0x15", "0x16"])
         self.assertFalse(root.findall(".//filterref"))
         self.assertEqual(root.find("./devices/disk[@device='lun']/source").get("dev"), "/dev/fixture-lun")
         self.assertEqual(root.find("./devices/disk[@device='cdrom']/source").get("file"),
@@ -256,8 +258,11 @@ class VmBridgeXmlTests(unittest.TestCase):
     def test_scvm_pci_passthrough_does_not_turn_into_bridge_interfaces(self):
         root = self.render("scvm", storage_traffic_network_type="nic_passthrough")
         self.assertEqual(len(root.findall("./devices/interface")), 1)
+        self.assertEqual(root.find("./devices/interface/address").get("slot"), "0x14")
         self.assertEqual([address.get("bus") for address in root.findall("./devices/hostdev/source/address")],
                          ["0x41", "0x42"])
+        self.assertEqual([address.get("slot") for address in root.findall("./devices/hostdev/address")],
+                         ["0x15", "0x16"])
         self.assertFalse(root.findall(".//filterref"))
 
     def test_raid_pins_all_32_vcpus_to_the_storage_controller_node(self):

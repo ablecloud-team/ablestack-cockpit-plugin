@@ -464,6 +464,19 @@ class OperationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '초과'):
                 workflows.wait_ready(a, 'scvm-mngt', timeout=10)
 
+    def test_ccvm_wait_reports_initial_setup_once_while_polling(self):
+        a = adapter()
+        a.tool.side_effect = [
+            OSError('connection unavailable'),
+            {'code': 200, 'val': ['status: running']},
+            {'code': 200, 'val': ['status: done']},
+        ]
+        with patch.object(workflows.time, 'monotonic', side_effect=(0, 1, 2, 35, 68)), \
+                patch.object(workflows.time, 'sleep') as sleep, patch.object(workflows, 'emit') as emit:
+            self.assertEqual(workflows.wait_ready(a, 'ccvm-mngt'), {'code': 200})
+        emit.assert_called_once_with(a, '클라우드센터 가상머신 초기 설정을 하는 중입니다.')
+        self.assertEqual(sleep.call_count, 2)
+
 
 class ProgressTests(unittest.TestCase):
     def setUp(self):

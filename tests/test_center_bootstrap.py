@@ -327,6 +327,30 @@ sys.exit(1 if failed else 0)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('오류 원인:', result.stdout)
 
+    def test_glue_bootstrap_uses_the_key_only_cephadm_account(self):
+        source = (REPO / 'shell/host/scvm_bootstrap.sh').read_text()
+        cephadm_account = next(line for line in source.splitlines() if line.startswith('cephadm_user='))
+        start = source.index('cephadm --image ')
+        stop = source.index('\nprogress ', start)
+        fixture = """
+cephadm() {
+  while [ "$#" -gt 1 ]; do
+    if [ "$1" = "--ssh-user" ]; then
+      test "$2" = "ablestack-cephadm"
+      return
+    fi
+    shift
+  done
+  return 1
+}
+cluster_host_lines() {
+  printf '%s\n' '192.0.2.21 scvm' '198.51.100.21 cn-scvm'
+}
+image=fixture
+conffile=fixture
+"""
+        subprocess.run(['bash', '-c', fixture + cephadm_account + '\n' + source[start:stop]], check=True)
+
     def test_progress_filter_handles_split_utf8_and_unterminated_lines_without_exposing_raw_output(self):
         logfile, output = io.BytesIO(), io.StringIO()
         stream = bootstrap.ProgressStream(logfile)

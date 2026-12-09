@@ -136,6 +136,28 @@ try {
     }
     await page.goto(origin + '/index.html');
     await page.waitForFunction((count) => document.querySelectorAll('.ct-status-card').length === count, expectedCards);
+    assert.ok(await page.locator('.ct-status-card').evaluateAll((cards) => cards.every((card) => {
+      const items = [...card.querySelectorAll('.ct-status-card__info-grid > .ct-status-card__info-item')];
+      return items.length > 0 && items.every((item) => getComputedStyle(item).borderTopWidth === '1px');
+    })), 'each status card groups information into bordered boxes');
+    if (product === 'filesystem' || product === 'ablestack-vm') {
+      const mounts = page.locator('.ct-status-card__mount-capacity-list');
+      await mounts.getByText('마운트별 용량', { exact: true }).waitFor();
+      assert.equal(await mounts.evaluate((list) => list.closest('.ct-status-card__info-item') !== null), false);
+    }
+    if (product === 'hci') {
+      const cloudVm = page.locator('.ct-status-card').filter({ hasText: '클라우드센터 가상머신 상태' });
+      const diskRows = cloudVm.locator('.ct-status-card__progress');
+      await diskRows.getByText('12G 사용 / 138G 가능 / 전체 150G (8%)', { exact: true }).waitFor();
+      assert.deepEqual(await diskRows.locator('.ct-status-card__info-label').allTextContents(),
+        ['ROOT 디스크 사용량', 'NFS 디스크 사용량', 'Wall 디스크 사용량']);
+      const storageVm = page.locator('.ct-status-card').filter({ hasText: '스토리지센터 가상머신 상태' });
+      await storageVm.getByText('ROOT 디스크 사용량', { exact: true }).waitFor();
+      const hostCluster = page.locator('.ct-status-card').filter({ hasText: '호스트 클러스터 상태' });
+      const hostInfo = hostCluster.locator('.ct-status-card__info-grid > .ct-status-card__info-item');
+      assert.deepEqual(await hostInfo.locator('.ct-status-card__info-label').allTextContents(),
+        ['클러스터 상태', '노드 구성', 'CCVM 실행 노드', '클러스터 마스터 노드(DC)']);
+    }
     assert.equal(await page.getByRole('button', { name: '카드 메뉴 열기' }).count(), product === 'scvm' ? 0 : expectedCards, 'host status card operation menus are available');
     await page.getByRole('button', { name: '라이선스 관리', exact: true }).click();
     await page.getByText('라이선스가 등록되어 있습니다.', { exact: true }).waitFor();
@@ -167,6 +189,11 @@ try {
       assert.deepEqual(await shortcuts.getByRole('button').allTextContents(),
         ['hci', 'filesystem'].includes(product) ? ['스토리지센터', '클라우드센터', '모니터링센터'] :
           ['클라우드센터', '모니터링센터']);
+      assert.ok(await shortcuts.getByRole('button').evaluateAll((buttons) => buttons.every((button) => {
+        const bounds = button.getBoundingClientRect();
+        const text = button.querySelector('.pf-v6-c-button__text').getBoundingClientRect();
+        return Math.abs((bounds.top + bounds.bottom - text.top - text.bottom) / 2) < 1;
+      })), 'shortcut labels are vertically centered');
       const clusterStatus = overview.locator('.ct-deploy-ribbon__cluster-status');
       assert.deepEqual(await clusterStatus.locator('dd').allTextContents(),
         ['hci', 'filesystem'].includes(product) ? ['Health OK', 'Health OK', 'Running', 'Running'] :
@@ -1379,6 +1406,8 @@ try {
       const card = page.locator('.ct-status-card').filter({ hasText: '클라우드센터 가상머신 상태' });
       await card.getByText('미배포', {exact: true}).waitFor();
       await card.getByText('클라우드센터 가상머신이 배포되지 않았습니다.', {exact: true}).waitFor();
+      const storageTitle = page.locator('.ct-status-card__title-main').getByText('스토리지센터 클러스터 상태', {exact: true});
+      const titleFontSize = await storageTitle.evaluate(node => getComputedStyle(node).fontSize);
       await page.evaluate(() => {
         const response = structuredClone(window.__responses['/api/v1/cube/deploy/status']);
         response.data.os_type = '';
@@ -1421,7 +1450,7 @@ try {
       await page.getByText('라이선스가 등록되어 있습니다.', {exact: true}).waitFor();
       await page.getByRole('button', {name: '취소', exact: true}).click();
       await page.locator('.ct-license-management-modal').waitFor({state: 'hidden'});
-      const connectionError = '클라우드센터에 정상적으로 연결되지 않습니다.\n클라우드센터 서비스 상태를 확인하거나, 잠시 후에 다시 시도해주십시오.';
+      const connectionError = '클라우드센터 웹 서비스에 연결할 수 없습니다.\n클라우드센터 서비스 상태를 확인하거나 잠시 후 다시 시도해 주세요.';
       await page.evaluate((message) => {
         window.__centerPopupUrls = [];
         window.open = (url) => {
@@ -1429,14 +1458,24 @@ try {
           return window.__blockCenterPopup ? null : { opener: window };
         };
         window.__responses['/api/v1/cube/url?option=cloudCenter'] = {
-          code: 500, bridge_error: true, message: message.replace('\n', ' <br>'),
+          code: 500, bridge_error: true, message,
         };
       }, connectionError);
       const connect = page.getByRole('button', {name: '클라우드센터', exact: true});
       await connect.click();
       const connectionNotice = page.locator('.ct-status-action-notice');
-      await connectionNotice.getByText('클라우드센터에 정상적으로 연결되지 않습니다.', {exact: false}).waitFor();
-      assert.equal(await connectionNotice.innerText(), connectionError, 'the connection error renders on two lines');
+      await connectionNotice.getByText(connectionError.replace('\n', ' '), {exact: true}).waitFor();
+      assert.equal(await connectionNotice.innerText(), connectionError.replace('\n', ' '));
+      assert.deepEqual(await connectionNotice.evaluate(node => {
+        const styles = getComputedStyle(node);
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return {fontSize: styles.fontSize, alignment: styles.textAlign, lines: range.getClientRects().length};
+      }), {fontSize: titleFontSize, alignment: 'center', lines: 1});
+      await assertReadable(connectionNotice, 'cloud-center connection warning');
+      await page.setViewportSize({width: 390, height: 844});
+      assert.equal(await connectionNotice.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+      await page.setViewportSize({width: 1440, height: 1100});
       assert.deepEqual(await page.evaluate(() => window.__centerPopupUrls), [], 'unavailable services do not open a popup');
       const cloudCenterUrl = 'https://192.0.2.30:18443/';
       await page.evaluate((url) => {

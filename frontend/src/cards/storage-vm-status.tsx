@@ -263,7 +263,7 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
         </InfoGrid>
 
         <UsageProgress
-          label="ROOT Disk 사용량"
+          label="ROOT 디스크 사용량"
           value={compactDiskUsage(data.rootDiskSize)}
         />
 

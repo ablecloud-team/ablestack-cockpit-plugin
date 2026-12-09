@@ -534,8 +534,13 @@ def create_ccvm_cluster(gfs_name, mount_point, cluster_name, list_ips):
                  ['cp', pluginpath + '/tools/vmconfig/ccvm/ccvm.xml', mount_point + '/ccvm.xml'])
         image_path = mount_point + '/ccvm.qcow2'
         if not os.path.isfile(image_path):
-            copy_image('/var/lib/libvirt/images/ablestack-template.qcow2', image_path, 'CCVM 이미지 GFS2 복사')
-            run_step('CCVM 가상디스크 크기를 350 GiB 확장합니다.', ['qemu-img', 'resize', image_path, '+350G'])
+            # Expose the disk to PCS only after both the copy and resize succeed.
+            with tempfile.TemporaryDirectory(prefix='.ccvm-', dir=mount_point) as staging:
+                staged_image = os.path.join(staging, 'ccvm.qcow2')
+                copy_image('/var/lib/libvirt/images/ablestack-template.qcow2', staged_image, 'CCVM 이미지 GFS2 복사')
+                run_step('CCVM 가상디스크 크기를 500 GiB 확장합니다.',
+                         ['qemu-img', 'resize', staged_image, '+500G'])
+                os.link(staged_image, image_path)
         else:
             progress('공유 볼륨에 기존 CCVM 이미지가 있어 복사를 건너뜁니다. 고가용성 리소스 등록을 진행합니다.')
         config_path = f"{mount_point}/ccvm.xml"

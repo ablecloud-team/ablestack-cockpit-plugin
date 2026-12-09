@@ -241,7 +241,7 @@
                       </div>
                       <div class="pf-v6-c-form__group-label">
                         <label class="pf-v6-c-form__label" id="form-select-cloud-vm-root-disk" name="form-select-cloud-vm-root-disk" style="width:40%">
-                          <span class="pf-v6-c-form__label-text" id="form-select-cloud-vm-root-disk-size">500 GiB (THIN Provisioning)</span>
+                          <span class="pf-v6-c-form__label-text" id="form-select-cloud-vm-root-disk-size">650 GiB (THIN Provisioning)</span>
                         </label>
                       </div>
                     </div>
@@ -261,7 +261,7 @@
                       가상머신이 컨트롤 할 호스트의 수가 10개 미만이면 8 vCore를, 그 이상이면 16 vCore를 선택하십시오.
                       메모리는 컨트롤할 호스트의 수가 10개 미만이면 16GiB를, 10 ~ 20개 이면 32GiB를, 21개 이상이면 64GiB를 선택해야 합니다.
                     </p>
-                    <p>ROOT Disk의 크기는 150GiB를 디스크가 Thin Provisioning 방식으로 제공됩니다. </p>
+                    <p>ROOT Disk는 650 GiB이며 Thin Provisioning 방식으로 제공됩니다.</p>
                   </div>
                 </div>
               </div>
@@ -642,7 +642,7 @@
                         </dt>
                         <dd class="pf-v6-c-description-list__description">
                           <div class="pf-v6-c-description-list__text">
-                            <span id="span-cloud-vm-root-disk-size">150 GiB</span>
+                            <span id="span-cloud-vm-root-disk-size">650 GiB</span>
                           </div>
                         </dd>
                       </div>
@@ -847,15 +847,16 @@
             <div class="pf-v6-c-wizard__main-body" id="div-modal-wizard-cloud-vm-finish">
               <div class="pf-v6-c-content">
                 <p>
-                  클라우드센터 VM의 배포를 완료했습니다. 가상머신이 배포되면 다음의 작업을 수행해야 합니다.
+                  클라우드센터 가상머신 배포를 완료했습니다. 다음의 작업을 수행해야 합니다.
                 </p>
                 <ul>
-                  <li>클라우드센터 VM의 웹관리콘솔에 접속</li>
-                  <li>ABLESTACK에 대한 클라우드 Zone 구성</li>
-                  <li>가상머신 생성을 위한 각종 정책 준비</li>
+                  <li>클라우드센터 구성하기</li>
+                  <li>클라우드센터 관리 페이지 접속</li>
+                  <li>ABLESTACK 클라우드 Zone 구성</li>
+                  <li>가상머신 생성 등의 서비스를 위한 각종 정책 준비</li>
                 </ul>
                 <p>
-                  위의 모든 작업은 클라우드센터 VM의 웹 관리콘솔을 이용해 진행합니다.
+                  위 작업은 ABLESTACK 구성 마법사 및 클라우드센터 관리 페이지에서 진행합니다.
                 </p>
               </div>
             </div>

@@ -66,7 +66,7 @@ def define_and_start_ccvm():
     ccvm_file = "/mnt/glue/ccvm.qcow2"
     cmds = [
         ('CCVM 가상머신 설정 파일을 저장합니다.', ['cp', old_xml_path, new_xml_path]),
-        ('CCVM 가상디스크 크기를 350 GiB 확장합니다.', ['qemu-img', 'resize', ccvm_file, '+350G']),
+        ('CCVM 가상디스크 크기를 500 GiB 확장합니다.', ['qemu-img', 'resize', ccvm_file, '+500G']),
         ('로컬 CCVM 가상머신을 등록합니다.', ['virsh', 'define', '--file', new_xml_path]),
         ('호스트 부팅 시 CCVM이 자동으로 시작되도록 설정합니다.', ['virsh', 'autostart', 'ccvm']),
         ('CCVM 가상머신을 시작합니다.', ['virsh', 'start', 'ccvm']),
