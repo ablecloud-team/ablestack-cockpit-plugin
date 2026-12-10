@@ -19,6 +19,57 @@ imagename="localhost:15000/glue/daemon:Europa"
 hosts=$(cluster_host_lines | grep scvm | grep -v mngt | grep -v cn | awk '!seen[$1]++ {print $1}')
 scvms=$hosts
 allhosts=$(cluster_host_lines | grep -v mngt | grep -v cn | grep -v localhost | awk '!seen[$1]++ {print $1}')
+cephadm_user=ablestack-cephadm
+
+if grep -Eq '^[[:space:]]*fsid[[:space:]]*=' /etc/ceph/ceph.conf 2>/dev/null ||
+   compgen -G '/var/lib/ceph/????????-????-????-????-????????????' >/dev/null; then
+  progress '오류 원인: 기존 Glue 클러스터 설정이 발견되었습니다. 다시 구성에서 삭제 대상을 확인해 주세요.'
+  exit 1
+fi
+
+progress 'SCVM의 프로세스 모니터링 설정을 확인합니다.'
+for host in $scvms; do
+  /usr/libexec/ablestack/node-remote "$host" /bin/bash -s <<'PROCESS_EXPORTER'
+set -e
+base=/usr/share/ablestack/ablestack-wall/process-exporter
+if [ -s "$base/scvm_process.yml" ]; then
+  cp -p -- "$base/scvm_process.yml" "$base/process.yml"
+elif [ ! -s "$base/process.yml" ]; then
+  printf '[ABLESTACK-PROGRESS] 오류 원인: %s의 process-exporter 설정 파일(scvm_process.yml, process.yml)이 없습니다.\n' "$(hostname)"
+  exit 1
+fi
+PROCESS_EXPORTER
+done
+
+progress 'SCVM의 Glue 자동화용 SSH 계정을 확인합니다.'
+for host in $scvms; do
+  /usr/libexec/ablestack/node-remote "$host" /bin/bash -s -- "$cephadm_user" <<'CEPHADM_SSH'
+set -e
+account=$1
+# Support SCVMs deployed before their cloud-init seeds provided this account.
+test -s /root/.ssh/id_rsa.pub
+if ! id -u "$account" >/dev/null 2>&1; then
+  useradd -m -s /bin/bash "$account"
+fi
+home=$(getent passwd "$account" | cut -d: -f6)
+if [ ! -s "$home/.ssh/authorized_keys" ]; then
+  group=$(id -gn "$account")
+  install -d -m 0700 -o "$account" -g "$group" "$home/.ssh"
+  install -m 0600 -o "$account" -g "$group" /root/.ssh/id_rsa.pub "$home/.ssh/authorized_keys"
+  restorecon -R "$home/.ssh"
+fi
+if runuser -u "$account" -- sudo -n /usr/bin/true 2>/dev/null; then
+  exit 0
+fi
+rule=$(mktemp "/etc/sudoers.d/90-${account}.XXXXXX")
+trap 'rm -f -- "$rule"' EXIT
+printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$account" > "$rule"
+chmod 0440 "$rule"
+visudo -cf "$rule"
+mv -f -- "$rule" "/etc/sudoers.d/90-$account"
+runuser -u "$account" -- sudo -n /usr/bin/true
+CEPHADM_SSH
+done
 
 echo "[global]" > "$conffile"
 echo -n -e "\tmon_host = " >> "$conffile"
@@ -46,9 +97,10 @@ podman start registry
 image=$(/bin/podman inspect --format {{.ID}},{{.RepoDigests}} $imagename | cut -d "," -f 2 | sed 's/\[//' | sed 's/]//' )
 progress 'Glue 클러스터를 초기화합니다. 모니터·관리자·대시보드 서비스를 배포합니다.'
 cephadm --image "$image" bootstrap \
-        --initial-dashboard-user admin \
+        --initial-dashboard-user ablestack \
         --initial-dashboard-password password \
         --ssl-dashboard-port 18443 \
+        --ssh-user "$cephadm_user" \
         --ssh-private-key /root/.ssh/id_rsa \
         --ssh-public-key /root/.ssh/id_rsa.pub \
         --no-minimize-config \
@@ -139,9 +191,10 @@ ceph mgr module enable dashboard
 
 ceph config set mon mon_warn_on_insecure_global_id_reclaim_allowed false
 
+progress 'Glue Exporter 서비스 배포를 요청합니다.'
 for service in ceph-exporter node-exporter
 do
-  progress "Glue 모니터링 서비스 배포를 요청합니다: $service"
+  printf 'Glue Exporter 서비스 배포 요청: %s\n' "$service"
   ceph orch apply "$service"
 done
 
@@ -151,13 +204,11 @@ do
   ceph orch apply "$service" --placement="1 scvm1"
 done
 
-progress '호스트 모니터링 및 스토리지 API 서비스를 시작합니다.'
+progress '호스트 모니터링 서비스를 시작합니다.'
 for host in $hosts
 do
-  /usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no $host /usr/bin/mv -f /usr/share/ablestack/ablestack-wall/process-exporter/scvm_process.yml /usr/share/ablestack/ablestack-wall/process-exporter/process.yml
   /usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no $host systemctl enable --now node-exporter
   /usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no $host systemctl enable --now process-exporter
-  /usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no $host systemctl enable --now glue-api.service
 done
 
 progress '스토리지센터 구성이 완료되었습니다.'

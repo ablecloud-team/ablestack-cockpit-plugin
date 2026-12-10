@@ -1,0 +1,27 @@
+.ct-capture-report__fields {
+  display: grid;
+  gap: 20px;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ct-capture-report__section {
+  display: grid;
+  gap: 12px;
+}
+
+.ct-capture-report__details {
+  padding: 10px 14px;
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 6px;
+}
+
+.ct-capture-report__details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ct-capture-report__details[open] > :not(summary) {
+  margin-block-start: 12px;
+}

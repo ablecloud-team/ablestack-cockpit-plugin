@@ -8,6 +8,8 @@ export interface StorageClusterStatusData {
   gatewayStatus: string;
   daemonStatus: string;
   storagePools: string;
+  poolCapacities: StoragePoolCapacity[];
+  replicaSize: number | null;
   storageCapacity: string;
   storageTotalCapacity: string;
   storageUsableCapacity: string;
@@ -16,6 +18,24 @@ export interface StorageClusterStatusData {
   storageUsagePercentage: string;
   maintenanceStatus: boolean;
   healthChecks: StorageClusterHealthCheck[];
+}
+
+export interface StoragePoolCapacity {
+  name: string;
+  protection: string;
+  stored: string;
+  available: string;
+}
+
+interface PoolCapacityResponse {
+  name: string;
+  crush_rule?: number;
+  replica_size?: number;
+  erasure_coded?: boolean;
+  ec_k?: string | number;
+  ec_m?: string | number;
+  stored_bytes?: number;
+  max_avail_bytes?: number;
 }
 
 export interface StorageClusterHealthCheck {
@@ -55,6 +75,7 @@ interface GlueClusterStatusResponse {
   mgr?: string;
   mgr_cnt?: number | string;
   pools?: number | string;
+  pool_capacities?: PoolCapacityResponse[];
   avail?: string;
   size?: string;
   total?: string;
@@ -68,11 +89,10 @@ interface GlueClusterStatusResponse {
   usage_percentage?: string;
   replica_size?: number | string;
   replication_size?: number | string;
-  pool_size?: number | string;
-  rbd_replica_size?: number | string;
   total_bytes?: number | string;
   total_capacity_bytes?: number | string;
   total_avail_bytes?: number | string;
+  total_used_raw_bytes?: number | string;
   usable_total_bytes?: number | string;
   usable_bytes?: number | string;
   usable_capacity_bytes?: number | string;
@@ -127,6 +147,8 @@ export const STORAGE_CLUSTER_STATUS_FALLBACK: StorageClusterStatusData = {
   gatewayStatus: "N/A",
   daemonStatus: "N/A",
   storagePools: "N/A",
+  poolCapacities: [],
+  replicaSize: null,
   storageCapacity: "N/A",
   storageTotalCapacity: "N/A",
   storageUsableCapacity: "N/A",
@@ -155,8 +177,6 @@ const BINARY_SIZE_UNITS: Record<string, number> = {
   PB: 1024 ** 5,
   PIB: 1024 ** 5,
 };
-
-const DEFAULT_STORAGE_REPLICA_SIZE = 2;
 
 function normalizeValue(value: number | string | undefined): string | null {
   if (value === undefined || value === null) {
@@ -225,6 +245,7 @@ function formatBytes(bytes: number): string {
     { label: "GiB", value: 1024 ** 3 },
     { label: "MiB", value: 1024 ** 2 },
     { label: "KiB", value: 1024 },
+    { label: "B", value: 1 },
   ];
   const selectedUnit = units.find((unit) => bytes >= unit.value) ?? units[units.length - 1];
   const unitValue = bytes / selectedUnit.value;
@@ -326,18 +347,45 @@ function storageRawTotalBytes(response: GlueClusterStatusResponse): number | nul
     : null;
 }
 
-function storageReplicaSize(response: GlueClusterStatusResponse): number {
-  const record = response as Record<string, unknown>;
-  const rawValue = [
-    "replica_size",
-    "replication_size",
-    "pool_size",
-    "rbd_replica_size",
-  ]
-    .map((key) => Number(record[key]))
-    .find((value) => Number.isFinite(value) && value > 0);
+function replicaCount(value: number | string | undefined): number | null {
+  const count = normalizeNumber(value);
+  return count !== null && Number.isInteger(count) && count > 0 ? count : null;
+}
 
-  return rawValue ?? DEFAULT_STORAGE_REPLICA_SIZE;
+function storageReplicaSize(response: GlueClusterStatusResponse): number | null {
+  if (!response.pool_capacities) {
+    return replicaCount(response.replica_size ?? response.replication_size);
+  }
+
+  const dataPools = response.pool_capacities.filter((pool) => pool.name !== ".mgr");
+  const firstPool = dataPools[0];
+  const size = replicaCount(firstPool?.replica_size);
+  if (size === null || !firstPool || (dataPools.length > 1 && !Number.isInteger(firstPool.crush_rule))) {
+    return null;
+  }
+
+  return dataPools.every((pool) => replicaCount(pool.replica_size) === size && pool.crush_rule === firstPool.crush_rule)
+    ? size
+    : null;
+}
+
+function formatPoolProtection(pool: PoolCapacityResponse): string {
+  const replicas = replicaCount(pool.replica_size);
+  if (replicas !== null) return `Replica ${replicas}`;
+  if (!pool.erasure_coded) return "N/A";
+
+  const k = replicaCount(pool.ec_k);
+  const m = replicaCount(pool.ec_m);
+  return k !== null && m !== null ? `EC ${k}+${m}` : "EC";
+}
+
+function formatPoolCapacity(pool: PoolCapacityResponse): StoragePoolCapacity {
+  return {
+    name: pool.name,
+    protection: formatPoolProtection(pool),
+    stored: normalizeBytesValue(pool.stored_bytes) ?? "N/A",
+    available: normalizeBytesValue(pool.max_avail_bytes) ?? "N/A",
+  };
 }
 
 function uniqueValues(values: string[]): string[] {
@@ -434,17 +482,6 @@ function formatUsagePercentage(usagePercentage: string | undefined): string | nu
     : `${normalizedUsagePercentage} %`;
 }
 
-function formatStorageCapacity(response: GlueClusterStatusResponse): string {
-  const total = formatStorageTotalCapacity(response);
-  const available = formatStorageUsableCapacity(response);
-  const used = formatStorageUsedCapacity(response);
-  const usagePercentage = formatUsagePercentage(response.usage_percentage);
-
-  return total && available && used && usagePercentage
-    ? `전체 ${total} 중 ${used} 사용 중 (Usable ${available} / 사용률 ${usagePercentage})`
-    : "N/A";
-}
-
 function formatStorageTotalCapacity(response: GlueClusterStatusResponse): string {
   const explicitTotal = readCapacityValue(
     response,
@@ -452,54 +489,17 @@ function formatStorageTotalCapacity(response: GlueClusterStatusResponse): string
     ["total_bytes", "total_capacity_bytes"]
   );
 
-  if (explicitTotal) {
-    return explicitTotal;
-  }
+  if (explicitTotal) return explicitTotal;
 
   const totalBytes = storageRawTotalBytes(response);
-
-  return totalBytes !== null
-    ? formatBytes(totalBytes)
-    : "N/A";
+  return totalBytes !== null ? formatBytes(totalBytes) : "N/A";
 }
 
-function formatStorageUsableCapacity(response: GlueClusterStatusResponse): string {
-  const explicitUsable = readCapacityValue(
-    response,
-    ["usable_total", "usable_total_capacity", "usable", "usable_capacity"],
-    ["usable_total_bytes", "usable_bytes", "usable_capacity_bytes"]
-  );
-
-  if (explicitUsable) {
-    return explicitUsable;
-  }
+function formatStorageUsableCapacity(response: GlueClusterStatusResponse, replicas: number | null): string {
+  if (replicas === null) return "N/A";
 
   const totalBytes = storageRawTotalBytes(response);
-  const replicaSize = storageReplicaSize(response);
-
-  return totalBytes !== null
-    ? `${formatBytes(totalBytes / replicaSize)} (${replicaSize}복제 기준)`
-    : "N/A";
-}
-
-function formatStorageUsedCapacity(response: GlueClusterStatusResponse): string {
-  const usedBytes = parseBinarySizeBytes(normalizeValue(response.used));
-
-  if (usedBytes === null) {
-    return "N/A";
-  }
-
-  return formatBytes(usedBytes / storageReplicaSize(response));
-}
-
-function formatStorageAvailableCapacity(response: GlueClusterStatusResponse): string {
-  const availableBytes = parseBinarySizeBytes(normalizeValue(response.avail));
-
-  if (availableBytes === null) {
-    return "N/A";
-  }
-
-  return formatBytes(availableBytes / storageReplicaSize(response));
+  return totalBytes !== null ? formatBytes(totalBytes / replicas) : "N/A";
 }
 
 function formatHealthCheckDetail(detail: GlueHealthCheckDetail | string): string | null {
@@ -544,18 +544,30 @@ function formatHealthChecks(
 }
 
 function mapGlueClusterStatus(response: GlueClusterStatusResponse): StorageClusterStatusData {
+  const replicaSize = storageReplicaSize(response);
+  const divisor = replicaSize ?? 1;
+  const usedBytes = normalizeBytesNumber(response.total_used_raw_bytes) ?? parseBinarySizeBytes(normalizeValue(response.used));
+  const availableBytes = normalizeBytesNumber(response.total_avail_bytes) ?? parseBinarySizeBytes(normalizeValue(response.avail));
+  const total = formatStorageTotalCapacity(response);
+  const usable = formatStorageUsableCapacity(response, replicaSize);
+  const used = usedBytes !== null ? formatBytes(usedBytes / divisor) : "N/A";
+  const available = availableBytes !== null ? formatBytes(availableBytes / divisor) : "N/A";
+  const usagePercentage = formatUsagePercentage(response.usage_percentage) ?? "N/A";
+
   return {
     clusterStatus: response.cluster_status ?? response.json_raw?.health?.status ?? "N/A",
     diskStatus: formatDiskStatus(response),
     gatewayStatus: formatGatewayStatus(response),
     daemonStatus: formatDaemonStatus(response),
     storagePools: formatStoragePools(response.pools),
-    storageCapacity: formatStorageCapacity(response),
-    storageTotalCapacity: formatStorageTotalCapacity(response),
-    storageUsableCapacity: formatStorageUsableCapacity(response),
-    storageAvailableCapacity: formatStorageAvailableCapacity(response),
-    storageUsedCapacity: formatStorageUsedCapacity(response),
-    storageUsagePercentage: formatUsagePercentage(response.usage_percentage) ?? "N/A",
+    poolCapacities: response.pool_capacities?.map(formatPoolCapacity) ?? [],
+    replicaSize,
+    storageCapacity: `전체 ${total} 중 ${used} 사용 중 (사용률 ${usagePercentage})`,
+    storageTotalCapacity: total,
+    storageUsableCapacity: usable,
+    storageAvailableCapacity: available,
+    storageUsedCapacity: used,
+    storageUsagePercentage: usagePercentage,
     maintenanceStatus: response.maintenance_status ?? false,
     healthChecks: formatHealthChecks(response.json_raw?.health?.checks),
   };

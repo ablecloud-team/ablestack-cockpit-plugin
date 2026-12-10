@@ -71,6 +71,7 @@ const GLUE_CONFIG_UPDATE_ACTION = "update_glue_config";
 const SSH_PORT_CHANGE_ACTION = "change_ssh_port";
 const MONITORING_CONFIG_UPDATE_ACTION = "update_monitoring_config";
 const SECURITY_EVIDENCE_ACTION = "security_evidence";
+const CAPTURE_REPORT_ACTION = "generate_capture_report";
 const SECURITY_PATCH_WARNING_KEY = "security_patch_required";
 const STORAGE_CENTER_PRODUCT_TYPES = new Set([
     "powerflex",
@@ -93,6 +94,7 @@ const CONNECTION_ACTIONS = new Set([
 const ALWAYS_AVAILABLE_ACTIONS = [
     "download_config_file",
     "manage_license",
+    CAPTURE_REPORT_ACTION,
 ];
 const SYSTEM_MANAGEMENT_ACTIONS = ["auto_shutdown_system", "remove_cube_host"];
 const MANAGEMENT_GROUPS = [
@@ -138,6 +140,20 @@ const STAGE_LABELS: Record<string, string> = {
     unsupported_cluster_type: "지원하지 않는 구성",
 };
 
+const STAGE_WAITING_MESSAGES: Record<string, string> = {
+    [LICENSE_STAGE]: "라이선스 등록을 기다리는 중입니다.",
+    cluster_prepare: "클러스터 구성 준비를 기다리는 중입니다.",
+    storage_vm_configure: "스토리지센터 가상머신 배포를 기다리는 중입니다.",
+    [STORAGE_CENTER_CONFIGURE_STAGE]: "스토리지센터 구성을 기다리는 중입니다.",
+    [STORAGE_CLUSTER_CONFIGURE_STAGE]: "스토리지 클러스터 상세 구성을 기다리는 중입니다.",
+    [HCI_SHARED_FILE_CONFIGURE_STAGE]: "RBD/GFS 구성을 기다리는 중입니다.",
+    gfs_storage_configure: "GFS 스토리지 구성을 기다리는 중입니다.",
+    local_storage_configure: "로컬 스토리지 구성을 기다리는 중입니다.",
+    cloud_vm_configure: "클라우드센터 가상머신 배포를 기다리는 중입니다.",
+    [CLOUD_CENTER_CONFIGURE_STAGE]: "클라우드센터 구성을 기다리는 중입니다.",
+    [MONITORING_CENTER_CONFIGURE_STAGE]: "모니터링센터 구성을 기다리는 중입니다.",
+};
+
 const MESSAGE_LABELS: Record<string, string> = {
     cluster_config_required: "클러스터 구성 준비가 필요합니다.",
     storage_vm_not_deployed: "스토리지센터 가상머신 배포가 필요합니다.",
@@ -161,6 +177,7 @@ const MESSAGE_LABELS: Record<string, string> = {
 const ACTION_LABELS: Record<string, string> = {
     manage_license: "라이선스 관리",
     download_config_file: "설정파일 다운로드",
+    [CAPTURE_REPORT_ACTION]: "구축 결과 보고서 생성",
     prepare_cluster_config: "클러스터 구성 준비",
     deploy_storage_vm: "스토리지센터 가상머신 배포",
     configure_storage_vm: "스토리지센터 구성",
@@ -741,12 +758,16 @@ function actionClassName(action: string): string {
     return "ct-deploy-ribbon__action ct-deploy-ribbon__action--workflow";
 }
 
-function ribbonMessage(currentStageLabel: string, osType: string): string {
-    if (!osType && currentStageLabel !== STAGE_LABELS[LICENSE_STAGE]) {
+function nextStageMessage(currentStage: string, currentStageLabel: string, status: DeployStatusData): string {
+    if (currentStage === PRODUCT_FLOW_PENDING_STAGE || (!status.osType && currentStage !== LICENSE_STAGE)) {
         return "제품 타입을 선택하면 제품별 설치 흐름과 다음 단계가 표시됩니다.";
     }
 
-    return `${currentStageLabel} 단계 확인이 필요합니다.`;
+    if (currentStage === STORAGE_CENTER_CONFIGURE_STAGE && status.messageKey === "storage_node_join_required") {
+        return MESSAGE_LABELS.storage_node_join_required;
+    }
+
+    return STAGE_WAITING_MESSAGES[currentStage] ?? `다음 작업은 ${currentStageLabel}입니다.`;
 }
 
 function ClusterStatusSummary({ status }: { status: DeployStatusData }) {
@@ -857,6 +878,32 @@ export default function DeploymentOverview({
     const [moldVersion, setMoldVersion] = React.useState("확인 중");
     const [moldVersionError, setMoldVersionError] = React.useState("");
     const [isManagementActionsOpen, setIsManagementActionsOpen] = React.useState(false);
+    const managementAnchor = React.useRef<HTMLDivElement>(null);
+    const [managementPosition, setManagementPosition] = React.useState({
+        direction: "up" as "up" | "down",
+        height: "28rem",
+    });
+    const measureManagementMenu = React.useCallback(() => {
+        const anchor = managementAnchor.current?.getBoundingClientRect();
+        if (!anchor) return;
+        // Leave room for the popper gap and the menu's outer padding.
+        const above = Math.floor(anchor.top - 18);
+        const below = Math.floor(window.innerHeight - anchor.bottom - 18);
+        const direction = above >= below ? "up" : "down";
+        const height = "min(28rem, " + Math.max(0, above, below) + "px)";
+        setManagementPosition((previous) => previous.direction === direction && previous.height === height
+            ? previous : { direction, height });
+    }, []);
+    React.useEffect(() => {
+        if (!isManagementActionsOpen) return;
+        measureManagementMenu();
+        window.addEventListener("resize", measureManagementMenu);
+        window.addEventListener("scroll", measureManagementMenu, true);
+        return () => {
+            window.removeEventListener("resize", measureManagementMenu);
+            window.removeEventListener("scroll", measureManagementMenu, true);
+        };
+    }, [isManagementActionsOpen, measureManagementMenu]);
     const [isLicenseInfoOpen, setIsLicenseInfoOpen] = React.useState(false);
     const [licenseInfo, setLicenseInfo] = React.useState<LicenseStatus>({ kind: "loading" });
     const [completedStage, setCompletedStage] = React.useState<StageItem | null>(null);
@@ -965,16 +1012,16 @@ export default function DeploymentOverview({
         : STAGE_DESCRIPTIONS[currentStage] ?? "현재 단계의 진행 상태를 확인합니다.";
     const isFlowComplete = !useStatusPlaceholder && isDeploymentComplete(data);
     const blockingWarnings = flowWarnings(data);
-    const message = useStatusPlaceholder
-        ? (isInitialStatusLoading ? "배포 상태를 확인하고 있습니다." : "배포 상태 정보를 확인할 수 없습니다.")
-        : isFlowComplete
-            ? (MESSAGE_LABELS[data.messageKey] ?? data.messageKey)
-            : `${currentStageLabel} 단계 확인이 필요합니다.`;
     const summaryMessage = useStatusPlaceholder
         ? (isInitialStatusLoading
             ? "현재 배포 상태를 불러오는 중입니다. 확인된 상태를 받기 전까지 이전 단계로 이동하지 않습니다."
             : "배포 상태를 확인할 수 없습니다. 호스트 연결 상태를 확인해 주세요.")
-        : ribbonMessage(currentStageLabel, data.osType);
+        : nextStageMessage(currentStage, currentStageLabel, data);
+    const message = useStatusPlaceholder
+        ? (isInitialStatusLoading ? "배포 상태를 확인하고 있습니다." : "배포 상태 정보를 확인할 수 없습니다.")
+        : isFlowComplete
+            ? (MESSAGE_LABELS[data.messageKey] ?? data.messageKey)
+            : summaryMessage;
     const productLabel = useStatusPlaceholder
         ? "확인 중"
         : PRODUCT_LABELS[data.osType] ?? (data.osType || "클러스터 타입 미정");
@@ -1112,16 +1159,16 @@ export default function DeploymentOverview({
                         </div>
                     )}
                     {ribbonManagementGroups.length > 0 && (
-                        <div className="ct-deploy-ribbon__utility-menu">
+                        <div className="ct-deploy-ribbon__utility-menu" ref={managementAnchor}>
                             <Dropdown
                               isOpen={isManagementActionsOpen}
                               onOpenChange={setIsManagementActionsOpen}
                               onSelect={() => setIsManagementActionsOpen(false)}
                               className="ct-deploy-management-menu"
-                              maxMenuHeight="min(28rem, calc(100dvh - 3.5rem))"
+                              maxMenuHeight={managementPosition.height}
                               popperProps={{
                                   appendTo: () => document.body,
-                                  direction: "up",
+                                  direction: managementPosition.direction,
                                   position: "right",
                                   distance: 8,
                                   enableFlip: true,
@@ -1133,7 +1180,10 @@ export default function DeploymentOverview({
                                     className="ct-deploy-management-toggle"
                                     variant="secondary"
                                     isExpanded={isManagementActionsOpen}
-                                    onClick={() => setIsManagementActionsOpen((current) => !current)}
+                                    onClick={() => {
+                                        if (!isManagementActionsOpen) measureManagementMenu();
+                                        setIsManagementActionsOpen((current) => !current);
+                                    }}
                                   >
                                       관리 도구
                                   </MenuToggle>

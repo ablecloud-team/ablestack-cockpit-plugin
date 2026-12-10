@@ -2394,7 +2394,7 @@
                     <div class="pf-v6-c-form__group">
                         <div class="pf-v6-c-form__group-label">
                             <label class="pf-v6-c-form__label" for="input-system-update-mount-path">
-                                <span class="pf-v6-c-form__label-text">ISO 마운트 경로</span>
+                                <span class="pf-v6-c-form__label-text">ABLESTACK ISO 마운트 경로</span>
                                 <span class="pf-v6-c-form__label-required" aria-hidden="true">&#42;</span>
                             </label>
                         </div>
@@ -2411,46 +2411,66 @@
                     <div class="pf-v6-c-form__group">
                         <div class="pf-v6-c-form__group-label">
                             <label class="pf-v6-c-form__label">
-                                <span class="pf-v6-c-form__label-text">업데이트 구분</span>
+                                <span class="pf-v6-c-form__label-text">업데이트 대상</span>
                                 <span class="pf-v6-c-form__label-required" aria-hidden="true">&#42;</span>
                             </label>
                         </div>
                         <div class="pf-v6-c-form__group-control">
-                            <div class="ablestack-update-type-group" role="radiogroup" aria-label="업데이트 구분">
+                            <div class="ablestack-update-type-group" role="radiogroup" aria-label="업데이트 대상">
                                 <label class="pf-v6-c-radio ablestack-update-type-option" for="radio-system-update-type-all">
                                     <input class="pf-v6-c-radio__input" type="radio" id="radio-system-update-type-all"
                                         name="radio-system-update-type" value="all" checked />
-                                    <span class="pf-v6-c-radio__label">전체 패키지 업데이트</span>
-                                    <span class="pf-v6-c-radio__description">백그라운드 실행. 완료 후 재부팅하고 Tools를 별도 업데이트합니다.</span>
+                                    <span class="pf-v6-c-radio__label">전체 업데이트</span>
+                                    <span class="pf-v6-c-radio__description">ABLESTACK Cube 및 시스템 가상머신의 패키지를 업데이트합니다. 전체 업데이트 후에는 패키지 및 서비스 적용을 위해 시스템 재부팅이 필요할 수 있습니다.</span>
                                 </label>
                                 <label class="pf-v6-c-radio ablestack-update-type-option" for="radio-system-update-type-mold">
                                     <input class="pf-v6-c-radio__input" type="radio" id="radio-system-update-type-mold"
                                         name="radio-system-update-type" value="mold" />
-                                    <span class="pf-v6-c-radio__label">Mold 패키지 업데이트</span>
-                                    <span class="pf-v6-c-radio__description">Mold RPM 전용 ISO 사용</span>
+                                    <span class="pf-v6-c-radio__label">Mold 업데이트</span>
+                                    <span class="pf-v6-c-radio__description">ABLESTACK Mold 패키지를 업데이트합니다. Mold 서비스가 재시작되어 일시적으로 Mold 웹 콘솔 접속이 불가능할 수 있습니다. 실행 중인 사용자 가상머신과 게스트 서비스는 계속 동작합니다.</span>
                                 </label>
                                 <label class="pf-v6-c-radio ablestack-update-type-option" for="radio-system-update-type-packages">
                                     <input class="pf-v6-c-radio__input" type="radio" id="radio-system-update-type-packages" name="radio-system-update-type" value="packages" />
-                                    <span class="pf-v6-c-radio__label">기타 패키지 업데이트</span>
-                                    <span class="pf-v6-c-radio__description">rpms/ 저장소가 포함된 RPM 전용 ISO 사용</span>
+                                    <span class="pf-v6-c-radio__label">기타 업데이트</span>
+                                    <span class="pf-v6-c-radio__description">업데이트 전용 ISO를 이용하여 사전 준비된 패키지를 업데이트합니다.</span>
                                 </label>
                                 <label class="pf-v6-c-radio ablestack-update-type-option" for="radio-system-update-type-tools">
                                     <input class="pf-v6-c-radio__input" type="radio" id="radio-system-update-type-tools"
                                         name="radio-system-update-type" value="tools" />
                                     <span class="pf-v6-c-radio__label">ABLESTACK Tools 업데이트</span>
-                                    <span class="pf-v6-c-radio__description">재부팅 후 실행. 현재 커널과 설치 대상 커널을 확인합니다.</span>
+                                    <span class="pf-v6-c-radio__description">ABLESTACK Tools 패키지를 업데이트합니다. 전체 업데이트 후 ABLESTACK Tools 패키지를 업데이트하려면 먼저 시스템을 재부팅하세요.</span>
                                 </label>
                             </div>
                         </div>
                     </div>
-                                    <div id="system-update-ha-credentials" class="pf-v6-c-form__group">
-                        <label class="pf-v6-c-form__label" for="input-system-update-mold-api">Mold API 주소</label>
-                        <input class="pf-v6-c-form-control" id="input-system-update-mold-api" type="url" value="http://ccvm:8080/client/api" />
-                        <label class="pf-v6-c-form__label" for="input-system-update-mold-user">Mold 관리자 ID</label>
+                    <div class="pf-v6-c-form__group">
+                        <span>현재 구성</span> <strong id="system-update-cluster-type">확인 필요</strong>
+                    </div>
+                    <div id="system-update-maintenance-option" class="pf-v6-c-form__group" style="display: none;">
+                        <label for="input-system-update-maintenance">
+                            <input id="input-system-update-maintenance" type="checkbox" checked />
+                            호스트 유지보수 모드 활성화
+                        </label>
+                        <span class="ablestack-update-help">
+                            <button type="button" class="pf-v6-c-button pf-m-plain" aria-label="호스트 유지보수 모드 설명" aria-describedby="system-update-maintenance-tooltip"><i class="fas fa-question-circle" aria-hidden="true"></i></button>
+                            <span id="system-update-maintenance-tooltip" role="tooltip" class="ablestack-update-tooltip">호스트 패치 전에 유지보수 모드로 진입하고, 업데이트가 완료되면 유지보수 모드를 해제합니다.</span>
+                        </span>
+                    </div>
+                    <div id="system-update-ha-option" class="pf-v6-c-form__group" style="display: none;">
+                        <label for="input-system-update-disable-ha">
+                            <input id="input-system-update-disable-ha" type="checkbox" checked />
+                            HA 비활성화
+                        </label>
+                        <span class="ablestack-update-help">
+                            <button type="button" class="pf-v6-c-button pf-m-plain" aria-label="HA 비활성화 설명" aria-describedby="system-update-ha-tooltip"><i class="fas fa-question-circle" aria-hidden="true"></i></button>
+                            <span id="system-update-ha-tooltip" role="tooltip" class="ablestack-update-tooltip">업데이트 전 클러스터 및 호스트 HA를 비활성화 합니다. 업데이트가 완료되면 HA를 활성화 합니다.</span>
+                        </span>
+                    </div>
+                    <div id="system-update-ha-credentials" class="pf-v6-c-form__group" style="display: none;">
+                        <label class="pf-v6-c-form__label" for="input-system-update-mold-user">Mold ID</label>
                         <input class="pf-v6-c-form-control" id="input-system-update-mold-user" type="text" value="admin" autocomplete="username" />
-                        <label class="pf-v6-c-form__label" for="input-system-update-mold-password">Mold 관리자 비밀번호</label>
+                        <label class="pf-v6-c-form__label" for="input-system-update-mold-password">Mold Password</label>
                         <input class="pf-v6-c-form-control" id="input-system-update-mold-password" type="password" autocomplete="off" />
-                        <p>클러스터와 전체 호스트 HA를 끄고 업데이트·검증 후 다시 켭니다. 한 호스트씩 순차 실행하세요.</p>
                     </div>
 </form>
             </div>

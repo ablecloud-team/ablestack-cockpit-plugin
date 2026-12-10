@@ -39,7 +39,7 @@
 .ct-status-card .pf-v6-c-card__body {
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
   flex: 1 1 auto;
   gap: 10px;
   min-block-size: 0;
@@ -410,7 +410,7 @@
 .ct-status-card__info-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 14px;
+  gap: 8px;
 }
 
 .ct-status-card__info-grid--gfs-resource {
@@ -420,8 +420,19 @@
 .ct-status-card__info-item {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  justify-content: center;
+  gap: 4px;
+  min-block-size: 3.75rem;
   min-inline-size: 0;
+  padding: 8px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  background: #f8fafc;
+
+  > .ct-status-card__info-label {
+    color: #64748b;
+    overflow-wrap: anywhere;
+  }
 }
 
 .ct-status-card__info-item--full {
@@ -548,6 +559,36 @@
   }
 }
 
+.ct-status-card__pool-capacity {
+  margin-block-start: 12px;
+
+  summary {
+    cursor: pointer;
+    font-size: .875rem;
+    font-weight: 700;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: .875rem;
+  }
+
+  th, td {
+    padding: 6px 8px;
+    border-block-end: 1px solid var(--pf-t--global--border--color--default);
+    text-align: start;
+  }
+
+  td:nth-last-child(-n + 2) {
+    white-space: nowrap;
+  }
+}
+
+.ct-status-card__pool-capacity-scroll {
+  overflow-x: auto;
+}
+
 .ct-status-card__capacity-usage {
   display: flex;
   align-items: center;
@@ -583,6 +624,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.ct-status-card__progress-header .ct-status-card__info-label {
+  text-transform: none;
 }
 
 .ct-status-card__progress-value {

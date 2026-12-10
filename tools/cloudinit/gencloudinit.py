@@ -40,6 +40,9 @@ from ablestack import *
 import sh
 import os
 
+sys.path.insert(0, os.path.join(pluginpath, 'python', 'vm'))
+from scvm_bonding import bond_profiles, normalize_storage_bonds, pci_naming_rules
+
 nmcli_cmd = sh.Command('/usr/bin/nmcli')
 ethtool = sh.Command('/usr/sbin/ethtool')
 
@@ -83,6 +86,7 @@ def argumentParser():
     tmp_parser.add_argument('--cn-nic', metavar='Cluster NIC',  help="클러스터 네트워크 NIC         ")
     tmp_parser.add_argument('--cn-ip', metavar='Cluster IP',    help="클러스터 네트워크 IP          ")
     tmp_parser.add_argument('--cn-prefix', metavar='Service prefix', help="클러스터 네트워크 prefix ", default=24)
+    tmp_parser.add_argument('--storage-bonds', type=json.loads, help="SCVM PN·CN 본딩 설정 JSON")
     tmp_parser.add_argument('--master', action='store_const', dest='master', const=True, metavar='SCVM Master', help="SCVM의 마스터로 지정 (scvm만)", default=False)
 
     # ccvm_parser.add_argument('--hostname', metavar='hostname', help="VM의 이름")
@@ -261,166 +265,64 @@ user-data파일을 사용하여 publickey와 privatekey, authorized_key, /etc/ho
 :param :hostsfile :str     가상머신에 넣을 hosts 파일의 이름
 :return 없음
 """
-def genUserFromFile(pubkeyfile: str, privkeyfile: str, hostsfile: str):
-    # with open('user-data.tmpl', 'rt') as f:
-    #     yam = yaml.safe_load(f)
-    #     tmp_meta = f.read()
-    # pprint.pprint(yam)
+def genUserFromFile(pubkeyfile: str, privkeyfile: str, hostsfile: str, vm_type: str):
     with open(pubkeyfile, 'rt') as f:
         pubkey = normalize_pubkey(f.read())
     with open(privkeyfile, 'rt') as f:
-        # privkey = '\\n'.join(f.read().splitlines())
-        # lines = f.read().splitlines()
-        # privkey = ''
-        # for line in lines:
-        #     privkey += line.strip() + "\n"
         privkey = f.read()
-    # privkey = privkey.replace("\n", "")
     with open(hostsfile, 'rt') as f:
         hosts = f.read()
-    if os_type == "ablestack-hci" or os_type == "ablestack-hci-filesystem":
-            yam = {
-            'disable_root': False,
-            'ssh_pwauth': True,
-            'users': [
-                {
-                    'homedir': '/var/lib/ceph',
-                    'groups': ['wheel'],
-                    'lock_passwd': False,
-                    'name': 'ceph',
-                    'plain_text_passwd': 'Ablecloud1!',
-                    'ssh_authorized_keys': [pubkey],
-                    'sudo': 'ALL=(ALL) NOPASSWD:ALL'
-                },
-                {
-                    'groups': ['wheel'],
-                    'lock_passwd': False,
-                    'name': 'ablecloud',
-                    'plain_text_passwd': 'Ablecloud1!',
-                    'ssh_authorized_keys': [pubkey],
-                    'sudo': 'ALL=(ALL) NOPASSWD:ALL'
-                },
-                {
-                    'name': 'root',
-                    'lock_passwd': False,
-                    'plain_text_passwd': 'Ablecloud1!',
-                    'ssh_authorized_keys': [pubkey]
-                }
-            ],
-            'write_files':
-                [
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(pubkey.encode()),
-                        'owner': 'root:root',
-                        'path': '/root/.ssh/id_rsa.pub',
-                        'permissions': '0644'
-                    },
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(privkey.encode()),
-                        'owner': 'root:root',
-                        'path': '/root/.ssh/id_rsa',
-                        'permissions': '0600'
-                    },
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(pubkey.encode()),
-                        'owner': 'ceph:ceph',
-                        'path': '/var/lib/ceph/.ssh/id_rsa.pub',
-                        'permissions': '0644'
-                    },
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(privkey.encode()),
-                        'owner': 'ceph:ceph',
-                        'path': '/var/lib/ceph/.ssh/id_rsa',
-                        'permissions': '0600'
-                    },
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(pubkey.encode()),
-                        'owner': 'ablecloud:ablecloud',
-                        'path': '/home/ablecloud/.ssh/id_rsa.pub',
-                        'permissions': '0644'
-                    },
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(privkey.encode()),
-                        'owner': 'ablecloud:ablecloud',
-                        'path': '/home/ablecloud/.ssh/id_rsa',
-                        'permissions': '0600'
-                    },
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(hosts.encode()),
-                        'owner': 'root:root',
-                        'path': '/etc/hosts',
-                        'permissions': '0644'
-                    }
-                ]
-        }
+
+    center_vm = vm_type in ('scvm', 'ccvm')
+    glue = os_type in ('ablestack-hci', 'ablestack-hci-filesystem')
+    operator_name = 'ablestack' if center_vm else 'ablecloud'
+    operator = {'name': operator_name, 'groups': ['wheel'], 'lock_passwd': False,
+                'ssh_authorized_keys': [pubkey], 'sudo': 'ALL=(ALL) NOPASSWD:ALL'}
+    if center_vm:
+        # hashed_passwd also updates the existing operator on the template.
+        operator.update(gecos=operator_name, shell='/bin/bash', hashed_passwd='$6$jMT49BzYvHtGS1FM$liVprsQnA/DOURPRmTIw7249eKT6fYe.GGkHDmAlI7dIXvYuB2cR0Dj28dml1OkrLEqdP6M./fWGmiulOHMG30')
     else:
-        yam = {
-            'disable_root': False,
-            'ssh_pwauth': True,
-            'users': [
-                {
-                    'groups': ['wheel'],
-                    'lock_passwd': False,
-                    'name': 'ablecloud',
-                    'plain_text_passwd': 'Ablecloud1!',
-                    'ssh_authorized_keys': [pubkey],
-                    'sudo': 'ALL=(ALL) NOPASSWD:ALL'
-                },
-                {
-                    'name': 'root',
-                    'plain_text_passwd': 'Ablecloud1!',
-                    'lock_passwd': False,
-                    'ssh_authorized_keys': [pubkey]
-                }
-            ],
-            'write_files':
-                [
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(pubkey.encode()),
-                        'owner': 'root:root',
-                        'path': '/root/.ssh/id_rsa.pub',
-                        'permissions': '0644'
-                    },
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(privkey.encode()),
-                        'owner': 'root:root',
-                        'path': '/root/.ssh/id_rsa',
-                        'permissions': '0600'
-                    },
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(pubkey.encode()),
-                        'owner': 'ablecloud:ablecloud',
-                        'path': '/home/ablecloud/.ssh/id_rsa.pub',
-                        'permissions': '0644'
-                    },
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(privkey.encode()),
-                        'owner': 'ablecloud:ablecloud',
-                        'path': '/home/ablecloud/.ssh/id_rsa',
-                        'permissions': '0600'
-                    },
-                    {
-                        'encoding': 'base64',
-                        'content': base64.encodebytes(hosts.encode()),
-                        'owner': 'root:root',
-                        'path': '/etc/hosts',
-                        'permissions': '0644'
-                    }
-                ]
-        }
-    # base64.decodebytes(base64.encodebytes(pubkey.encode())).decode()
-    # with open('user-data', 'wt') as f:
+        operator['plain_text_passwd'] = 'Ablecloud1!'
+
+    users = []
+    ssh_homes = [('root', '/root')]
+    if glue:
+        users.append({'name': 'ceph', 'homedir': '/var/lib/ceph', 'groups': ['wheel'],
+                      'lock_passwd': False, 'plain_text_passwd': 'Ablecloud1!',
+                      'ssh_authorized_keys': [pubkey], 'sudo': 'ALL=(ALL) NOPASSWD:ALL'})
+        ssh_homes.append(('ceph', '/var/lib/ceph'))
+        if vm_type == 'scvm':
+            # Cephadm needs unattended SSH after the human passwords expire.
+            users.append({'name': 'ablestack-cephadm', 'shell': '/bin/bash', 'lock_passwd': True,
+                          'ssh_authorized_keys': [pubkey], 'sudo': 'ALL=(ALL) NOPASSWD:ALL'})
+    users.extend([operator, {'name': 'root', 'lock_passwd': False, 'plain_text_passwd': 'Ablecloud1!',
+                             'ssh_authorized_keys': [pubkey]}])
+    ssh_homes.append((operator_name, f'/home/{operator_name}'))
+
+    write_files = []
+    for account, home in ssh_homes:
+        for filename, key, mode in (('id_rsa.pub', pubkey, '0644'), ('id_rsa', privkey, '0600')):
+            entry = {'encoding': 'base64', 'content': base64.encodebytes(key.encode()),
+                     'owner': f'{account}:{account}', 'path': f'{home}/.ssh/{filename}', 'permissions': mode}
+            if account == 'ablestack':
+                entry['defer'] = True
+            write_files.append(entry)
+    write_files.append({'encoding': 'base64', 'content': base64.encodebytes(hosts.encode()),
+                        'owner': 'root:root', 'path': '/etc/hosts', 'permissions': '0644'})
+    yam = {'disable_root': False, 'ssh_pwauth': True, 'users': users, 'write_files': write_files}
+    if center_vm:
+        # users-groups only applies gecos when it creates a user.
+        yam['bootcmd'] = [['cloud-init-per', 'instance', 'rename-operator', '/bin/sh', '-ec', """
+if getent passwd ablecloud >/dev/null; then
+    usermod -c ablestack -l ablestack -d /home/ablestack -m ablecloud
+    if getent group ablecloud >/dev/null; then
+        groupmod -n ablestack ablecloud
+    fi
+elif getent passwd ablestack >/dev/null; then
+    usermod -c ablestack ablestack
+fi
+"""]]
+
     with open(f'{tmpdir}/user-data', 'wt') as f:
         f.write('#cloud-config\n')
         f.write(yaml.dump(yam).replace("\n\n", "\n"))
@@ -486,6 +388,10 @@ def ccvmGen(sn_nic:str, sn_ip:str, sn_prefix: int, sn_gw:str, sn_dns:str):
         ['/usr/bin/systemctl', 'disable', '--now', 'cockpit.socket'],
         ['/usr/bin/systemctl', 'stop', 'cockpit.service'],
     ] + yam2.get('runcmd', [])
+    yam2['runcmd'].extend([
+        ['/usr/bin/passwd', '--expire', 'ablestack'],
+        ['/usr/bin/passwd', '--expire', 'root'],
+    ])
     with open(f'{tmpdir}/user-data', 'wt') as f:
         f.write('#cloud-config\n')
         f.write(yaml.dump(yam2).replace("\n\n", "\n"))
@@ -501,18 +407,18 @@ scvm용 네트워크설정(스토리지 네트워크 추가)하는 부분
 :param :cn_ip  :str  CN의 IP
 :return yaml 파일
 """
-def scvmGen(pn_nic=None, pn_ip=None, pn_prefix=24, cn_nic=None, cn_ip=None, cn_prefix=24, master=False):
+def scvmGen(pn_nic=None, pn_ip=None, pn_prefix=24, cn_nic=None, cn_ip=None, cn_prefix=24, master=False,
+            storage_bonds=None):
     with open(f'{tmpdir}/network-config.mgmt', 'rt') as f:
         yam = yaml.safe_load(f)
 
-        yam['network']['config'].append({'mtu': 9000, 'name': pn_nic,
-                                        'subnets': [{'address': f'{pn_ip}/{pn_prefix}',
-                                                    'type': 'static'}],
-                                        'type': 'physical'})
-        yam['network']['config'].append({'mtu': 9000, 'name': cn_nic,
-                                        'subnets': [{'address': f'{cn_ip}/{cn_prefix}',
-                                                    'type': 'static'}],
-                                        'type': 'physical'})
+    networks = (('pn', pn_nic, f'{pn_ip}/{pn_prefix}'), ('cn', cn_nic, f'{cn_ip}/{cn_prefix}'))
+    bonds = normalize_storage_bonds(storage_bonds) if storage_bonds is not None else None
+    if bonds is None:
+        for _, nic, address in networks:
+            yam['network']['config'].append({'mtu': 9000, 'name': nic,
+                                             'subnets': [{'address': address, 'type': 'static'}],
+                                             'type': 'physical'})
 
     with open(f'{tmpdir}/network-config', 'wt') as f:
         f.write(yaml.dump(yam))
@@ -580,24 +486,22 @@ def scvmGen(pn_nic=None, pn_ip=None, pn_prefix=24, cn_nic=None, cn_ip=None, cn_p
                     'permissions': '0777'
                 }
             )
-    with open(f'{pluginpath}/shell/host/sortEth.sh', 'rt') as sort_eth_file:
-        sort_eth = sort_eth_file.read()
-    yam2['write_files'].append(
-        {
-            'encoding': 'base64',
-            'content': base64.encodebytes(sort_eth.encode()),
-            'owner': 'root:root',
-            'path': '/usr/local/sbin/sortEth.sh',
-            'permissions': '0755'
-        }
-    )
-    # 인터페이스 이름이 동일 하지 않을 경우, scvm에 np0, np1이 붙을 수 있기에 고정으로 사용
-    # Enable the socket before sortEth can reboot the VM. Cockpit starts its
-    # service on demand; cube-agent activation is handled by bootstrap-vm.sh.
     yam2['runcmd'] = [
         ['/usr/bin/systemctl', 'enable', '--now', 'cockpit.socket'],
-        ['/usr/bin/bash', '/usr/local/sbin/sortEth.sh'],
+        ['/usr/bin/passwd', '--expire', 'ablestack'],
+        ['/usr/bin/passwd', '--expire', 'root'],
     ]
+    if bonds is not None:
+        # NetworkManager profiles keep all bond options across cloud-init renderer versions.
+        for role, _, address in networks:
+            for profile_name, profile in bond_profiles(role, bonds[role], address):
+                yam2['write_files'].append({'owner': 'root:root', 'permissions': '0600', 'encoding': 'b64',
+                                            'path': f'/etc/NetworkManager/system-connections/ablestack-{profile_name}.nmconnection',
+                                            'content': base64.b64encode(profile.encode()).decode('ascii')})
+        yam2['write_files'].append({'owner': 'root:root', 'permissions': '0644', 'encoding': 'b64',
+                                    'path': '/etc/udev/rules.d/71-ablestack-scvm-nics.rules',
+                                    'content': base64.b64encode(pci_naming_rules().encode()).decode('ascii')})
+        yam2['power_state'] = {'mode': 'reboot'}
 
     with open(f'{tmpdir}/user-data', 'wt') as f:
         f.write('#cloud-config\n')
@@ -734,7 +638,6 @@ def attachNodeAgent(hostname, management_ip, management_interface=None):
     add_file(staging + "/ablecube-agent.rpm", rpm_path.read_bytes())
     policy = {"mode": "member", "node_id": hostname, "management_ip": management_ip,
               "management_interface": None, "enrollment_dir": staging, "manage_firewall": True}
-    # The selected IP remains valid if sortEth renames the configured interface.
     add_file(staging + "/install.json", (json.dumps(policy, indent=2) + "\n").encode())
     add_file(staging + "/bootstrap-vm.sh", bootstrap, "0700")
     properties = "/usr/share/cockpit/ablestack/tools/properties"
@@ -750,7 +653,7 @@ def attachNodeAgent(hostname, management_ip, management_interface=None):
 
 def main(args):
     genMeta(hostname=args.hostname)
-    genUserFromFile(pubkeyfile=args.pubkey, privkeyfile=args.privkey, hostsfile=args.hosts)
+    genUserFromFile(pubkeyfile=args.pubkey, privkeyfile=args.privkey, hostsfile=args.hosts, vm_type=args.type)
 
     genManagement(mgmt_nic=args.mgmt_nic, mgmt_ip=args.mgmt_ip, mgmt_prefix=args.mgmt_prefix, mgmt_gw=args.mgmt_gw,
                   dns=args.dns)
@@ -763,7 +666,8 @@ def main(args):
     if args.type == 'ccvm':
         ret = ccvmGen(sn_nic=args.sn_nic, sn_ip=args.sn_ip, sn_prefix=args.sn_prefix, sn_gw=args.sn_gw, sn_dns=args.sn_dns)
     elif args.type == 'scvm':
-        ret = scvmGen(pn_nic=args.pn_nic, pn_ip=args.pn_ip, pn_prefix=args.pn_prefix, cn_nic=args.cn_nic, cn_ip=args.cn_ip, cn_prefix=args.cn_prefix, master=args.master)
+        ret = scvmGen(pn_nic=args.pn_nic, pn_ip=args.pn_ip, pn_prefix=args.pn_prefix, cn_nic=args.cn_nic,
+                      cn_ip=args.cn_ip, cn_prefix=args.cn_prefix, master=args.master, storage_bonds=args.storage_bonds)
     elif args.type == 'gwvm':
         ret = gwvmGen(sn_nic=args.sn_nic, sn_ip=args.sn_ip, sn_prefix=args.sn_prefix)
     elif args.type == 'pfmp':

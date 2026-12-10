@@ -21,7 +21,6 @@ case "$setup_status" in
         systemctl is-active --quiet cube-agent.service
         ;;
     75)
-        # SCVM sortEth can rename NICs and reboot later in this same cloud-init run.
         # Keep the trusted bundle and policy for the network event/next-boot setup unit.
         systemctl --no-block start cube-agent-setup.service
         printf '%s\n' 'Cube Agent enrollment is waiting for the configured management IP.'

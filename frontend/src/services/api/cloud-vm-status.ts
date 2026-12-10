@@ -8,7 +8,8 @@ export interface CloudVmStatusData {
   cpu: string;
   memory: string;
   rootDiskSize: string;
-  secondaryDiskSize: string;
+  nfsDiskSize: string;
+  wallDiskSize: string;
   manageNicType: string;
   manageNicIp: string;
   manageNicPrefix: string;
@@ -29,7 +30,8 @@ export const CLOUD_VM_STATUS_FALLBACK: CloudVmStatusData = {
   cpu: "N/A",
   memory: "N/A",
   rootDiskSize: "N/A",
-  secondaryDiskSize: "N/A",
+  nfsDiskSize: "N/A",
+  wallDiskSize: "N/A",
   manageNicType: "N/A",
   manageNicIp: "N/A",
   manageNicPrefix: "N/A",
@@ -67,8 +69,8 @@ function readFirstString(data: Record<string, unknown>, keys: string[]): string 
 function normalizeVmStatus(status: string | null): string {
   const normalized = status?.toLowerCase();
 
-  if (normalized === "running") {
-    return "running";
+  if (normalized === "running" || normalized === "not deployed") {
+    return normalized;
   }
 
   if (
@@ -118,28 +120,26 @@ function formatServiceStatus(status: string | null): string {
   }
 }
 
-function formatDisk(
-  data: Record<string, unknown>,
-  capacityKey: string,
-  allocatedKey: string,
-  availableKey: string,
-  usageRateKey: string
-): string {
-  const capacity = readString(data, capacityKey);
-  const allocated = readString(data, allocatedKey);
-  const available = readString(data, availableKey);
-  const usageRate = readString(data, usageRateKey);
+function formatDisk(data: Record<string, unknown>, prefix: string): string {
+  const capacity = readString(data, `${prefix}_CAP`);
+  if (!capacity || capacity === "N/A") {
+    return "N/A";
+  }
+
+  const allocated = readString(data, `${prefix}_ALLOC`);
+  const available = readString(data, `${prefix}_PHY`);
+  const usageRate = readString(data, `${prefix}_USAGE_RATE`);
   const details = [
     allocated ? `사용 ${allocated}` : null,
     available ? `사용가능 ${available}` : null,
     usageRate ? `사용률 ${usageRate}` : null,
   ].filter(Boolean);
 
-  if (capacity && details.length > 0) {
+  if (details.length > 0) {
     return `${capacity} (${details.join(" / ")})`;
   }
 
-  return capacity ?? "N/A";
+  return capacity;
 }
 
 function formatNicType(data: Record<string, unknown>): string {
@@ -174,14 +174,9 @@ function mapCcvmStatus(data: Record<string, unknown>): CloudVmStatusData {
       formatServiceStatus(readFirstString(data, ["MOLD_DB_STATUE", "MOLD_DB_STATUS"])),
     cpu: formatCpu(readString(data, "CPU(s)")),
     memory: formatMemory(data),
-    rootDiskSize: formatDisk(data, "DISK_CAP", "DISK_ALLOC", "DISK_PHY", "DISK_USAGE_RATE"),
-    secondaryDiskSize: formatDisk(
-      data,
-      "SECOND_DISK_CAP",
-      "SECOND_DISK_ALLOC",
-      "SECOND_DISK_PHY",
-      "SECOND_DISK_USAGE_RATE"
-    ),
+    rootDiskSize: formatDisk(data, "DISK"),
+    nfsDiskSize: formatDisk(data, "SECOND_DISK"),
+    wallDiskSize: formatDisk(data, "WALL_DISK"),
     manageNicType: formatNicType(data),
     manageNicIp: prefixValue("IP", readString(data, "ip")),
     manageNicPrefix: prefixValue("PREFIX", readString(data, "prefix")),

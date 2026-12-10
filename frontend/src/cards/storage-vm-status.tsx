@@ -4,7 +4,6 @@ import {
   CardHeader,
   CardTitle,
   CardBody,
-  CardFooter,
   Dropdown,
   DropdownGroup,
   DropdownList,
@@ -17,7 +16,6 @@ import {
   ModalFooter,
   ModalHeader,
 } from "@patternfly/react-core";
-import { StatusLoadingMessage } from "./status-loading";
 import ConfirmActionModal from "../components/common/ConfirmActionModal";
 import VmResourceUpdateModal from "../components/common/VmResourceUpdateModal";
 import ActionProgressModal from "../components/common/ActionProgressModal";
@@ -42,6 +40,7 @@ import {
   NicGroup,
   nicName,
   statusIpWithPrefix,
+  StatusCardFooter,
   StatusCardHeading,
   stripStatusLabel,
   UsageProgress,
@@ -71,10 +70,11 @@ const STORAGE_VM_ACTIONS: Record<StorageVmAction, { title: string; message: stri
 interface StorageVmStatusProps {
   pollingEnabled?: boolean;
   readOnly?: boolean;
+  showCurrentStatus?: boolean;
   onDeploy?: (restoreUnavailable: boolean) => void;
 }
 
-export default function StorageVmStatus({ pollingEnabled = true, readOnly = false, onDeploy }: StorageVmStatusProps) {
+export default function StorageVmStatus({ pollingEnabled = true, readOnly = false, showCurrentStatus = false, onDeploy }: StorageVmStatusProps) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [isDeployChoiceOpen, setIsDeployChoiceOpen] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState<StorageVmAction | null>(null);
@@ -97,16 +97,7 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
   });
 
   const isVmMissing = data.vmStatus === "not deployed";
-  const isVmKnown = isVmMissing || data.vmStatus === "running" || data.vmStatus === "shutOff";
-  const statusMeta = isVmMissing && !isCollecting ? { label: "미배포", color: "orange" } : vmStatusMeta(data.vmStatus, isCollecting);
-  const footerMessage = isCollecting
-    ? "스토리지센터 가상머신 상태를 확인하고 있습니다."
-    : isVmMissing
-      ? "스토리지센터 가상머신이 배포되지 않았습니다."
-      : isVmKnown
-        ? "스토리지센터 가상머신이 배포되었습니다."
-        : "스토리지센터 가상머신 상태 정보를 확인할 수 없습니다.";
-  const footerColor = `var(--pf-t--global--text--color--status--${isCollecting || !isVmKnown || isVmMissing ? 'warning' : 'success'}--default)`;
+  const statusMeta = vmStatusMeta(data.vmStatus, isCollecting);
   const isVmRunning = data.vmStatus === "running";
   const isVmStopped = data.vmStatus === "shutOff";
   const currentConfirmAction = confirmAction ? STORAGE_VM_ACTIONS[confirmAction] : null;
@@ -272,7 +263,7 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
         </InfoGrid>
 
         <UsageProgress
-          label="ROOT Disk 사용량"
+          label="ROOT 디스크 사용량"
           value={compactDiskUsage(data.rootDiskSize)}
         />
 
@@ -306,11 +297,13 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
         />
       </CardBody>
 
-      <CardFooter className="ct-status-card__footer" style={{ color: footerColor }}>
-        {isCollecting ? (
-          <StatusLoadingMessage>{footerMessage}</StatusLoadingMessage>
-        ) : footerMessage}
-      </CardFooter>
+      <StatusCardFooter
+        name="스토리지센터 가상머신"
+        kind="vm"
+        status={statusMeta}
+        isCollecting={isCollecting}
+        showCurrentStatus={showCurrentStatus}
+      />
 
       {currentConfirmAction && (
         <ConfirmActionModal

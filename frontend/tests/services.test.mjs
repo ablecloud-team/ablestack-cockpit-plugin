@@ -13,6 +13,7 @@ before(async () => {
     export { startCCVM, registerCCVMLicense, startAndRegisterCCVMLicense } from './src/services/api/cloud-vm-deploy.ts';
     export * from './src/services/api/license.ts';
     export { fetchCloudClusterStatus } from './src/services/api/cloud-cluster-status.ts';
+    export { fetchStorageClusterStatus } from './src/services/api/storage-cluster-status.ts';
     export { fetchDeployStatus } from './src/services/api/deploy-status.ts';
     export { fetchNicInventory, fetchStorageVmDiskInventory, managementBridgeSelection } from './src/services/api/inventory.ts';
     export { fetchUiFeatures, isClusterTypeVisible } from './src/services/api/system-config.ts';
@@ -20,7 +21,83 @@ before(async () => {
     export { fetchGfsStripeSize, saveGfsStripeSize, createGfsStorage } from './src/services/api/gfs-manage.ts';
     export { fetchClusterConfigDocument } from './src/services/api/cluster-config.ts';
     export { fetchDiskInitializationInventory, initializeDisks } from './src/services/api/disk-initialize.ts';
+    export { buildCaptureReport, buildExistingCaptureReport, createReportDraft } from './src/services/api/capture-report.ts';
   `);
+});
+
+test('capture report settings follow product, host-account and CCVM choices', () => {
+  const draft = services.createReportDraft('ablestack-hci');
+  draft.project = 'Fixture Site';
+  draft.operator = 'Fixture Operator';
+  draft.hosts.forEach((host, index) => {
+    host.endpoint.address = '192.0.2.' + (index + 10);
+    host.account.password = 'fixture-password-' + index;
+  });
+  draft.cockpit.password = 'fixture-shared-password';
+  draft.services.glue.endpoint.address = '192.0.2.31';
+  draft.services.mold.endpoint.address = '192.0.2.32';
+  Object.values(draft.services).forEach((service) => { service.account.password = 'fixture-service-password'; });
+  draft.masterHost = 2;
+  draft.evidence = [{ category: '설치', name: '확인', png: '/var/tmp/fixture.png', note: '' }];
+
+  const hci = services.buildCaptureReport(draft).config;
+  assert.equal(hci.master_host, 'ablecube3');
+  assert.deepEqual(hci.hosts.map(({account}) => account), ['cockpit', 'cockpit', 'cockpit']);
+  assert.deepEqual(Object.keys(hci.accounts), ['cockpit', 'glue', 'mold', 'wall']);
+  assert.equal(hci.hosts[0].allow_untrusted_tls, true);
+  assert.equal(hci.services.wall.ip, undefined);
+  assert.equal(hci.services.wall.settle_seconds, 4);
+  assert.equal(hci.verification_evidence[0].png, '/var/tmp/fixture.png');
+  for (const count of [0, 1, 2]) {
+    assert.throws(() => services.buildCaptureReport({ ...draft, hosts: draft.hosts.slice(0, count) }), /최소 3대/);
+  }
+
+  draft.deployment = 'vm';
+  draft.details = false;
+  draft.sharedHostAccount = false;
+  draft.hosts = draft.hosts.slice(0, 2);
+  draft.services.mold.endpoint.source = 'url';
+  draft.services.mold.endpoint.address = 'https://mold.example.test/client/';
+  assert.throws(() => services.buildCaptureReport(draft), /CCVM IP/);
+  draft.ccvmIp = '2001:db8::5';
+  draft.hosts[0].account.usePasswordEnv = true;
+  assert.throws(() => services.buildCaptureReport(draft), /환경 변수 이름/);
+  draft.hosts[0].account.passwordEnv = 'CUBE_REPORT_PASSWORD';
+  const vm = services.buildCaptureReport(draft).config;
+  assert.equal(vm.ccvm_ip, '2001:db8::5');
+  assert.equal(vm.master_host, undefined);
+  assert.equal(vm.services.glue, undefined);
+  assert.deepEqual(vm.hosts.map(({account}) => account), ['cockpit_1', 'cockpit_2']);
+  assert.deepEqual(vm.accounts.cockpit_1, {username: 'root', password_env: 'CUBE_REPORT_PASSWORD'});
+  assert.equal(vm.accounts.cockpit_2.password, 'fixture-password-1');
+  assert.equal(services.buildCaptureReport({ ...draft, hosts: draft.hosts.slice(0, 1) }).config.hosts.length, 1);
+  assert.throws(() => services.buildCaptureReport({ ...draft, hosts: [] }), /최소 1대/);
+
+  const twoHosts = draft.hosts;
+  draft.deployment = 'standalone';
+  draft.hosts = draft.hosts.slice(0, 1);
+  draft.services.wall.endpoint.source = 'ip';
+  draft.services.wall.endpoint.address = '192.0.2.40';
+  const standalone = services.buildCaptureReport(draft).config;
+  assert.deepEqual(Object.keys(standalone.services), ['mold', 'wall']);
+  assert.equal(standalone.hosts[0].account, 'cockpit');
+  assert.equal(standalone.ccvm_ip, undefined);
+  assert.equal(standalone.services.wall.ip, '192.0.2.40');
+
+  assert.throws(() => services.buildCaptureReport({ ...draft, hosts: [] }), /Standalone.*1대/);
+  assert.throws(() => services.buildCaptureReport({ ...draft, hosts: twoHosts }), /Standalone.*1대/);
+});
+
+test('capture report can run with the host site file and an optional operator override', () => {
+  const directory = '/var/tmp/fixture reports';
+  const site = '/var/tmp/original/site.json';
+  assert.deepEqual(services.buildExistingCaptureReport(directory, site, ''), {
+    output_directory: directory, config_path: site,
+  });
+  assert.deepEqual(services.buildExistingCaptureReport(directory, site, ' Fixture Operator '), {
+    output_directory: directory, config_path: site, operator: 'Fixture Operator',
+  });
+  assert.throws(() => services.buildExistingCaptureReport(directory, 'site.json', ''), /절대 경로/);
 });
 
 test('CCVM image preparation and guest readiness/license registration are separate awaited steps', async () => {
@@ -127,6 +204,50 @@ test('disk initialization sends each selected identity and requires the exact wa
   const response=await services.initializeDisks(devices,'확인했습니다');
   assert.equal(response.success,false);
   assert.equal(response.results[1].status,'failed');
+});
+
+test('Glue capacity uses the discovered replica size for pools with the same protection and CRUSH rule', async () => {
+  const TiB = 1024 ** 4;
+  handler = request => {
+    assert.equal(request.path, '/api/v1/cube/gluecluster/status');
+    return { total_bytes: 12 * TiB, total_used_raw_bytes: 6 * TiB, total_avail_bytes: 6 * TiB,
+      usage_percentage: '50', pool_capacities: [
+        { name: '.mgr', replica_size: 2, crush_rule: 0 },
+        { name: 'rbd', replica_size: 3, crush_rule: 1, stored_bytes: TiB, max_avail_bytes: TiB },
+        { name: 'backup', replica_size: 3, crush_rule: 1, stored_bytes: 0, max_avail_bytes: TiB },
+      ] };
+  };
+  const data = await services.fetchStorageClusterStatus();
+  assert.equal(data.storageTotalCapacity, '12 TiB');
+  assert.equal(data.replicaSize, 3);
+  assert.equal(data.storageUsableCapacity, '4 TiB');
+  assert.equal(data.storageUsedCapacity, '2 TiB');
+  assert.equal(data.storageAvailableCapacity, '2 TiB');
+  assert.equal(data.storageUsagePercentage, '50 %');
+  assert.deepEqual(data.poolCapacities[2], { name: 'backup', protection: 'Replica 3', stored: '0 B', available: '1 TiB' });
+});
+
+test('Glue capacity displays physical totals and individual pool values when protection or placement differs', async () => {
+  const TiB = 1024 ** 4;
+  const rbd = { name: 'rbd', replica_size: 2, crush_rule: 0, stored_bytes: TiB, max_avail_bytes: TiB };
+  const ec = { name: 'archive', erasure_coded: true, ec_k: '4', ec_m: '2', crush_rule: 5, max_avail_bytes: 2 * TiB };
+  for (const pools of [
+    [rbd, { ...rbd, name: 'backup', replica_size: 3 }],
+    [rbd, { ...rbd, name: 'backup', crush_rule: 7 }],
+    [rbd, ec], [ec, { ...ec, name: 'other', ec_k: '2' }], [{ name: 'metadata-unavailable' }], undefined,
+  ]) {
+    handler = () => ({ total_bytes: 12 * TiB, total_used_raw_bytes: 4 * TiB, total_avail_bytes: 8 * TiB,
+      pool_capacities: pools });
+    const data = await services.fetchStorageClusterStatus();
+    assert.equal(data.replicaSize, null);
+    assert.equal(data.storageUsableCapacity, 'N/A');
+    assert.equal(data.storageUsedCapacity, '4 TiB');
+    assert.equal(data.storageAvailableCapacity, '8 TiB');
+    if (pools?.includes(ec)) {
+      assert.deepEqual(data.poolCapacities.find(pool => pool.name === 'archive'),
+        { name: 'archive', protection: 'EC 4+2', stored: 'N/A', available: '2 TiB' });
+    }
+  }
 });
 
 test('Tools update checks and executes the separate Tools action', async () => {
@@ -255,10 +376,15 @@ test('cancelled jobs stop polling and report the server guidance', async () => {
 
 test('every wizard receives only user bridges and preserves carrier state', async () => {
   handler = () => ({ code: 200, val: { bridges: ['bridge0', 'virbr0', 'lo'].map((DEVICE) => ({DEVICE, TYPE: 'bridge', STATE: 'connected'})),
-    ethernets: [{ DEVICE: 'eno1', TYPE: 'ethernet', STATE: 'connected', PCI: '0000:01:00.0' }] } });
+    ethernets: [{ DEVICE: 'eno1', TYPE: 'ethernet', STATE: 'connected', PCI: '0000:01:00.0', SPEED: '25G',
+      MAC: '02:ab:00:00:00:01', MODEL: 'Fixture NIC', DRIVER: 'mlx5_core' }] } });
   const inventory = await services.fetchNicInventory();
   assert.deepEqual(inventory.bridges.map((item) => item.value), ['', 'bridge0']);
   assert.match(inventory.passthroughNics[0].label, /connected/);
+  assert.deepEqual(inventory.passthroughNics[0].summary, {
+    name: 'eno1', pci: '0000:01:00.0', state: 'connected', speed: '25G',
+    details: 'ethernet · MAC 02:ab:00:00:00:01 · Fixture NIC · 드라이버 mlx5_core',
+  });
   assert.equal(services.managementBridgeSelection(inventory.bridges, ''), 'bridge0');
   const otherBridge = { value: 'bridge1', label: 'bridge1' };
   assert.equal(services.managementBridgeSelection([inventory.bridges[0], otherBridge], ''), '');

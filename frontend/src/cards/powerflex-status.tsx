@@ -4,9 +4,10 @@ import { Alert, Button, Card, CardBody, CardFooter, CardTitle, Checkbox, Form, F
 import { requestCubeApi } from '../services/api/client';
 import { fetchNicInventory, type InventorySelectOption } from '../services/api/inventory';
 import { useStatusPolling } from '../hooks/useStatusPolling';
+import { InfoGrid, InfoItem } from './status-card-layout';
 import './status-card.scss';
 
-const FALLBACK = { code: 0, val: {} as Record<string, unknown> };
+const FALLBACK = { code: 0, val: {} as Record<string, unknown> | string };
 const fetchStatus = () => requestCubeApi<typeof FALLBACK>('/api/v1/cube/powerflex/status');
 const FIELDS: Array<[string, string, string]> = [
   ['cpu', 'CPU(vCore)', '8'], ['memory', '메모리(GiB)', '16'], ['mgmt_ip', 'PFMP 관리 IP', ''],
@@ -26,6 +27,8 @@ export default function PowerflexStatus() {
   const [action, setAction] = React.useState('deploy');
   const [confirmed, setConfirmed] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
+  const statusEntries = data.val && typeof data.val === 'object' ? Object.entries(data.val) : [];
+  const statusMessage = error || (typeof data.val === 'string' ? data.val : '');
   React.useEffect(() => { if (open) fetchNicInventory().then((inventory) => setBridges(inventory.bridges)).catch((error) => setError(String(error))); }, [open]);
   const run = async () => {
     setBusy(true); setError('');
@@ -37,8 +40,16 @@ export default function PowerflexStatus() {
   };
   return <>
     <Card className="ct-status-card"><CardTitle>PowerFlex·PFMP 상태</CardTitle><CardBody>
-      {error && <Alert isInline variant="warning" title={error} />}
-      {Object.entries(data.val || {}).map(([key, value]) => <p key={key}><strong>{key}</strong>: {typeof value === 'object' ? JSON.stringify(value) : String(value)}</p>)}
+      {statusMessage && <Alert isInline variant="warning" title={statusMessage} />}
+      {statusEntries.length > 0 && (
+        <InfoGrid>
+          {statusEntries.map(([key, value]) => (
+            <InfoItem key={key} label={key} full={typeof value === 'object'}>
+              {typeof value === 'object' ? JSON.stringify(value) : String(value)}
+            </InfoItem>
+          ))}
+        </InfoGrid>
+      )}
       <Button onClick={() => setOpen(true)}>PowerFlex·PFMP 관리</Button>
     </CardBody><CardFooter>{Number(data.code) === 200 ? '상태 조회가 완료되었습니다.' : '상태를 확인하고 있습니다.'}</CardFooter></Card>
     <Modal isOpen={open} onClose={() => !busy && setOpen(false)} variant="medium" aria-label="PowerFlex·PFMP 관리">

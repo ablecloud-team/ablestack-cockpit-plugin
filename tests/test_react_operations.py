@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'python/react_bridge'))
+sys.path.insert(0, str(ROOT / 'python/vm'))
 import operations
 import tasks
 import workflows
@@ -73,6 +74,17 @@ class OperationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             operations.dispatch(a, request('scvm/lifecycle', {'action': 'delete'}, 'GET'))
         a.tool.assert_not_called()
+
+    def test_scvm_reconfigure_plan_is_read_only_and_does_not_start_bootstrap(self):
+        a = adapter()
+        plan = {'fsid': '12345678-abcd-4321-9876-0123456789ab', 'targets': ['cube1', 'scvm1']}
+        req = request('scvm/reconfigure-plan', method='GET')
+        self.assertFalse(operations.should_queue(req))
+        with patch.object(workflows, 'scvm_reconfigure_status', return_value=plan) as inspect, \
+                patch.object(workflows, 'bootstrap') as bootstrap:
+            self.assertEqual(operations.dispatch(a, req), plan)
+        inspect.assert_called_once_with(a)
+        bootstrap.assert_not_called()
 
     def test_vm_resources_keep_the_existing_cli_contract(self):
         a = adapter()
@@ -354,6 +366,45 @@ class OperationTests(unittest.TestCase):
             workflows.deploy(a, {'only': ['scvm_prepare', 'scvm_bootstrap'], 'scvm_missing_only': True}, Mock())
         a.tool.assert_not_called()
 
+    def test_scvm_bonds_are_forwarded_to_cloudinit_and_all_four_pci_devices_go_to_libvirt(self):
+        definition = {'cpu': 8, 'memory': 16, 'disk_type': 'disk_passthrough',
+                      'disk_passthrough_list': ['/dev/disk/by-id/fixture'], 'management_network_bridge': 'bridge0',
+                      'storage_traffic_network_type': 'nic_passthrough_bonding',
+                      'server_nic_passthrough_bonding_list': ['0000:41:00.0', '0000:42:00.0'],
+                      'replication_nic_passthrough_bonding_list': ['0000:41:00.1', '0000:42:00.1'],
+                      'storage_bonds': {'pn': {'name': 'bond9', 'primary': '0000:42:00.0', 'mtu': 8900},
+                                        'cn': {'mode': '802.3ad', 'lacp_rate': 'fast'}}}
+        for missing_only in (False, True):
+            with self.subTest(missing_only=missing_only):
+                a = adapter()
+                a.vm_state.return_value = 'not deployed'
+                a.command.return_value = 'fixture /etc/hosts'
+                with patch.object(workflows.socket, 'gethostname', return_value='cube1'), \
+                     patch.object(Path, 'read_text', side_effect=('fixture private key', 'fixture public key')):
+                    workflows.scvm_prepare(a, {'cube1': definition}, missing_only=missing_only)
+                calls = {call.args[0]: call.args[1] for call in a.tool.call_args_list}
+                seed = calls['vm/create_scvm_cloudinit.py']
+                bonds = json.loads(seed[seed.index('--storage-bonds') + 1])
+                self.assertEqual(bonds['pn']['name'], 'bond9')
+                self.assertEqual(bonds['pn']['primary'], 'enp0s23')
+                self.assertEqual(bonds['pn']['mtu'], 8900)
+                self.assertEqual(bonds['cn']['lacp_rate'], 'fast')
+                self.assertEqual(bonds['cn']['mtu'], 9000)
+                xml = calls['vm/create_scvm_xml.py']
+                for network in ('server', 'replication'):
+                    offset = xml.index(f'--{network}-nic-passthrough-bonding-list') + 1
+                    self.assertEqual(xml[offset:offset + 2], definition[f'{network}_nic_passthrough_bonding_list'])
+
+        a = adapter()
+        for value in (67, 65536, 9000.5, '9000', True):
+            with self.subTest(mtu=value), self.assertRaisesRegex(ValueError, 'PN MTU'):
+                invalid_bonds = dict(definition['storage_bonds'], pn={'mtu': value})
+                workflows.scvm_prepare(a, {'cube1': dict(definition, storage_bonds=invalid_bonds)})
+        definition['replication_nic_passthrough_bonding_list'][0] = '0000:41:00.0'
+        with self.assertRaisesRegex(ValueError, '서로 다른 물리 NIC'):
+            workflows.scvm_prepare(a, {'cube1': definition})
+        a.tool.assert_not_called()
+
     def test_vm_disk_passthrough_still_uses_current_xml_generator(self):
         a = adapter()
         definition = {'cpu': 8, 'memory': 16, 'disk_type': 'disk_passthrough',
@@ -379,6 +430,20 @@ class OperationTests(unittest.TestCase):
         ready.assert_called_once_with(a, 'scvm-mngt')
         self.assertEqual(a.command.call_args.args[0][-3:], [str(ROOT / 'python/bootstrap/center_bootstrap.py'), 'scvm', 'ablestack'])
 
+    def test_bootstrap_failure_returns_only_the_cause_and_log_location(self):
+        a = adapter()
+        a.tool.return_value = {'code': 200, 'val': {'status': 'active'}}
+        a.command.side_effect = RuntimeError('\n'.join(
+            '[ABLESTACK-PROGRESS] ' + line for line in (
+                'Glue 초기화를 시작합니다.', '오류 원인: scvm1에 process.yml이 없습니다.',
+                '오류: 모니터링 설정을 확인합니다. (종료 코드 1)', '구성 실패: 스크립트를 완료하지 못했습니다.',
+            )
+        ))
+        with patch.object(workflows, 'wait_ready'), self.assertRaises(RuntimeError) as error:
+            workflows.bootstrap(a, 'scvm')
+        self.assertEqual(str(error.exception), 'scvm1에 process.yml이 없습니다.\n'
+                         '자세한 내용은 /var/log/scvm_bootstrap.log에서 확인해 주세요.')
+
     def test_cloud_init_terminal_errors_do_not_retry_for_twenty_minutes(self):
         for status in ('error', 'degraded', 'disabled', 'done'):
             a = adapter()
@@ -398,6 +463,19 @@ class OperationTests(unittest.TestCase):
         with patch.object(workflows.time, 'monotonic', side_effect=range(100)), patch.object(workflows.time, 'sleep'):
             with self.assertRaisesRegex(RuntimeError, '초과'):
                 workflows.wait_ready(a, 'scvm-mngt', timeout=10)
+
+    def test_ccvm_wait_reports_initial_setup_once_while_polling(self):
+        a = adapter()
+        a.tool.side_effect = [
+            OSError('connection unavailable'),
+            {'code': 200, 'val': ['status: running']},
+            {'code': 200, 'val': ['status: done']},
+        ]
+        with patch.object(workflows.time, 'monotonic', side_effect=(0, 1, 2, 35, 68)), \
+                patch.object(workflows.time, 'sleep') as sleep, patch.object(workflows, 'emit') as emit:
+            self.assertEqual(workflows.wait_ready(a, 'ccvm-mngt'), {'code': 200})
+        emit.assert_called_once_with(a, '클라우드센터 가상머신 초기 설정을 하는 중입니다.')
+        self.assertEqual(sleep.call_count, 2)
 
 
 class ProgressTests(unittest.TestCase):

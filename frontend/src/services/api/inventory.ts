@@ -6,6 +6,7 @@ export interface InventorySelectOption {
   value: string;
   label: string;
   linkState?: "connected" | "disconnected";
+  summary?: { name: string; pci: string; state: string; speed: string; details: string };
 }
 
 export interface NicInventory {
@@ -99,24 +100,6 @@ function readRecordArray(source: RecordValue, key: string): RecordValue[] {
   return Array.isArray(value) ? value.filter(isRecord) : [];
 }
 
-function deviceLabel(device: RecordValue, includePci: boolean): string {
-  const name = readString(device, ["DEVICE", "device", "name"]);
-  const type = readString(device, ["TYPE", "type"]);
-  const state = readString(device, ["STATE", "state"]);
-  const pci = readString(device, ["PCI", "pci"]);
-  const speed = readString(device, ["SPEED", "speed"]);
-  const model = readString(device, ["MODEL", "model"]);
-  const details = [
-    type,
-    includePci ? pci : "",
-    state,
-    speed,
-    model,
-  ].filter(Boolean);
-
-  return details.length > 0 ? `${name} (${details.join(" · ")})` : name;
-}
-
 function nicOptionValue(device: RecordValue, preferPci: boolean): string {
   const pci = readString(device, ["PCI", "pci"]);
   const name = readString(device, ["DEVICE", "device", "name"]);
@@ -125,14 +108,27 @@ function nicOptionValue(device: RecordValue, preferPci: boolean): string {
 }
 
 function nicOption(device: RecordValue, includePci: boolean): InventorySelectOption {
-  const state = readString(device, ["STATE", "state"]).toLowerCase();
-  const linkState = state === "connected" || state === "connected (externally)"
+  const name = readString(device, ["DEVICE", "device", "name"]);
+  const type = readString(device, ["TYPE", "type"]);
+  const state = readString(device, ["STATE", "state"]);
+  const normalizedState = state.toLowerCase();
+  const pci = includePci ? readString(device, ["PCI", "pci"]) : "";
+  const speed = readString(device, ["SPEED", "speed"]);
+  const model = readString(device, ["MODEL", "model"]);
+  const mac = readString(device, ["MAC", "MAC_ADDRESS", "HWADDR", "mac", "mac_address"]);
+  const driver = readString(device, ["DRIVER", "driver"]);
+  const linkState = normalizedState === "connected" || normalizedState === "connected (externally)"
     ? "connected"
-    : state === "disconnected" ? "disconnected" : undefined;
+    : normalizedState === "disconnected" ? "disconnected" : undefined;
+  const detailParts = [type, pci, state, speed, model].filter(Boolean);
   return {
     value: nicOptionValue(device, includePci),
-    label: deviceLabel(device, includePci),
+    label: detailParts.length ? `${name} (${detailParts.join(" · ")})` : name,
     linkState,
+    summary: {
+      name, pci, state: linkState ?? (state || "unknown"), speed: speed || (includePci ? "속도 미확인" : ""),
+      details: [type, mac && `MAC ${mac}`, model, driver && `드라이버 ${driver}`].filter(Boolean).join(" · "),
+    },
   };
 }
 

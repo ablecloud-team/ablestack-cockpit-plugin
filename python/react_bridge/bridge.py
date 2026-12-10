@@ -218,21 +218,25 @@ def configuration_prepared(config):
 
 def cloud_vm_status():
     target = None
+    state_without_domain = 'not deployed'
     if cluster().get('type') != 'ablestack-standalone':
         status = pcs_status()
         if str(status.get('code')) == '200':
-            target = status.get('val', {}).get('ccvm_running_node') or None
+            infrastructure = status.get('val', {})
+            target = infrastructure.get('ccvm_running_node') or None
+            if not target and infrastructure.get('ccvm_role') == 'Stopped':
+                state_without_domain = 'shut off'
     response = tool('host/virshlist.py', target=target)
     if isinstance(response, dict) and str(response.get('code', 200)) != '200':
         if response.get('message') == 'The CloudCenter VM has not been created.':
-            return {'code': 200, 'data': {'State': 'not deployed'}}
+            return {'code': 200, 'data': {'State': state_without_domain}}
         success(response)
     rows = response.get('data', []) if isinstance(response, dict) else response
     if not isinstance(rows, list):
         raise ValueError('클라우드센터 가상머신 상태를 읽지 못했습니다.')
     vm = next((row for row in rows if row.get('Name') == 'ccvm'), None)
     if vm is None:
-        return {'code': 200, 'data': {'State': 'not deployed'}}
+        return {'code': 200, 'data': {'State': state_without_domain}}
     return {'code': 200, 'data': vm}
 
 
@@ -294,7 +298,7 @@ def route(request):
     if path == '/api/v1/cube/ccvm/status':
         return cloud_vm_status()
     if path == '/api/v1/cube/gluecluster/status':
-        return success(tool('scc_status/scc_status_detail.py', ['detail'])).get('val', {})
+        return success(tool('scc_status/scc_status_detail.py', ['detail', '--pool-capacity'])).get('val', {})
     if path == '/api/v1/cube/gfs/resource/status':
         return tool('gfs/gfs_resource_status.py')
     if path == '/api/v1/cube/gfs/disk/status':

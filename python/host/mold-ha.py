@@ -14,13 +14,20 @@ from pathlib import Path
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import time
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 import warnings
+import xml.etree.ElementTree as ET
+
+
+CLUSTER_PROFILE = Path('/usr/share/cockpit/ablestack/tools/properties/cluster.json')
+NVRAM_DIR = Path('/var/lib/libvirt/qemu/nvram')
 
 
 class Failure(Exception):
@@ -180,17 +187,23 @@ def local_identity():
     return names, addresses - {'127.0.0.1', '::1'}
 
 
-def discover(api, host_id=None):
-    hosts = api.records('listHosts', 'host', type='Routing')
+def find_host(hosts, host_id):
     if host_id:
         matches = [host for host in hosts if host.get('id') == host_id]
     else:
         names, addresses = local_identity()
         matches = [host for host in hosts if str(host.get('name', '')).lower() in names
                    or host.get('ipaddress') in addresses]
-    if len(matches) != 1 or not matches[0].get('clusterid'):
+    if len(matches) != 1 or not matches[0].get('id'):
         raise Failure('현재 호스트를 Mold에서 유일하게 판별하지 못했습니다. --host-id UUID를 지정하세요.')
-    current = matches[0]
+    return matches[0]
+
+
+def discover(api, host_id=None, *, preserve_maintenance=False):
+    hosts = api.records('listHosts', 'host', type='Routing')
+    current = find_host(hosts, host_id)
+    if not current.get('clusterid'):
+        raise Failure('현재 호스트의 클러스터 ID가 없습니다.')
     clusters = api.records('listClusters', 'cluster', id=current['clusterid'])
     if len(clusters) != 1 or clusters[0].get('id') != current['clusterid']:
         raise Failure('현재 호스트의 클러스터 조회 실패')
@@ -202,7 +215,10 @@ def discover(api, host_id=None):
     log('HA 대상 클러스터: {} ({}) / 전체 호스트 {}대'.format(cluster.get('name', ''), cluster['id'], len(members)))
     for host in members:
         log('HA 대상 호스트: {} ({})'.format(host.get('name', ''), host['id']))
-    return dict(cluster_id=cluster['id'], host_id=current['id'], host_ids=sorted(ids))
+    target = dict(cluster_id=cluster['id'], host_id=current['id'], host_ids=sorted(ids))
+    if preserve_maintenance and current.get('resourcestate') == 'Maintenance':
+        target['preserve_maintenance'] = True
+    return target
 
 
 def boolean(value):
@@ -301,19 +317,32 @@ class HAController:
 
     def disable(self):
         log('클러스터 및 전체 호스트 HA 비활성화 시작')
-        self.mutate('disableHAForCluster', clusterid=self.target['cluster_id'])
+        if self.cluster_enabled():
+            try:
+                self.mutate('disableHAForCluster', clusterid=self.target['cluster_id'])
+            except Failure:
+                # Mold may save the disabled cluster flag before rejecting an already-disabled host transition.
+                if self.cluster_enabled():
+                    raise
+                log('Mold 응답 이후 클러스터 HA가 비활성화된 상태임을 확인했습니다.')
         self.wait(lambda: not self.cluster_enabled(), '클러스터 HA 비활성화')
         for host_id in self.target['host_ids']:
-            self.mutate('disableHAForHost', hostid=host_id)
+            if boolean(self.host_ha(host_id)['haenable']):
+                self.mutate('disableHAForHost', hostid=host_id)
         self.wait(self.disabled, '클러스터/전체 호스트 HA 비활성화')
         log('클러스터 및 전체 호스트 HA 비활성화 검증 완료')
 
     def verify_hosts(self):
         def healthy():
             rows = self.validate_inventory()
-            return all(row.get('state') == 'Up' and row.get('resourcestate') == 'Enabled' for row in rows)
-        self.wait(healthy, 'Mold 전체 호스트 Up/Enabled')
-        log('Mold 전체 호스트 Up/Enabled 및 클러스터 구성 검증 완료')
+            return all(row.get('state') == 'Up' and (row.get('resourcestate') == 'Enabled'
+                       or self.preserves_maintenance(row)) for row in rows)
+        self.wait(healthy, 'Mold 전체 호스트 상태')
+        log('Mold 전체 호스트 상태 및 클러스터 구성 검증 완료')
+
+    def preserves_maintenance(self, row):
+        return (self.target.get('preserve_maintenance', False) and row.get('id') == self.target['host_id']
+                and row.get('resourcestate') == 'Maintenance')
 
     def enable(self):
         self.enabling = True
@@ -326,9 +355,14 @@ class HAController:
         self.mutate('enableHAForCluster', clusterid=self.target['cluster_id'])
 
         def enabled():
-            self.validate_inventory()
-            return self.cluster_enabled() and all(boolean(row['haenable']) and row.get('hastate') == 'Available'
-                for row in (self.host_ha(host_id) for host_id in self.target['host_ids']))
+            hosts = self.validate_inventory()
+            if not self.cluster_enabled():
+                return False
+            for host in hosts:
+                row = self.host_ha(host['id'])
+                if not boolean(row['haenable']) or (row.get('hastate') != 'Available' and not self.preserves_maintenance(host)):
+                    return False
+            return True
 
         self.wait(enabled, '클러스터 HA 및 전체 호스트 HA Available')
         self.verify_hosts()
@@ -340,14 +374,180 @@ def completion_prefix(args):
     return 'Full update' if kind == 'full' else 'Mold update' if kind == 'mold' else 'RPM update'
 
 
+def is_standalone():
+    try:
+        value = json.loads(CLUSTER_PROFILE.read_text(encoding='utf-8'))['clusterConfig']['type']
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return isinstance(value, str) and value.strip().lower() == 'ablestack-standalone'
+
+
+def supports_maintenance(script):
+    try:
+        with Path(script).open(encoding='utf-8') as source:
+            return any(line.strip().startswith('--no-maintenance)') for line in source)
+    except FileNotFoundError:
+        return False
+
+
+class HostMaintenance:
+    def __init__(self, api, target):
+        self.controller = HAController(api, target, timeout=1800)
+        self.host_id = target['host_id']
+        self.owned = False
+
+    def resource_state(self):
+        rows = self.controller.api.records('listHosts', 'host', id=self.host_id, type='Routing')
+        rows = [row for row in rows if row.get('id') == self.host_id]
+        if len(rows) != 1 or not rows[0].get('resourcestate'):
+            raise Failure('Mold 유지보수 대상 호스트 상태를 읽을 수 없습니다.')
+        return str(rows[0]['resourcestate']).lower()
+
+    def enter(self):
+        state = self.resource_state()
+        if state == 'maintenance':
+            self.owned = True
+            log('기존 호스트 유지보수 모드를 사용합니다.')
+            return
+        if state != 'enabled':
+            raise Failure('호스트 유지보수 진입을 요청할 수 없는 상태입니다. ' + state)
+        self.owned = True
+        log('Mold 호스트 유지보수 모드 진입 요청')
+        self.controller.mutate('prepareHostForMaintenance', id=self.host_id)
+        terminal = {'maintenance', 'errorinmaintenance', 'errorinprepareformaintenance', 'error'}
+        self.controller.wait(lambda: self.resource_state() in terminal, 'Mold 호스트 유지보수 진입')
+        if self.resource_state() != 'maintenance':
+            raise Failure('Mold 호스트가 유지보수 모드에 진입하지 못했습니다.')
+        log('Mold 호스트 유지보수 모드 진입 확인')
+
+    def leave(self):
+        if not self.owned:
+            return
+        if self.resource_state() != 'enabled':
+            self.controller.mutate('cancelHostMaintenance', id=self.host_id)
+            self.controller.wait(lambda: self.resource_state() == 'enabled', 'Mold 호스트 유지보수 해제')
+        self.owned = False
+        log('Mold 호스트 유지보수 모드 해제 확인')
+
+
+def protected_nvram_paths():
+    virsh = ['virsh', '-c', 'qemu:///system']
+    def xml_output(*args):
+        return subprocess.run([*virsh, *args], check=True, capture_output=True, text=True, timeout=60).stdout
+
+    active = set(xml_output('list', '--uuid').split())
+    domains = set(xml_output('list', '--all', '--uuid').split()) | active
+    protected = set()
+    for domain in domains:
+        os_xml = ET.fromstring(xml_output('dumpxml', domain)).find('os')
+        if os_xml is None:
+            continue
+        files = [os_xml.findtext('loader')]
+        for element in os_xml.findall('nvram') + os_xml.findall('varstore'):
+            files.append(element.get('template'))
+            if domain in active:
+                files.extend((element.text, element.get('path'), element.findtext('path')))
+                files.extend(source.get('file') for source in element.findall('source'))
+        protected.update(Path(path.strip()).resolve() for path in files if path and path.strip().startswith('/'))
+    for descriptor in Path('/proc').glob('[0-9]*/fd/*'):
+        try:
+            filename = os.readlink(descriptor)
+        except OSError:
+            continue
+        if filename.startswith('/') and filename.endswith('.fd'):
+            protected.add(Path(filename).resolve())
+    if set(xml_output('list', '--uuid').split()) != active:
+        raise Failure('NVRAM 검사 중 실행 중인 VM 목록이 변경되었습니다.')
+    return protected
+
+
+def clean_unused_nvram():
+    if not NVRAM_DIR.is_dir():
+        return
+    paths = sorted(NVRAM_DIR.rglob('*.fd'))
+    if not paths:
+        return
+    if NVRAM_DIR.is_symlink():
+        raise Failure('NVRAM 경로가 심볼릭 링크입니다.')
+    try:
+        protected = protected_nvram_paths()
+    except (OSError, subprocess.SubprocessError, ET.ParseError):
+        raise Failure('libvirt에서 VM NVRAM 사용 상태를 확인하지 못했습니다.') from None
+    protected.update(path.resolve() for path in paths if path.is_symlink())
+    candidates = []
+    for path in paths:
+        if path.resolve() in protected or not stat.S_ISREG(path.lstat().st_mode):
+            log('NVRAM 보존: ' + str(path))
+        else:
+            candidates.append(path)
+    if not candidates:
+        return
+    backup = Path(tempfile.mkdtemp(prefix='nvram-update-backup-', dir=NVRAM_DIR.parent))
+    log('NVRAM 백업 디렉터리: ' + str(backup))
+    for path in candidates:
+        target = backup / path.relative_to(NVRAM_DIR)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(target)
+        except OSError as error:
+            raise Failure(f'NVRAM 파일을 백업 위치로 이동하지 못했습니다. {path} ({error.strerror})') from error
+        log('NVRAM 정리: ' + str(path))
+
+
+def run_package_worker(args, command, env, maintenance, output):
+    if maintenance is None:
+        return subprocess.Popen(command, env=env, pass_fds=(args.lock_fd,),
+                                stdout=output, stderr=subprocess.STDOUT).wait()
+    supervisor, worker = socket.socketpair()
+    with supervisor, worker:
+        fd = worker.fileno()
+        env['ABLESTACK_MAINTENANCE_FD'] = str(fd)
+        process = subprocess.Popen(command, env=env, pass_fds=(args.lock_fd, fd),
+                                   stdout=output, stderr=subprocess.STDOUT)
+        worker.close()
+        with supervisor.makefile('rwb', buffering=0) as channel:
+            request = channel.readline(16)
+            if request != b'enter\n':
+                rc = process.wait()
+                if rc == 0 and request != b'skip\n':
+                    raise Failure('업데이트 스크립트가 유지보수 진입을 요청하지 않았습니다.')
+                return rc
+            try:
+                maintenance.enter()
+            except (Failure, OSError):
+                supervisor.shutdown(socket.SHUT_RDWR)
+                process.wait()
+                try:
+                    maintenance.leave()
+                except (Failure, OSError) as error:
+                    log('ERROR: 유지보수 진입 실패 후 상태를 복원하지 못했습니다. ' + str(error))
+                raise
+            channel.write(b'ok\n')
+        rc = process.wait()
+    if rc != 0:
+        if maintenance.owned:
+            log('호스트 패치를 완료하지 못해 Mold 유지보수 모드를 유지합니다.')
+        return rc
+    try:
+        if maintenance.resource_state() != 'maintenance':
+            raise Failure('NVRAM 정리 전 호스트 유지보수 상태를 확인하지 못했습니다.')
+        clean_unused_nvram()
+    finally:
+        maintenance.leave()
+    return 0
+
+
 def run_job(args, api, target, output=None):
-    controller = HAController(api, target)
+    controller = HAController(api, target) if target and not getattr(args, 'no_ha', False) else None
+    maintenance = (HostMaintenance(api, target)
+                   if not args.check and not getattr(args, 'no_maintenance', True) else None)
     changed = False
     try:
-        controller.preflight()
-        if not args.check:
-            changed = True  # Include partially applied or response-lost disable requests.
-            controller.disable()
+        if controller:
+            controller.preflight()
+            if not args.check:
+                changed = True  # Include partially applied or response-lost disable requests.
+                controller.disable()
         kind = getattr(args, 'kind', 'rpms')
         if kind == 'full':
             command = ['bash', args.script, '--background-worker'] + args.worker_arg
@@ -358,13 +558,25 @@ def run_job(args, api, target, output=None):
             command += getattr(args, 'worker_arg', [])
         if args.check:
             command.append('--check')
+        if (args.check or getattr(args, 'no_maintenance', True)) and supports_maintenance(args.script):
+            command.append('--no-maintenance')
+        # Legacy update-mold.sh also uses ABLESTACK_HA_MANAGED to detect its launcher.
         env = dict(os.environ, ABLESTACK_RPM_UPDATE_LOCK_FD=str(args.lock_fd),
-                   ABLESTACK_UPDATE_LOCK_FD=str(args.lock_fd), ABLESTACK_HA_MANAGED='1', LOGFILE=args.log_file)
+                   ABLESTACK_UPDATE_LOCK_FD=str(args.lock_fd),
+                   ABLESTACK_HA_MANAGED='1' if controller or kind == 'mold' else '0', LOGFILE=args.log_file)
+        if kind == 'mold':
+            env['ABLESTACK_MOLD_UPDATE_STANDALONE'] = '1' if getattr(args, 'standalone', False) else '0'
         # The package worker retains the host lock even if this supervisor exits.
-        process = subprocess.Popen(command, env=env, pass_fds=(args.lock_fd,),
-                                   stdout=output, stderr=subprocess.STDOUT)
-        if process.wait() != 0:
+        if run_package_worker(args, command, env, maintenance, output) != 0:
             raise Failure('RPM 업데이트 또는 설치 후 검증에 실패했습니다.')
+        if controller is None:
+            if args.check:
+                log('업데이트 대상 RPM 사전 검사 완료.')
+            elif kind == 'full' and maintenance is not None:
+                log('Full update finished: completed. Reboot, then update ABLESTACK Tools.')
+            elif kind != 'full':
+                log(completion_prefix(args) + ' finished: completed. Package and host verification completed.')
+            return
         if args.check:
             log('Mold HA 조회 및 RPM 사전 검사 완료. HA 설정/RPM 설치는 변경하지 않았습니다.')
             return
@@ -418,7 +630,7 @@ def launch_background(args, api, target, stream):
         read_fd = -1
         with os.fdopen(write_fd, 'w', encoding='utf-8') as pipe:
             write_fd = -1
-            json.dump(dict(args=vars(args), api=api.config, target=target), pipe)
+            json.dump(dict(args=vars(args), api=api.config if api is not None else None, target=target), pipe)
         log('RPM 업데이트 시작. PID: {}'.format(process.pid))
         log('ABLESTACK_UPDATE_STARTED_PID={}'.format(process.pid))
         # Machine-readable launcher result for Cockpit; no authentication data.
@@ -446,7 +658,7 @@ def main(argv=None):
         with os.fdopen(state_fd, 'r', encoding='utf-8') as pipe:
             state = json.load(pipe)
         args = argparse.Namespace(**state['args'])
-        api, target = Api(state['api']), state['target']
+        api, target = (Api(state['api']) if state['api'] is not None else None), state['target']
         del state
         try:
             run_job(args, api, target)
@@ -468,6 +680,8 @@ def main(argv=None):
     parser.add_argument('--credentials-stdin', action='store_true')
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--foreground', action='store_true')
+    parser.add_argument('--no-maintenance', action='store_true')
+    parser.add_argument('--no-ha', action='store_true', help='Skip Mold cluster and host HA changes')
     parser.add_argument('--api-url', default='http://ccvm:8080/client/api')
     parser.add_argument('--domain', default='/')
     parser.add_argument('--host-id')
@@ -485,21 +699,37 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, interrupted)
     with logging_to(args.log_file, True) as stream:
         try:
-            if args.credentials_stdin:
-                try:
-                    credentials = json.loads(sys.stdin.read(65537))
-                    if (not isinstance(credentials, dict) or not isinstance(credentials.get('username'), str)
-                            or not credentials['username'].strip() or not isinstance(credentials.get('password'), str)
-                            or not credentials['password']):
-                        raise ValueError()
-                except (ValueError, TypeError):
-                    raise Failure('Mold 관리자 ID/비밀번호 입력 형식이 잘못되었습니다.') from None
-                api = authenticate(args, credentials)
-                del credentials
+            args.standalone = is_standalone()
+            if args.kind == 'mold':
+                args.no_maintenance = True
+            if args.standalone:
+                args.no_maintenance = True
+                args.no_ha = True
+                log('Standalone 업데이트: Mold 클러스터 HA 및 호스트 유지보수를 생략합니다.')
+            if not args.no_maintenance and not args.check and not supports_maintenance(args.script):
+                raise Failure('유지보수 모드를 지원하는 업데이트 스크립트가 필요합니다. 이전 ISO에는 --no-maintenance를 사용하세요.')
+            if args.no_ha and (args.no_maintenance or args.check):
+                api, target = None, None
             else:
-                api = authenticate(args)
-            target = discover(api, args.host_id)
-            HAController(api, target).preflight()
+                if args.credentials_stdin:
+                    try:
+                        credentials = json.loads(sys.stdin.read(65537))
+                        if (not isinstance(credentials, dict) or not isinstance(credentials.get('username'), str)
+                                or not credentials['username'].strip() or not isinstance(credentials.get('password'), str)
+                                or not credentials['password']):
+                            raise ValueError()
+                    except (ValueError, TypeError):
+                        raise Failure('Mold 관리자 ID/비밀번호 입력 형식이 잘못되었습니다.') from None
+                    api = authenticate(args, credentials)
+                    del credentials
+                else:
+                    api = authenticate(args)
+                if args.no_ha:
+                    host = find_host(api.records('listHosts', 'host', type='Routing'), args.host_id)
+                    target = {'host_id': host['id']}
+                else:
+                    target = discover(api, args.host_id, preserve_maintenance=args.no_maintenance)
+                    HAController(api, target).preflight()
             if args.foreground or args.check:
                 # Package command output goes straight to the log; HA progress is mirrored.
                 run_job(args, api, target, output=stream)

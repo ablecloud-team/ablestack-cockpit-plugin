@@ -85,7 +85,7 @@ def prepareCcvmDisk():
     try:
         progress('CCVM OS 이미지를 스토리지에 적재합니다. 이미지 적재 후 디스크 크기 설정, 고가용성 리소스 등록, VM 시작을 진행합니다.')
         convert_to_rbd('/var/lib/libvirt/images/ablestack-template-back.qcow2', 'rbd:rbd/ccvm')
-        run_step('CCVM RBD 디스크 크기를 500 GiB로 설정합니다.', ['rbd', 'resize', '-s', '500G', 'ccvm'])
+        run_step('CCVM RBD 디스크 크기를 650 GiB로 설정합니다.', ['rbd', 'resize', '-s', '650G', 'rbd/ccvm'])
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         return createReturn(code=500, val='CCVM 디스크 이미지 변환 또는 크기 변경 실패: ' + str(error))
     return None

@@ -4,7 +4,6 @@ import {
   CardHeader,
   CardTitle,
   CardBody,
-  CardFooter,
   Dropdown,
   DropdownGroup,
   DropdownList,
@@ -12,7 +11,6 @@ import {
   MenuToggle,
 } from "@patternfly/react-core";
 import CloudClusterMigrationModal from "./cloud-cluster-migration-modal";
-import { StatusLoadingMessage } from "./status-loading";
 import ActionProgressModal from "../components/common/ActionProgressModal";
 import type { ActionProgressPhase } from "../components/common/ActionProgressModal";
 import ConfirmActionModal from "../components/common/ConfirmActionModal";
@@ -28,6 +26,7 @@ import {
   clusterStatusMeta,
   InfoGrid,
   InfoItem,
+  StatusCardFooter,
   StatusCardHeading,
 } from "./status-card-layout";
 import "./status-card.scss";
@@ -58,10 +57,11 @@ CloudClusterConfirmAction,
 interface CloudClusterStatusProps {
   pollingEnabled?: boolean;
   readOnly?: boolean;
+  showCurrentStatus?: boolean;
   onReadyChange?: (ready: boolean) => void;
 }
 
-export default function CloudClusterStatus({ pollingEnabled = true, readOnly = false, onReadyChange }: CloudClusterStatusProps) {
+export default function CloudClusterStatus({ pollingEnabled = true, readOnly = false, showCurrentStatus = false, onReadyChange }: CloudClusterStatusProps) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState<CloudClusterConfirmAction | null>(null);
   const [isMigrationModalOpen, setIsMigrationModalOpen] = React.useState(false);
@@ -84,16 +84,6 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
 
   const statusMeta = clusterStatusMeta(data.clusterStatus, isCollecting);
 
-  const isClusterError = data.clusterStatus === "HEALTH_ERR";
-  const isClusterUnknown = data.clusterStatus === "N/A" || data.clusterStatus === "";
-  const footerMessage = isCollecting
-    ? "호스트 클러스터 상태를 확인하고 있습니다."
-    : isClusterUnknown
-    ? "호스트 클러스터 상태 정보를 확인할 수 없습니다."
-    : isClusterError
-      ? "호스트 클러스터가 구성되지 않았습니다."
-      : "호스트 클러스터가 구성되었습니다.";
-  const footerColor = `var(--pf-t--global--text--color--status--${isCollecting || isClusterUnknown ? 'warning' : isClusterError ? 'danger' : 'success'}--default)`;
   const isActionRunning = actionProgress.isOpen && actionProgress.phase === "running";
   const isClusterReady = data.clusterStatus === "HEALTH_OK" && data.nodeStatus !== "N/A";
   const isCloudVmRunning = data.resourceStatus === "실행중";
@@ -258,22 +248,24 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
 
       <CardBody>
         <InfoGrid>
-          <InfoItem label="클러스터 상태">
-              <DotStatus tone={statusMeta.color}>
-                {statusMeta.label}
-              </DotStatus>
+          <InfoItem label="클러스터 상태" full>
+            <DotStatus tone={statusMeta.color}>
+              {statusMeta.label}
+            </DotStatus>
           </InfoItem>
           <InfoItem label="노드 구성" full mono>{data.nodeStatus}</InfoItem>
           <InfoItem label="CCVM 실행 노드" mono>{data.executionNode}</InfoItem>
-          <InfoItem label="현재 DC" mono>{data.currentDc}</InfoItem>
+          <InfoItem label="클러스터 마스터 노드(DC)" mono>{data.currentDc}</InfoItem>
         </InfoGrid>
       </CardBody>
 
-      <CardFooter className="ct-status-card__footer" style={{ color: footerColor }}>
-        {isCollecting ? (
-          <StatusLoadingMessage>{footerMessage}</StatusLoadingMessage>
-        ) : footerMessage}
-      </CardFooter>
+      <StatusCardFooter
+        name="호스트 클러스터"
+        kind="cluster"
+        status={statusMeta}
+        isCollecting={isCollecting}
+        showCurrentStatus={showCurrentStatus}
+      />
 
       {currentConfirmAction && (
         <ConfirmActionModal

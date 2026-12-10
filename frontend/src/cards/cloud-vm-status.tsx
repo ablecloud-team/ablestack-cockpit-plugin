@@ -5,14 +5,12 @@ import {
   CardHeader,
   CardTitle,
   CardBody,
-  CardFooter,
   Dropdown,
   DropdownGroup,
   DropdownList,
   DropdownItem,
   MenuToggle,
 } from "@patternfly/react-core";
-import { StatusLoadingMessage } from "./status-loading";
 import ConfirmActionModal from "../components/common/ConfirmActionModal";
 import SelectActionModal from "../components/common/SelectActionModal";
 import TextInputConfirmModal from "../components/common/TextInputConfirmModal";
@@ -41,6 +39,7 @@ import {
   InfoItem,
   NicGroup,
   nicName,
+  StatusCardFooter,
   StatusCardHeading,
   stripStatusLabel,
   UsageProgress,
@@ -105,7 +104,7 @@ CloudVmSelectAction,
   },
 };
 
-export default function CloudVmStatus({ pollingEnabled = true, readOnly = false }: { pollingEnabled?: boolean; readOnly?: boolean }) {
+export default function CloudVmStatus({ pollingEnabled = true, readOnly = false, showCurrentStatus = false }: { pollingEnabled?: boolean; readOnly?: boolean; showCurrentStatus?: boolean }) {
   const [dbBackupOpen, setDbBackupOpen] = React.useState(false);
   const [isOpen, setIsOpen] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState<CloudVmConfirmAction | null>(null);
@@ -132,16 +131,6 @@ export default function CloudVmStatus({ pollingEnabled = true, readOnly = false 
 
   const statusMeta = vmStatusMeta(data.vmStatus, isCollecting);
 
-  const isVmError = data.vmStatus === "HEALTH_ERR";
-  const isVmUnknown = data.vmStatus === "N/A" || data.vmStatus === "";
-  const footerMessage = isCollecting
-    ? "클라우드센터 가상머신 상태를 확인하고 있습니다."
-    : isVmUnknown
-    ? "클라우드센터 가상머신 상태 정보를 확인할 수 없습니다."
-    : isVmError
-      ? "클라우드센터 가상머신이 배포되지 않았습니다."
-      : "클라우드센터 가상머신이 배포되었습니다.";
-  const footerColor = `var(--pf-t--global--text--color--status--${isCollecting || isVmUnknown ? 'warning' : isVmError ? 'danger' : 'success'}--default)`;
   const isVmRunning = data.vmStatus === "running";
   const currentConfirmAction = confirmAction ? CLOUD_VM_CONFIRM_ACTIONS[confirmAction] : null;
   const currentSelectAction = selectAction ? CLOUD_VM_SELECT_ACTIONS[selectAction] : null;
@@ -367,12 +356,16 @@ export default function CloudVmStatus({ pollingEnabled = true, readOnly = false 
         </InfoGrid>
 
         <UsageProgress
-          label="ROOT Disk 사용량"
+          label="ROOT 디스크 사용량"
           value={compactDiskUsage(data.rootDiskSize)}
         />
         <UsageProgress
-          label="세컨더리 Disk 사용량"
-          value={compactDiskUsage(data.secondaryDiskSize)}
+          label="NFS 디스크 사용량"
+          value={compactDiskUsage(data.nfsDiskSize)}
+        />
+        <UsageProgress
+          label="Wall 디스크 사용량"
+          value={compactDiskUsage(data.wallDiskSize)}
         />
 
         <CardDivider />
@@ -388,11 +381,13 @@ export default function CloudVmStatus({ pollingEnabled = true, readOnly = false 
         />
       </CardBody>
 
-      <CardFooter className="ct-status-card__footer" style={{ color: footerColor }}>
-        {isCollecting ? (
-          <StatusLoadingMessage>{footerMessage}</StatusLoadingMessage>
-        ) : footerMessage}
-      </CardFooter>
+      <StatusCardFooter
+        name="클라우드센터 가상머신"
+        kind="vm"
+        status={statusMeta}
+        isCollecting={isCollecting}
+        showCurrentStatus={showCurrentStatus}
+      />
 
       {currentConfirmAction && (
         <ConfirmActionModal

@@ -25,7 +25,8 @@ env['LANGUAGE']="en"
 def parseArgs():
     parser = argparse.ArgumentParser(description='Storage Cluster Status Details', epilog='copyrightⓒ 2021 All rights reserved by ABLECLOUD™')
     ''' action값 확인'''
-    parser.add_argument('action', choices=['detail'])    
+    parser.add_argument('action', choices=['detail'])
+    parser.add_argument('--pool-capacity', action='store_true', help='Include pool capacity and protection settings')
     ''' output 민감도 추가(v갯수에 따라 output및 log가 많아짐) '''
     parser.add_argument("-v", "--verbose", action='count', default=0, help="increase output verbosity")
     ''' flag 추가(샘플임, 테스트용으로 json이 아닌 plain text로 출력하는 플래그 역할) '''
@@ -34,11 +35,91 @@ def parseArgs():
     parser.add_argument("-V", "--Version", action='version', version="%(prog)s 1.0")
     return parser.parse_args()
 
+def read_ceph_json(*args):
+    try:
+        return json.loads(check_output(['ceph', *args, '-f', 'json'], text=True, env=env,
+                                       stderr=subprocess.DEVNULL, timeout=10))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def format_capacity_bytes(value):
+    if not isinstance(value, int) or value < 0:
+        return 'N/A'
+    size = float(value)
+    for unit in ('B', 'KiB', 'MiB', 'GiB', 'TiB'):
+        if size < 1024:
+            return f'{size:.2f}'.rstrip('0').rstrip('.') + f' {unit}'
+        size /= 1024
+    return f'{size:.2f}'.rstrip('0').rstrip('.') + ' PiB'
+
+
+def collect_capacity(include_pools):
+    df = read_ceph_json('df')
+    if not isinstance(df, dict):
+        return {}
+    raw = df.get('stats') or {}
+    total = raw.get('total_bytes')
+    available = raw.get('total_avail_bytes')
+    used = raw.get('total_used_raw_bytes')
+    if used is None and isinstance(total, int) and isinstance(available, int) and total >= available:
+        used = total - available
+    ratio = raw.get('total_used_raw_ratio')
+    if ratio is None and isinstance(total, int) and total > 0 and isinstance(used, int):
+        ratio = used / total
+    result = {
+        'total_bytes': total,
+        'total_avail_bytes': available,
+        'total_used_raw_bytes': used,
+        'avail': format_capacity_bytes(available),
+        'used': format_capacity_bytes(used),
+        'usage_percentage': f'{ratio * 100:.2f}' if isinstance(ratio, (int, float)) else 'N/A',
+    }
+    pools = df.get('pools')
+    if not include_pools or not isinstance(pools, list):
+        return result
+
+    settings = read_ceph_json('osd', 'pool', 'ls', 'detail')
+    configs = {
+        pool['pool']: pool
+        for pool in (settings if isinstance(settings, list) else [])
+        if isinstance(pool, dict) and 'pool' in pool
+    }
+    profiles = {}
+    pool_capacities = []
+    for pool in pools:
+        if not isinstance(pool, dict) or not pool.get('name'):
+            continue
+        config = configs.get(pool.get('id'), {})
+        stats = pool.get('stats') or {}
+        pool_type = config.get('type')
+        row = {
+            'name': pool['name'],
+            'crush_rule': config.get('crush_rule'),
+            'stored_bytes': stats.get('stored'),
+            'max_avail_bytes': stats.get('max_avail'),
+        }
+        if pool_type in (1, '1', 'replicated'):
+            row['replica_size'] = config.get('size')
+        elif pool_type in (3, '3', 'erasure'):
+            profile = config.get('erasure_code_profile')
+            row['erasure_coded'] = True
+            if profile:
+                if profile not in profiles:
+                    profiles[profile] = read_ceph_json('osd', 'erasure-code-profile', 'get', profile)
+                parameters = profiles[profile]
+                if isinstance(parameters, dict):
+                    row.update(ec_k=parameters.get('k'), ec_m=parameters.get('m'))
+        pool_capacities.append(row)
+
+    return {**result, 'pool_capacities': pool_capacities}
+
+
 '''
 함수명 : statusDetail
 주요 기능 : 스토리지 클러스트 상태 상세조회
 '''
-def statusDetail(): 
+def statusDetail(include_pools=False):
     ret_val = 'N/A'
     cluster_status = 'HEALTH_ERR'
     osd = 'N/A'
@@ -53,6 +134,7 @@ def statusDetail():
     usage_percentage = 'N/A'
     maintenance_status = False
     output_json = 'N/A'
+    capacity = {}
 
     try:
         ''' 클러스터 유지보수모드인지 체크 리턴값이 0 이면 true, 1이면 false값 세팅 '''
@@ -108,19 +190,7 @@ def statusDetail():
             mgr= "N/A"
             mgr_cnt = "N/A"
 
-        '''클러스터 디스크용량 체크 0 이면 정상, 아니면 N/A '''
-        rc = call(['ceph df | grep TOTAL'], universal_newlines=True, shell=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)        
-        if rc == 0:
-            '''클러스터 디스크 사용가능 용량, 사용량, 사용량 % 확인'''
-            output = check_output(['ceph df | grep TOTAL'], universal_newlines=True, shell=True, env=env)        
-            output = ' '.join(output.split()).split()        
-            available = output[3] + " "+ output[4]
-            used = output[7] + " "+ output[8]
-            usage_percentage = output[9]
-        else :
-            available= "N/A"
-            used = "N/A"
-            usage_percentage = "N/A"
+        capacity = collect_capacity(include_pools)
         ret_val = {
             'cluster_status': cluster_status, 
             'osd': osd, 
@@ -134,7 +204,9 @@ def statusDetail():
             'used': used,
             'usage_percentage': usage_percentage, 
             'maintenance_status': maintenance_status,
-            'json_raw' : output_json}
+            'json_raw' : output_json,
+            **capacity,
+        }
         ret = createReturn(code=200, val=ret_val, retname='Storage Cluster Status Detail')
     except Exception as e:
         ret_val = {
@@ -150,7 +222,9 @@ def statusDetail():
             'used': used,
             'usage_percentage': usage_percentage, 
             'maintenance_status': maintenance_status,
-            'json_raw' : output_json}
+            'json_raw' : output_json,
+            **capacity,
+        }
         ret = createReturn(code=500, val=ret_val, retname='Storage Cluster Status Detail')        
     return print(json.dumps(json.loads(ret), indent=4))
 
@@ -158,5 +232,5 @@ if __name__ == '__main__':
     '''parser 생성'''
     args = parseArgs()    
     if args.action == 'detail':        
-        statusDetail()    
+        statusDetail(args.pool_capacity)
     '''print(ret)'''

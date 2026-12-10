@@ -356,38 +356,37 @@ export default function GfsDiskStatus({ pollingEnabled = true, readOnly = false 
           <InfoItem label="마운트 수">
             {mountDetails.length > 0 ? `${mountDetails.length}개` : "N/A"}
           </InfoItem>
-          <InfoItem label="마운트별 용량" full>
-            <div className="ct-status-card__mount-capacity-list">
-              {mountDetails.length > 0 ? mountDetails.map((mountInfo, index) => (
-                <div
-                  className="ct-status-card__mount-capacity"
-                  key={`${mountInfo.mountPath}-${index}`}
-                >
-                  <div className="ct-status-card__mount-capacity-head">
-                    <button
-                      type="button"
-                      className="ct-status-card__mount ct-status-card__mount-button"
-                      onClick={() => openMountInfoModal(mountInfo)}
-                    >
-                      {mountInfo.mountPath}
-                    </button>
-                    <span className="ct-status-card__mount-capacity-meta">
-                      {mountCapacityLabel(mountInfo)}
-                    </span>
-                  </div>
-                  <div className="ct-status-card__capacity-bar ct-status-card__mount-capacity-bar">
-                    <div
-                      className="ct-status-card__capacity-fill"
-                      style={{ inlineSize: `${parseUsagePercent(mountInfo.usagePercentage ?? "") ?? 0}%` }}
-                    />
-                  </div>
-                </div>
-              )) : (
-                <span>N/A</span>
-              )}
-            </div>
-          </InfoItem>
         </InfoGrid>
+        <div className="ct-status-card__mount-capacity-list">
+          <span className="ct-status-card__info-label">마운트별 용량</span>
+          {mountDetails.length > 0 ? mountDetails.map((mountInfo, index) => (
+            <div
+              className="ct-status-card__mount-capacity"
+              key={`${mountInfo.mountPath}-${index}`}
+            >
+              <div className="ct-status-card__mount-capacity-head">
+                <button
+                  type="button"
+                  className="ct-status-card__mount ct-status-card__mount-button"
+                  onClick={() => openMountInfoModal(mountInfo)}
+                >
+                  {mountInfo.mountPath}
+                </button>
+                <span className="ct-status-card__mount-capacity-meta">
+                  {mountCapacityLabel(mountInfo)}
+                </span>
+              </div>
+              <div className="ct-status-card__capacity-bar ct-status-card__mount-capacity-bar">
+                <div
+                  className="ct-status-card__capacity-fill"
+                  style={{ inlineSize: `${parseUsagePercent(mountInfo.usagePercentage ?? "") ?? 0}%` }}
+                />
+              </div>
+            </div>
+          )) : (
+            <span className="ct-status-card__info-value">N/A</span>
+          )}
+        </div>
       </CardBody>
 
       <CardFooter

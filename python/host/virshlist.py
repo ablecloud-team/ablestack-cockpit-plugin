@@ -38,6 +38,9 @@ def openClusterJson():
 cluster_json_data = openClusterJson()
 os_type = cluster_json_data["clusterConfig"]["type"]
 
+DISK_MOUNTS = {'/': 'DISK', '/nfs': 'SECOND_DISK', '/wall': 'WALL_DISK'}
+DISK_FIELDS = ('CAP', 'ALLOC', 'PHY', 'USAGE_RATE')
+
 def collect_vm_info(vm):
     """
     Collect detailed information about a single VM.
@@ -46,6 +49,9 @@ def collect_vm_info(vm):
     vm['mac'] = "Unknown"
     vm['nictype'] = "Unknown"
     vm['nicbridge'] = "Unknown"
+    for prefix in DISK_MOUNTS.values():
+        for field in DISK_FIELDS:
+            vm[f'{prefix}_{field}'] = "N/A"
 
     try:
         # Collect basic VM information
@@ -58,14 +64,6 @@ def collect_vm_info(vm):
 
         if vm['State'] == "running":
             vm['prefix'] = "N/A"
-            vm['DISK_CAP'] = "N/A"
-            vm['DISK_ALLOC'] = "N/A"
-            vm['DISK_PHY'] = "N/A"
-            vm['DISK_USAGE_RATE'] = "N/A"
-            vm['SECOND_DISK_CAP'] = "N/A"
-            vm['SECOND_DISK_ALLOC'] = "N/A"
-            vm['SECOND_DISK_PHY'] = "N/A"
-            vm['SECOND_DISK_USAGE_RATE'] = "N/A"
             vm['GW'] = "N/A"
             vm['DNS'] = "N/A"
             vm['MOLD_SERVICE_STATUE'] = "N/A"
@@ -109,7 +107,7 @@ def collect_vm_info(vm):
             try:
                 ret = legacy_vm_output('ccvm-mngt').splitlines()
 
-                # Split SSH output by marker
+                # The marker separates disk usage from network and service values.
                 marker = "__END_DF__"
                 marker_index = ret.index(marker) if marker in ret else len(ret)
                 df_lines = ret[:marker_index]
@@ -118,18 +116,13 @@ def collect_vm_info(vm):
                 # Parse disk usage
                 vm['blk'] = df_lines[:]
                 for line in df_lines:
-                    if 'rl-root' in line:
-                        items = line.split(maxsplit=5)
-                        vm['DISK_CAP'] = items[1]
-                        vm['DISK_ALLOC'] = items[2]
-                        vm['DISK_PHY'] = items[3]
-                        vm['DISK_USAGE_RATE'] = items[4]
-                    if 'rl-nfs' in line:
-                        items = line.split(maxsplit=5)
-                        vm['SECOND_DISK_CAP'] = items[1]
-                        vm['SECOND_DISK_ALLOC'] = items[2]
-                        vm['SECOND_DISK_PHY'] = items[3]
-                        vm['SECOND_DISK_USAGE_RATE'] = items[4]
+                    items = line.split(maxsplit=5)
+                    if len(items) != 6:
+                        continue
+                    prefix = DISK_MOUNTS.get(items[5])
+                    if prefix:
+                        for field, value in zip(DISK_FIELDS, items[1:5]):
+                            vm[f'{prefix}_{field}'] = value
 
                 # Parse gateway, DNS, service status
                 vm['GW'] = tail[0] if len(tail) > 0 else "N/A"
@@ -144,14 +137,6 @@ def collect_vm_info(vm):
             vm['nictype'] = "N/A"
             vm['nicbridge'] = "N/A"
             vm['prefix'] = "N/A"
-            vm['DISK_CAP'] = "N/A"
-            vm['DISK_ALLOC'] = "N/A"
-            vm['DISK_PHY'] = "N/A"
-            vm['DISK_USAGE_RATE'] = "N/A"
-            vm['SECOND_DISK_CAP'] = "N/A"
-            vm['SECOND_DISK_ALLOC'] = "N/A"
-            vm['SECOND_DISK_PHY'] = "N/A"
-            vm['SECOND_DISK_USAGE_RATE'] = "N/A"
             vm['GW'] = "N/A"
             vm['DNS'] = "N/A"
             vm['MOLD_SERVICE_STATUE'] = "N/A"

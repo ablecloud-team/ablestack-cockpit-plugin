@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 
 from operations import atom, checked, choice, flag, host_list, hosts, number, storage_action
 from progress import emit, report_scvm_placement, run
+from scvm_bonding import passthrough_bonds
 
 
 def pcs_hosts(a):
@@ -28,7 +29,7 @@ def cidr(value, prefix):
     return str(interface.ip), str(interface.network.prefixlen)
 
 
-def cloudinit(a, kind, options, target=None):
+def cloudinit(a, kind, options, target=None, *, storage_bonds=None):
     config = a.cluster()
     row = local_row(a, target)
     manage = config.get('mngtNic', {})
@@ -49,6 +50,8 @@ def cloudinit(a, kind, options, target=None):
         for field, profile_key in [('pn', 'scvm'), ('cn', 'scvmCn')]:
             address, bits = cidr(options.get(field + '_ip') or row[profile_key], options.get(field + '_prefix') or 24)
             args += ['--' + field + '-ip', address, '--' + field + '-prefix', bits]
+        if storage_bonds is not None:
+            args += ['--storage-bonds', json.dumps(storage_bonds)]
     else:
         args += ['--mgmt-nic', 'enp0s20', '--host-names', ' '.join(map(atom, pcs_hosts(a)))]
         if options.get('sn_ip'):
@@ -77,11 +80,15 @@ def wait_ready(a, target, timeout=1200):
             last_error = status
         except (OSError, RuntimeError) as error:
             last_error = str(error)
-        if time.monotonic() >= next_progress:
-            remaining = max(0, int(deadline - time.monotonic()))
-            emit(a, '가상머신 초기 설정 완료를 기다리고 있습니다. 남은 대기 시간: ' + str(remaining) +
-                 '초. 연결 상태와 cloud-init 진행 상태를 확인 중입니다.')
-            next_progress = time.monotonic() + 30
+        if next_progress is not None and time.monotonic() >= next_progress:
+            if target == 'ccvm-mngt':
+                emit(a, '클라우드센터 가상머신 초기 설정을 하는 중입니다.')
+                next_progress = None
+            else:
+                remaining = max(0, int(deadline - time.monotonic()))
+                emit(a, '가상머신 초기 설정 완료를 기다리고 있습니다. 남은 대기 시간: ' + str(remaining) +
+                     '초. 연결 상태와 cloud-init 진행 상태를 확인 중입니다.')
+                next_progress = time.monotonic() + 30
         time.sleep(3)
     raise RuntimeError(target + ' 초기 설정 완료를 기다리는 시간이 초과되었습니다. ' + last_error[-500:])
 
@@ -103,17 +110,42 @@ def apply_license(a, roles):
     return {'code': 200}
 
 
-def bootstrap(a, kind):
+def bootstrap_failure(error, kind):
+    lines = str(error).strip().splitlines()
+    progress = [line.removeprefix('[ABLESTACK-PROGRESS] ') for line in lines
+                if line.startswith('[ABLESTACK-PROGRESS] ')]
+    for prefix in ('오류 원인: ', '오류: ', '구성 실패: '):
+        reason = next((line.removeprefix(prefix) for line in reversed(progress) if line.startswith(prefix)), '')
+        if reason:
+            break
+    else:
+        reason = lines[0] if len(lines) == 1 and not progress else '센터 구성 작업을 완료하지 못했습니다.'
+    return f'{reason}\n자세한 내용은 /var/log/{kind}_bootstrap.log에서 확인해 주세요.'
+
+
+def scvm_reconfigure_status(a):
+    return a.parse_output(a.command(
+        ['python3', '-u', str(a.ROOT / 'python/bootstrap/center_bootstrap.py'), 'scvm', '--check-reconfigure'],
+        timeout=900))
+
+
+def bootstrap(a, kind, reconfigure_fsid=None):
     if kind == 'scvm' and a.cluster().get('addedHost') == socket.gethostname().split('.')[0]:
         raise ValueError('추가 호스트의 SCVM을 기존 Glue 클러스터에 연결해 주세요.')
+    if reconfigure_fsid is not None and (kind != 'scvm' or not isinstance(reconfigure_fsid, str)):
+        raise ValueError('다시 구성할 Glue FSID를 확인해 주세요.')
     title = '스토리지센터' if kind == 'scvm' else '클라우드센터'
     run(a, title + ' 가상머신 초기 설정 확인', lambda: wait_ready(a, kind + '-mngt'))
     info = checked(a, 'license/register_license.py', ['--status']).get('val', {})
     if info.get('status') != 'active':
         raise ValueError('유효한 라이선스 등록이 필요합니다.')
-    run(a, title + ' 구성', lambda: a.command(
-        ['python3', '-u', str(a.ROOT / 'python/bootstrap/center_bootstrap.py'), kind,
-         info.get('oem') or 'ablestack'], timeout=7500))
+    command = ['python3', '-u', str(a.ROOT / 'python/bootstrap/center_bootstrap.py'), kind, info.get('oem') or 'ablestack']
+    if reconfigure_fsid is not None:
+        command.extend(['--reconfigure-fsid', reconfigure_fsid])
+    try:
+        run(a, title + ' 구성', lambda: a.command(command, timeout=7500))
+    except (OSError, RuntimeError, ValueError) as error:
+        raise RuntimeError(bootstrap_failure(error, kind)) from None
     return {'code': 200, 'message': ('스토리지센터' if kind == 'scvm' else '클라우드센터') + ' 구성이 완료되었습니다.'}
 
 
@@ -196,6 +228,8 @@ def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
             raise ValueError('현재 호스트의 스토리지센터 VM만 배포할 수 있습니다.')
         if a.vm_state('scvm') != 'not deployed':
             raise ValueError('스토리지센터 VM이 이미 등록되어 있습니다. 상태를 새로고침해 주세요.')
+    bonds_by_host = {target: passthrough_bonds(definition) for target, definition in definitions.items()
+                     if definition.get('storage_traffic_network_type') == 'nic_passthrough_bonding'}
     for target, definition in definitions.items():
         if target not in hosts(a):
             raise ValueError('클러스터에 등록되지 않은 호스트입니다.')
@@ -222,7 +256,10 @@ def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
                 values = definition[key] if isinstance(definition[key], list) else [definition[key]]
                 args += ['--' + key.replace('_', '-'), *map(atom, values)]
         options = {} if missing_only else (cloudinit_options or {}).get(target, {})
-        cloudinit(a, 'scvm', options, target)
+        if target in bonds_by_host:
+            cloudinit(a, 'scvm', options, target, storage_bonds=bonds_by_host[target])
+        else:
+            cloudinit(a, 'scvm', options, target)
         result = checked(a, 'vm/create_scvm_xml.py', args, target)
         report_scvm_placement(a, result, target)
         if missing_only:

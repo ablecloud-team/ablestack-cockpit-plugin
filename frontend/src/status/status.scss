@@ -128,7 +128,10 @@
   border-radius: 6px;
   color: #795600;
   background: #fff8e5;
-  font-weight: 600;
+  font-size: 1.0625rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
   overflow-wrap: anywhere;
 }
 
@@ -1629,6 +1632,9 @@
 }
 
 .ct-deploy-ribbon .pf-v6-c-button.ct-deploy-ribbon__action--connection {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-block-size: 34px;
   min-inline-size: 152px;
   padding-block: 6px;
@@ -1638,6 +1644,7 @@
   color: #004c99;
   font-size: 12.5px;
   font-weight: 700;
+  line-height: 1.25;
   box-shadow: 0 4px 10px rgb(0 102 204 / 8%);
 }
 
@@ -2305,6 +2312,10 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+
+  .ct-ablestack-update-modal__cluster-type {
+    grid-column: 1 / -1;
+  }
 
   > div {
     display: grid;
@@ -3773,6 +3784,7 @@
   }
 
   .ct-status-card__subtitle,
+  .ct-status-card__info-item > .ct-status-card__info-label,
   .ct-status-card__info-label,
   .ct-status-card__capacity-item span,
   .ct-status-card__nic-title,
@@ -3865,6 +3877,7 @@
     background: var(--ct-able-dark-yellow-bg);
   }
 
+  .ct-status-card__info-item,
   .ct-status-card__capacity-item,
   .ct-status-card__mount-capacity,
   .ct-status-card__nic-group {
@@ -3931,6 +3944,7 @@
   }
 
   .ct-config-file-download-modal,
+  .ct-capture-report-modal,
   .ct-license-management-modal,
   .ct-license-info-modal,
   .ct-security-patch-modal,

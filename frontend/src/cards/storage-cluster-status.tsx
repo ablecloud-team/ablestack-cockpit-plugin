@@ -4,7 +4,6 @@ import {
   CardHeader,
   CardTitle,
   CardBody,
-  CardFooter,
   Button,
   Dropdown,
   DropdownGroup,
@@ -19,7 +18,6 @@ import {
 import ClvmDiskActionModal from "./clvm-disk-action-modal";
 import type { ClvmDiskAction } from "./clvm-disk-action-modal";
 import StorageClusterHealthChecksModal from "./storage-cluster-health-checks-modal";
-import { StatusLoadingMessage } from "./status-loading";
 import WwnListModal from "./wwn-list-modal";
 import CheckedConfirmActionModal from "../components/common/CheckedConfirmActionModal";
 import MaintenanceModeConfirmModal from "../components/common/MaintenanceModeConfirmModal";
@@ -52,12 +50,13 @@ import {
   clusterStatusMeta,
   InfoGrid,
   InfoItem,
+  StatusCardFooter,
   StatusCardHeading,
   StorageCapacitySummary,
 } from "./status-card-layout";
 import "./status-card.scss";
 
-export default function StorageClusterStatus({ pollingEnabled = true, readOnly = false }: { pollingEnabled?: boolean; readOnly?: boolean }) {
+export default function StorageClusterStatus({ pollingEnabled = true, readOnly = false, showCurrentStatus = false }: { pollingEnabled?: boolean; readOnly?: boolean; showCurrentStatus?: boolean }) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [isMaintenance, setIsMaintenance] = React.useState(false);
   const [maintenanceModeToConfirm, setMaintenanceModeToConfirm] =
@@ -114,18 +113,9 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
 
   const statusMeta = clusterStatusMeta(data.clusterStatus, isCollecting);
 
-  const isClusterError = data.clusterStatus === "HEALTH_ERR";
   const isClusterUnknown = data.clusterStatus === "N/A" || data.clusterStatus === "";
   const canOpenHealthChecks =
     !isCollecting && !isClusterUnknown && data.clusterStatus !== "HEALTH_OK";
-  const footerMessage = isCollecting
-    ? "스토리지센터 클러스터 상태를 확인하고 있습니다."
-    : isClusterUnknown
-    ? "스토리지센터 클러스터 상태 정보를 확인할 수 없습니다."
-    : isClusterError
-      ? "스토리지센터 클러스터가 구성되지 않았습니다."
-      : "스토리지센터 클러스터가 구성되었습니다.";
-  const footerColor = `var(--pf-t--global--text--color--status--${isCollecting || isClusterUnknown ? 'warning' : isClusterError ? 'danger' : 'success'}--default)`;
 
   const onSelect = () => setIsOpen(false);
 
@@ -426,19 +416,49 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
         </InfoGrid>
 
         <StorageCapacitySummary
+          replicaSize={data.replicaSize}
           total={data.storageTotalCapacity}
           usable={data.storageUsableCapacity}
           available={data.storageAvailableCapacity}
           used={data.storageUsedCapacity}
           usagePercentage={data.storageUsagePercentage}
         />
+        {data.poolCapacities.length > 0 && (
+          <details className="ct-status-card__pool-capacity">
+            <summary>풀별 용량</summary>
+            <div className="ct-status-card__pool-capacity-scroll">
+              <table aria-label="풀별 용량">
+                <thead>
+                  <tr>
+                    <th scope="col">풀 이름</th>
+                    <th scope="col">보호 방식</th>
+                    <th scope="col">저장량</th>
+                    <th scope="col">추가 쓰기 가능 용량</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.poolCapacities.map((pool) => (
+                    <tr key={pool.name}>
+                      <th scope="row">{pool.name}</th>
+                      <td>{pool.protection}</td>
+                      <td>{pool.stored}</td>
+                      <td>{pool.available}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
       </CardBody>
 
-      <CardFooter className="ct-status-card__footer" style={{ color: footerColor }}>
-        {isCollecting ? (
-          <StatusLoadingMessage>{footerMessage}</StatusLoadingMessage>
-        ) : footerMessage}
-      </CardFooter>
+      <StatusCardFooter
+        name="스토리지센터 클러스터"
+        kind="cluster"
+        status={statusMeta}
+        isCollecting={isCollecting}
+        showCurrentStatus={showCurrentStatus}
+      />
 
       <MaintenanceModeConfirmModal
         isOpen={maintenanceModeToConfirm !== null}

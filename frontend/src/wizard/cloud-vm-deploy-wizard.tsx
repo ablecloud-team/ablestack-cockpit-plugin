@@ -100,7 +100,7 @@ const DEFAULT_HOSTS: ClusterHostRow[] = [
   }
 ];
 
-const ROOT_DISK = "500 GiB (THIN Provisioning)";
+const ROOT_DISK = "650 GiB (THIN Provisioning)";
 
 const CPU_OPTIONS: SelectOption[] = [
   { value: "8", label: "8 vCore" },
@@ -472,10 +472,10 @@ export default function CloudVmDeployWizardModal({
       cloudinit: "저장된 네트워크와 초기 설정 정보로 cloudinit.iso를 생성하고 있습니다.",
       xml: "CPU, 메모리, 네트워크 설정으로 가상머신 정의를 생성하고 있습니다.",
       setup: clusterType === "ablestack-vm"
-        ? "OS 이미지를 GFS2 공유 볼륨에 복사하고 가상머신을 시작합니다. 이미지 적재 진행률과 예상 남은 시간은 진행 로그에서 확인할 수 있습니다."
+        ? "OS 이미지를 GFS2 공유 볼륨에 복사하고 가상머신을 시작합니다."
         : clusterType === "ablestack-standalone"
-          ? "OS 이미지를 로컬 볼륨에 복사하고 가상머신을 시작합니다. 이미지 적재 진행률과 예상 남은 시간은 진행 로그에서 확인할 수 있습니다."
-          : "OS 이미지를 RBD로 변환하고 가상머신을 시작합니다. 이미지 적재 진행률과 예상 남은 시간은 진행 로그에서 확인할 수 있습니다.",
+          ? "OS 이미지를 로컬 볼륨에 복사하고 가상머신을 시작합니다."
+          : "OS 이미지를 RBD로 변환하고 가상머신을 시작합니다.",
       license: "가상머신 부팅과 초기 설정이 완료되기를 기다린 후 라이선스를 등록합니다. 진행 로그에서 대기 상태를 확인할 수 있습니다.",
     };
     setDeployMessage(guidance[step]);
@@ -1190,14 +1190,15 @@ export default function CloudVmDeployWizardModal({
             <div className="ct-cloud-vm-wizard__content">
               <Content>
                 <Content component="p">
-                  클라우드센터 VM의 배포를 완료했습니다. 가상머신이 배포되면 다음의 작업을 수행해야 합니다.
+                  클라우드센터 가상머신 배포를 완료했습니다. 다음의 작업을 수행해야 합니다.
                 </Content>
                 <Content component="ul">
-                  <Content component="li">클라우드센터 VM의 웹관리콘솔에 접속</Content>
-                  <Content component="li">ABLESTACK에 대한 클라우드 Zone 구성</Content>
-                  <Content component="li">가상머신 생성을 위한 각종 정책 준비</Content>
+                  <Content component="li">클라우드센터 구성하기</Content>
+                  <Content component="li">클라우드센터 관리 페이지 접속</Content>
+                  <Content component="li">ABLESTACK 클라우드 Zone 구성</Content>
+                  <Content component="li">가상머신 생성 등의 서비스를 위한 각종 정책 준비</Content>
                 </Content>
-                <Content component="p">위의 모든 작업은 클라우드센터 VM의 웹 관리콘솔을 이용해 진행합니다.</Content>
+                <Content component="p">위 작업은 ABLESTACK 구성 마법사 및 클라우드센터 관리 페이지에서 진행합니다.</Content>
               </Content>
             </div>
           </WizardStep>

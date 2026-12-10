@@ -24,6 +24,7 @@ import {
   DescriptionListTerm,
   DescriptionListDescription,
   Alert,
+  Tooltip,
 } from "@patternfly/react-core";
 import { InfoCircleIcon } from "@patternfly/react-icons";
 
@@ -35,6 +36,9 @@ import { fetchClusterConfigProfile } from "../services/api/cluster-config";
 import { fetchNicInventory, fetchStorageVmDiskInventory, managementBridgeSelection, type InventorySelectOption } from "../services/api/inventory";
 import { fetchCurrentHostname } from "../services/host";
 import { selectionPrompt } from "../utils/selection";
+import StorageBondSettingsModal, {
+  BOND_MODE_LABELS, STORAGE_NETWORK_LABELS, defaultStorageBond, storageBondRequest, type StorageBondRole,
+} from "./storage-vm-bond-settings";
 import {
 	fetchDeployRunJobs,
 	startDeployRun,
@@ -57,6 +61,24 @@ type DiskMode = "rp" | "dp" | "lp";
 type StorageTrafficMode = "np" | "npb" | "bn";
 type HostsFileMode = "existing" | "new";
 type InventoryLoadState = "idle" | "loading" | "success" | "error";
+
+const STORAGE_TRAFFIC_MODES = {
+  np: {
+    id: "storage-vm-storage-passthrough",
+    label: "NIC Passthrough 단일 네트워크 구성",
+    description: "PN과 CN에 물리 NIC를 한 개씩 직접 연결",
+  },
+  npb: {
+    id: "storage-vm-storage-passthrough-bonding",
+    label: "NIC Passthrough 이중화 네트워크 구성",
+    description: "PN과 CN에 물리 NIC를 두 개씩 직접 연결하고 네트워크별 이중화",
+  },
+  bn: {
+    id: "storage-vm-storage-mode-bridge",
+    label: "Bridge 네트워크 구성",
+    description: "PN과 CN을 호스트의 브리지에 연결",
+  },
+};
 
 interface SelectOption {
   value: string;
@@ -144,6 +166,8 @@ export default function StorageVmDeployWizardModal({
   const [storageNic2, setStorageNic2] = React.useState("");
   const [replicaNic1, setReplicaNic1] = React.useState("");
   const [replicaNic2, setReplicaNic2] = React.useState("");
+  const [storageBonds, setStorageBonds] = React.useState(() => ({ pn: defaultStorageBond("pn"), cn: defaultStorageBond("cn") }));
+  const [editingBond, setEditingBond] = React.useState<StorageBondRole | null>(null);
   const [storageBridge, setStorageBridge] = React.useState("");
   const [replicaBridge, setReplicaBridge] = React.useState("");
   const [bridgeOptions, setBridgeOptions] = React.useState<InventorySelectOption[]>(EMPTY_BRIDGE_OPTIONS);
@@ -205,6 +229,8 @@ export default function StorageVmDeployWizardModal({
     setStorageNic2("");
     setReplicaNic1("");
     setReplicaNic2("");
+    setStorageBonds({ pn: defaultStorageBond("pn"), cn: defaultStorageBond("cn") });
+    setEditingBond(null);
     setStorageBridge("");
     setReplicaBridge("");
     setBridgeOptions(EMPTY_BRIDGE_OPTIONS);
@@ -408,17 +434,16 @@ export default function StorageVmDeployWizardModal({
     )));
   };
 
-  const getOptionLabel = (options: SelectOption[], value: string) =>
-    options.find((option) => option.value === value)?.label || value || "미입력";
+  const getOptionLabel = (options: InventorySelectOption[], value: string) => {
+    const option = options.find((item) => item.value === value);
+    if (!option?.summary) return option?.label || value || "미입력";
+    const { name, pci, state, speed, details } = option.summary;
+    return `${name} (${[pci, state, speed, details].filter(Boolean).join(" · ")})`;
+  };
 
   const currentDiskOptions = diskMode === "rp" ? raidDiskOptions : diskMode === "dp" ? physicalDiskOptions : lunDiskOptions;
   const diskModeLabel = diskMode === "rp" ? "PCI Passthrough" : diskMode === "dp" ? "Disk Passthrough" : "LUN Passthrough";
-  const storageTrafficModeLabel =
-    storageTrafficMode === "np"
-      ? "NIC Passthrough"
-      : storageTrafficMode === "npb"
-        ? "NIC Passthrough Bonding"
-        : "Bridge Network";
+  const storageTrafficModeLabel = STORAGE_TRAFFIC_MODES[storageTrafficMode].label;
 
   const selectedDiskLabels = selectedDisks
     .map((diskValue) => currentDiskOptions.find((disk) => disk.value === diskValue)?.label || diskValue)
@@ -443,8 +468,57 @@ export default function StorageVmDeployWizardModal({
     setStorageNic2("");
     setReplicaNic1("");
     setReplicaNic2("");
+    setStorageBonds({ pn: defaultStorageBond("pn"), cn: defaultStorageBond("cn") });
     setStorageBridge("");
     setReplicaBridge("");
+  };
+
+  const bonding = storageTrafficMode === "npb";
+  const pnIpLabel = `${STORAGE_NETWORK_LABELS.pn} ${bonding ? "본드" : "NIC"} IP`;
+  const cnIpLabel = `${STORAGE_NETWORK_LABELS.cn} ${bonding ? "본드" : "NIC"} IP`;
+  const selectableNics = bonding
+    ? nicOptions.filter(({ value }) => /^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$/i.test(value))
+    : nicOptions;
+  const selectedBondNics = { pn: [storageNic1, storageNic2], cn: [replicaNic1, replicaNic2] };
+
+  const renderStorageNetwork = (role: StorageBondRole) => {
+    const isServer = role === "pn";
+    const label = STORAGE_NETWORK_LABELS[role];
+    const prefix = isServer ? "storage-vm-storage" : "storage-vm-replica";
+    const [first, second] = selectedBondNics[role];
+    const setFirst = isServer ? setStorageNic1 : setReplicaNic1;
+    const setSecond = isServer ? setStorageNic2 : setReplicaNic2;
+    const changeNic = (previous: string, value: string, setter: (value: string) => void) => {
+      setter(value);
+      if (previous && value !== previous && storageBonds[role].primary === previous) {
+        setStorageBonds((bonds) => ({ ...bonds, [role]: { ...bonds[role], primary: "" } }));
+      }
+    };
+
+    return <FormGroup label={label} isRequired fieldId={`${prefix}-${storageTrafficMode === "bn" ? "bridge" : "nic1"}`}>
+      <div className={bonding ? "ct-storage-vm-wizard__bond-row" : undefined}>
+        <div className="ct-storage-vm-wizard__stacked-selects">
+          {storageTrafficMode === "bn" ? (
+            <NicSelect id={`${prefix}-bridge`} value={isServer ? storageBridge : replicaBridge}
+              onChange={isServer ? setStorageBridge : setReplicaBridge} options={bridgeOptions}
+              placeholder={selectionPrompt(`${label} Bridge`)} showCompactSummary />
+          ) : <>
+            <NicSelect id={`${prefix}-nic1`} value={first} onChange={(value) => changeNic(first, value, setFirst)}
+              options={selectableNics} placeholder={selectionPrompt(`${label} NIC${bonding ? " 1번" : ""}`)} showCompactSummary />
+            {bonding && <NicSelect id={`${prefix}-nic2`} value={second}
+              onChange={(value) => changeNic(second, value, setSecond)}
+              options={selectableNics} placeholder={selectionPrompt(`${label} NIC 2번`)} showCompactSummary />}
+          </>}
+        </div>
+        {bonding && <div className="ct-storage-vm-wizard__bond-actions">
+          <Button variant="secondary" aria-label={`${label} 본딩 설정`}
+            isDisabled={!first || !second || first === second} onClick={() => setEditingBond(role)}>
+            본딩 설정
+          </Button>
+          <span>{storageBonds[role].name} · {BOND_MODE_LABELS[storageBonds[role].mode]}</span>
+        </div>}
+      </div>
+    </FormGroup>;
   };
 
   const buildHostsPreview = () => {
@@ -466,21 +540,23 @@ export default function StorageVmDeployWizardModal({
   const buildStorageTrafficReview = () => {
     if (storageTrafficMode === "bn") {
       return [
-        `서버용1 : ${getOptionLabel(bridgeOptions, storageBridge)}`,
-        `복제용1 : ${getOptionLabel(bridgeOptions, replicaBridge)}`,
+        `${STORAGE_NETWORK_LABELS.pn} Bridge : ${getOptionLabel(bridgeOptions, storageBridge)}`,
+        `${STORAGE_NETWORK_LABELS.cn} Bridge : ${getOptionLabel(bridgeOptions, replicaBridge)}`,
       ];
     }
     if (storageTrafficMode === "npb") {
       return [
-        `서버용1 : ${getOptionLabel(nicOptions, storageNic1)}`,
-        `서버용2 : ${getOptionLabel(nicOptions, storageNic2)}`,
-        `복제용1 : ${getOptionLabel(nicOptions, replicaNic1)}`,
-        `복제용2 : ${getOptionLabel(nicOptions, replicaNic2)}`,
+        `${STORAGE_NETWORK_LABELS.pn} NIC 1번 : ${getOptionLabel(nicOptions, storageNic1)}`,
+        `${STORAGE_NETWORK_LABELS.pn} NIC 2번 : ${getOptionLabel(nicOptions, storageNic2)}`,
+        `${STORAGE_NETWORK_LABELS.pn} 본드 · ${storageBonds.pn.name} · ${BOND_MODE_LABELS[storageBonds.pn.mode]} · MTU ${storageBonds.pn.mtu}`,
+        `${STORAGE_NETWORK_LABELS.cn} NIC 1번 : ${getOptionLabel(nicOptions, replicaNic1)}`,
+        `${STORAGE_NETWORK_LABELS.cn} NIC 2번 : ${getOptionLabel(nicOptions, replicaNic2)}`,
+        `${STORAGE_NETWORK_LABELS.cn} 본드 · ${storageBonds.cn.name} · ${BOND_MODE_LABELS[storageBonds.cn.mode]} · MTU ${storageBonds.cn.mtu}`,
       ];
     }
     return [
-      `서버용1 : ${getOptionLabel(nicOptions, storageNic1)}`,
-      `복제용1 : ${getOptionLabel(nicOptions, replicaNic1)}`,
+      `${STORAGE_NETWORK_LABELS.pn} NIC : ${getOptionLabel(nicOptions, storageNic1)}`,
+      `${STORAGE_NETWORK_LABELS.cn} NIC : ${getOptionLabel(nicOptions, replicaNic1)}`,
     ];
   };
 
@@ -498,23 +574,25 @@ export default function StorageVmDeployWizardModal({
     if (!mgmtBridge) return "관리 NIC용 Bridge를 입력해주세요.";
 
     if (storageTrafficMode === "bn") {
-      if (!storageBridge) return "서버용 Bridge를 입력해주세요.";
-      if (!replicaBridge) return "복제용 Bridge를 입력해주세요.";
-      if (storageBridge === replicaBridge) return "Bridge Network 스토리지 트래픽 구성 값을 다르게 입력해주세요.";
+      if (!storageBridge) return `${STORAGE_NETWORK_LABELS.pn} Bridge를 선택해 주세요.`;
+      if (!replicaBridge) return `${STORAGE_NETWORK_LABELS.cn} Bridge를 선택해 주세요.`;
+      if (storageBridge === replicaBridge) return `${storageTrafficModeLabel}에서는 PN과 CN에 서로 다른 브리지를 선택해 주세요.`;
     } else if (storageTrafficMode === "npb") {
-      if (!storageNic1) return "서버용 NIC 1번을 입력해주세요.";
-      if (!storageNic2) return "서버용 NIC 2번을 입력해주세요.";
-      if (!replicaNic1) return "복제용 NIC 1번을 입력해주세요.";
-      if (!replicaNic2) return "복제용 NIC 2번을 입력해주세요.";
+      if (!storageNic1) return `${STORAGE_NETWORK_LABELS.pn} NIC 1번을 선택해 주세요.`;
+      if (!storageNic2) return `${STORAGE_NETWORK_LABELS.pn} NIC 2번을 선택해 주세요.`;
+      if (!replicaNic1) return `${STORAGE_NETWORK_LABELS.cn} NIC 1번을 선택해 주세요.`;
+      if (!replicaNic2) return `${STORAGE_NETWORK_LABELS.cn} NIC 2번을 선택해 주세요.`;
       const duplicateNic = duplicateMessage(
         [storageNic1, storageNic2, replicaNic1, replicaNic2],
-        "NIC Passthrough Bonding 스토리지 트래픽 구성 값을 다르게 입력해주세요."
+        `${storageTrafficModeLabel}에서는 서로 다른 물리 NIC 네 개를 선택해 주세요.`
       );
       if (duplicateNic) return duplicateNic;
+      if ([storageNic1, storageNic2, replicaNic1, replicaNic2].some((value) =>
+        !selectableNics.some((option) => option.value === value))) return "선택한 물리 NIC 네 개를 다시 확인해 주세요.";
     } else {
-      if (!storageNic1) return "서버용 NIC 1번을 입력해주세요.";
-      if (!replicaNic1) return "복제용 NIC 1번을 입력해주세요.";
-      if (storageNic1 === replicaNic1) return "NIC Passthrough 스토리지 트래픽 구성 값을 다르게 입력해주세요.";
+      if (!storageNic1) return `${STORAGE_NETWORK_LABELS.pn} NIC를 선택해 주세요.`;
+      if (!replicaNic1) return `${STORAGE_NETWORK_LABELS.cn} NIC를 선택해 주세요.`;
+      if (storageNic1 === replicaNic1) return `${storageTrafficModeLabel}에서는 PN과 CN에 서로 다른 물리 NIC를 선택해 주세요.`;
     }
     if (hostsFileMode === "existing" && clusterConfigLoadError) {
       return `cluster.json 정보를 확인해주세요. ${clusterConfigLoadError}`;
@@ -546,12 +624,12 @@ export default function StorageVmDeployWizardModal({
     const mgmtDnsMessage = optionalIpv4(mgmtDns, "관리 NIC DNS");
     if (mgmtDnsMessage) return mgmtDnsMessage;
     const storageIpMessage = hostsFileMode === "existing"
-      ? requireIpv4OrCidr(storageIp, "스토리지 서버 NIC IP")
-      : requireIpv4Cidr(storageIp, "스토리지 서버 NIC IP");
+      ? requireIpv4OrCidr(storageIp, pnIpLabel)
+      : requireIpv4Cidr(storageIp, pnIpLabel);
     if (storageIpMessage) return storageIpMessage;
     const replicaIpMessage = hostsFileMode === "existing"
-      ? requireIpv4OrCidr(replicaIp, "스토리지 복제 NIC IP")
-      : requireIpv4Cidr(replicaIp, "스토리지 복제 NIC IP");
+      ? requireIpv4OrCidr(replicaIp, cnIpLabel)
+      : requireIpv4Cidr(replicaIp, cnIpLabel);
     if (replicaIpMessage) return replicaIpMessage;
     const ccvmIpMessage = requireIpv4(ccvmMgmtIp, "CCVM 관리 IP");
     if (ccvmIpMessage) return ccvmIpMessage;
@@ -597,6 +675,7 @@ export default function StorageVmDeployWizardModal({
 			...(storageTrafficMode === "npb" ? {
 				server_nic_passthrough_bonding_list: [storageNic1, storageNic2],
 				replication_nic_passthrough_bonding_list: [replicaNic1, replicaNic2],
+				storage_bonds: { pn: storageBondRequest(storageBonds.pn), cn: storageBondRequest(storageBonds.cn) },
 			} : {}),
 			...(storageTrafficMode === "bn" ? {
 				server_network_bridge: storageBridge,
@@ -1008,94 +1087,30 @@ export default function StorageVmDeployWizardModal({
 	                    />
 	                  </FormGroup>
 	                  <FormGroup label="스토리지 NIC 구성 방식" isRequired fieldId="storage-vm-storage-mode">
-	                    <div className="ct-storage-vm-wizard__inline">
-	                      <Radio
-	                        id="storage-vm-storage-passthrough"
-	                        name="storage-vm-storage-mode"
-	                        label="NIC Passthrough"
-	                        isChecked={storageTrafficMode === "np"}
-	                        onChange={() => handleStorageTrafficModeChange("np")}
-	                      />
-	                      <Radio
-	                        id="storage-vm-storage-passthrough-bonding"
-	                        name="storage-vm-storage-mode"
-	                        label="NIC Passthrough Bonding"
-	                        isChecked={storageTrafficMode === "npb"}
-	                        onChange={() => handleStorageTrafficModeChange("npb")}
-	                      />
-	                      <Radio
-	                        id="storage-vm-storage-mode-bridge"
-	                        name="storage-vm-storage-mode"
-	                        label="Bridge Network"
-	                        isChecked={storageTrafficMode === "bn"}
-	                        onChange={() => handleStorageTrafficModeChange("bn")}
-	                      />
+	                    <div className="ct-storage-vm-wizard__network-modes" role="radiogroup" aria-label="스토리지 NIC 구성 방식">
+	                      {(["np", "npb", "bn"] as const).map((mode) => {
+	                        const { id, label, description } = STORAGE_TRAFFIC_MODES[mode];
+	                        return (
+	                          <Tooltip key={mode} content={description} aria="none" trigger="mouseenter" maxWidth="none"
+	                            className="ct-storage-vm-wizard__network-tooltip">
+	                            <div>
+	                              <Radio
+	                                id={id}
+	                                name="storage-vm-storage-mode"
+	                                label={label}
+	                                aria-describedby={`${id}-description`}
+	                                isChecked={storageTrafficMode === mode}
+	                                onChange={() => handleStorageTrafficModeChange(mode)}
+	                              />
+	                              <span id={`${id}-description`} className="pf-v6-screen-reader">{description}</span>
+	                            </div>
+	                          </Tooltip>
+	                        );
+	                      })}
 	                    </div>
 	                  </FormGroup>
-	                  <FormGroup label={storageTrafficMode === "npb" ? "서버용 NIC 1/2" : "서버용 NIC"} isRequired fieldId="storage-vm-storage-nic">
-	                    <div className="ct-storage-vm-wizard__stacked-selects">
-	                      {storageTrafficMode === "bn" ? (
-	                        <NicSelect
-	                          id="storage-vm-storage-bridge"
-	                          value={storageBridge}
-	                          onChange={setStorageBridge}
-	                          options={bridgeOptions}
-	                          placeholder={selectionPrompt("서버용 Bridge")}
-	                        />
-	                      ) : (
-	                        <>
-	                          <NicSelect
-	                            id="storage-vm-storage-nic1"
-	                            value={storageNic1}
-	                            onChange={setStorageNic1}
-	                            options={nicOptions}
-	                            placeholder={selectionPrompt(storageTrafficMode === "npb" ? "서버용 NIC 1번" : "서버용 NIC")}
-	                          />
-	                          {storageTrafficMode === "npb" && (
-	                            <NicSelect
-	                              id="storage-vm-storage-nic2"
-	                              value={storageNic2}
-	                              onChange={setStorageNic2}
-	                              options={nicOptions}
-	                              placeholder={selectionPrompt("서버용 NIC 2번")}
-	                            />
-	                          )}
-	                        </>
-	                      )}
-	                    </div>
-	                  </FormGroup>
-	                  <FormGroup label={storageTrafficMode === "npb" ? "복제용 NIC 1/2" : "복제용 NIC"} isRequired fieldId="storage-vm-replica-nic">
-	                    <div className="ct-storage-vm-wizard__stacked-selects">
-	                      {storageTrafficMode === "bn" ? (
-	                        <NicSelect
-	                          id="storage-vm-replica-bridge"
-	                          value={replicaBridge}
-	                          onChange={setReplicaBridge}
-	                          options={bridgeOptions}
-	                          placeholder={selectionPrompt("복제용 Bridge")}
-	                        />
-	                      ) : (
-	                        <>
-	                          <NicSelect
-	                            id="storage-vm-replica-nic1"
-	                            value={replicaNic1}
-	                            onChange={setReplicaNic1}
-	                            options={nicOptions}
-	                            placeholder={selectionPrompt(storageTrafficMode === "npb" ? "복제용 NIC 1번" : "복제용 NIC")}
-	                          />
-	                          {storageTrafficMode === "npb" && (
-	                            <NicSelect
-	                              id="storage-vm-replica-nic2"
-	                              value={replicaNic2}
-	                              onChange={setReplicaNic2}
-	                              options={nicOptions}
-	                              placeholder={selectionPrompt("복제용 NIC 2번")}
-	                            />
-	                          )}
-	                        </>
-	                      )}
-	                    </div>
-	                  </FormGroup>
+	                  {renderStorageNetwork("pn")}
+	                  {renderStorageNetwork("cn")}
 	                </Form>
 	                <Alert
 	                  isInline
@@ -1105,11 +1120,12 @@ export default function StorageVmDeployWizardModal({
 	                  className="ct-storage-vm-wizard__info"
 	                >
 	                  <Content component="p">
-	                    네트워크는 관리 네트워크와 스토리지 네트워크로 구성됩니다. 관리 트래픽은 브릿지 방식으로 연결하고,
-	                    스토리지 트래픽은 NIC Passthrough, NIC Passthrough Bonding, Bridge Network 중 하나를 선택합니다.
+	                    관리 NIC는 호스트 브리지에 연결합니다. 스토리지 네트워크는 선택한 구성 방식에 맞게 설정하세요.
 	                  </Content>
-	                  <Content component="p">
-	                    NIC Passthrough에서는 서버용 NIC와 복제용 NIC를 서로 다른 장치로 선택해야 하며, Bonding 구성은 서버용/복제용 NIC를 각각 2개씩 사용합니다.
+	                  <Content component="ul">
+	                    <li><strong>{STORAGE_TRAFFIC_MODES.np.label}</strong>에서는 PN과 CN에 서로 다른 물리 NIC를 한 개씩 선택합니다.</li>
+	                    <li><strong>{STORAGE_TRAFFIC_MODES.npb.label}</strong>에서는 PN·CN에 서로 다른 NIC를 두 개씩 지정하고 본딩을 설정합니다.</li>
+	                    <li><strong>{STORAGE_TRAFFIC_MODES.bn.label}</strong>에서는 PN용과 CN용으로 서로 다른 호스트 브리지를 선택합니다.</li>
 	                  </Content>
 	                </Alert>
 	              </div>
@@ -1235,7 +1251,7 @@ export default function StorageVmDeployWizardModal({
                   onChange={(_event, value) => setMgmtDns(value)}
                 />
               </FormGroup>
-              <FormGroup label="스토리지 서버 NIC IP" isRequired fieldId="storage-vm-storage-ip">
+              <FormGroup label={pnIpLabel} isRequired fieldId="storage-vm-storage-ip">
                 <TextInput
                   id="storage-vm-storage-ip"
                   value={storageIp}
@@ -1244,7 +1260,7 @@ export default function StorageVmDeployWizardModal({
                   onChange={(_event, value) => setStorageIp(value)}
                 />
               </FormGroup>
-              <FormGroup label="스토리지 복제 NIC IP" isRequired fieldId="storage-vm-replica-ip">
+              <FormGroup label={cnIpLabel} isRequired fieldId="storage-vm-replica-ip">
                 <TextInput
                   id="storage-vm-replica-ip"
                   value={replicaIp}
@@ -1369,9 +1385,9 @@ export default function StorageVmDeployWizardModal({
 	                      <DescriptionListGroup>
 	                        <DescriptionListTerm>스토리지네트워크</DescriptionListTerm>
 	                        <DescriptionListDescription>
-	                          서버 IP Addr : {storageIp || "미입력"}
+	                          {pnIpLabel} : {storageIp || "미입력"}
 	                          <br />
-	                          복제 IP Addr : {replicaIp || "미입력"}
+	                          {cnIpLabel} : {replicaIp || "미입력"}
 	                        </DescriptionListDescription>
 	                      </DescriptionListGroup>
                       <DescriptionListGroup>
@@ -1427,28 +1443,45 @@ export default function StorageVmDeployWizardModal({
                 <Content component="p">현재 호스트에 새 스토리지센터 VM이 배포되었습니다.</Content>
               ) : (
                 <>
+                  <Content component="p">스토리지 가상머신을 배포 완료하였습니다.</Content>
                   <Content component="p">
-                    스토리지 가상머신을 배포 완료하였습니다. 다음의 내용을 참고하여 배포된 스토리지 가상머신을 이용해
-                    스토리지 클러스터를 구성해야 합니다.
+                    다음의 내용을 참고하여 배포된 스토리지 가상머신을 이용해 스토리지 클러스터를 구성해야 합니다.
                   </Content>
                   <Content component="ul">
-                    <Content component="li">모든 호스트에 스토리지센터 가상머신을 배포 완료 했는지 확인합니다.</Content>
-                    <Content component="li">스토리지센터 접속 방법: https://ip:9090</Content>
-                    <Content component="li">스토리지센터에 접속하여 스토리지 클러스터를 구성하십시오.</Content>
-                  </Content>
-                  <Content component="p">
-                    {isAdditionalHost
-                      ? "신규 SCVM 배포가 완료되었습니다. 스토리지센터에서 기존 Glue 클러스터에 호스트를 추가하십시오."
-                      : "초기 SCVM 배포가 완료되었습니다. 스토리지센터 구성 단계에서 Glue 클러스터를 구성하십시오."}
+                    <Content component="li">모든 호스트에 스토리지센터 가상머신 배포 확인</Content>
+                    <Content component="li">스토리지센터 구성하기</Content>
+                    <Content component="li">스토리지센터 대시보드 접속</Content>
+                    <Content component="li">스토리지 디바이스 및 스토리지 풀 생성</Content>
                   </Content>
                 </>
               )}
-              <Content component="p">마법사를 종료하려면 화면 상단의 닫기 버튼을 클릭하십시오.</Content>
+              {(!missingOnly || isAdditionalHost) && (
+                <>
+                  <Content component="p">
+                    호스트 추가 구성의 스토리지센터 가상머신을 배포한 경우 Glue 대시보드에 접속하여 호스트를 추가합니다.
+                  </Content>
+                  <Content component="p">위 작업은 ABLESTACK 구성 마법사 및 스토리지센터 대시보드에서 진행합니다.</Content>
+                </>
+              )}
             </Content>
           </div>
         </WizardStep>
       </Wizard>
     </Modal>
+    {isOpen && editingBond && (
+      <StorageBondSettingsModal
+        key={editingBond}
+        role={editingBond}
+        members={selectedBondNics[editingBond].map((value) => ({ value, label: getOptionLabel(nicOptions, value) }))}
+        settings={storageBonds[editingBond]}
+        otherBond={storageBonds[editingBond === "pn" ? "cn" : "pn"]}
+        onSave={(settings) => {
+          setStorageBonds((bonds) => ({ ...bonds, [editingBond]: settings }));
+          setEditingBond(null);
+        }}
+        onClose={() => setEditingBond(null)}
+      />
+    )}
     <Modal
       isOpen={showDeployConfirm}
       variant="small"

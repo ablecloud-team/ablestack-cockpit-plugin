@@ -1,7 +1,11 @@
 import React from "react";
-import { STATUS_LOADING_LABEL, STATUS_UNKNOWN_LABEL } from "./status-loading";
+import { CardFooter } from "@patternfly/react-core";
+import { STATUS_LOADING_LABEL, STATUS_UNKNOWN_LABEL, StatusLoadingMessage } from "./status-loading";
 
-const CLUSTER_STATUS: Record<string, { label: string; color: string }> = {
+type StatusMeta = { label: string; color: string };
+const VM_MISSING_LABEL = "미배포";
+
+const CLUSTER_STATUS: Record<string, StatusMeta> = {
   HEALTH_OK: { label: "Health OK", color: "green" },
   HEALTH_WARN: { label: "Health Warn", color: "orange" },
   HEALTH_ERR: { label: "Health Err", color: "red" },
@@ -17,12 +21,53 @@ export function vmStatusMeta(status: string, isCollecting = false) {
 
   switch (status.toLowerCase()) {
     case "running": return { label: "Running", color: "green" };
+    case "not deployed": return { label: VM_MISSING_LABEL, color: "orange" };
     case "shutoff":
     case "shut off":
     case "stopped": return { label: "Stopped", color: "orange" };
     case "health_err": return CLUSTER_STATUS.HEALTH_ERR;
     default: return { label: STATUS_UNKNOWN_LABEL, color: "orange" };
   }
+}
+
+interface StatusCardFooterProps {
+  name: string;
+  kind: "cluster" | "vm";
+  status: StatusMeta;
+  isCollecting: boolean;
+  showCurrentStatus: boolean;
+}
+
+export function StatusCardFooter({ name, kind, status, isCollecting, showCurrentStatus }: StatusCardFooterProps) {
+  const isCluster = kind === "cluster";
+  const isError = status.color === "red";
+  const isMissingVm = !isCluster && status.label === VM_MISSING_LABEL;
+  const subject = name + (isCluster ? "가" : "이");
+  let message: string;
+  let tone = "warning";
+
+  if (isCollecting) {
+    message = `${name} 상태를 확인하고 있습니다.`;
+  } else if (isMissingVm) {
+    message = `${subject} 배포되지 않았습니다.`;
+  } else if (status.label === STATUS_UNKNOWN_LABEL || (!showCurrentStatus && !isCluster && isError)) {
+    message = `${name} 상태 정보를 확인할 수 없습니다.`;
+  } else if (showCurrentStatus) {
+    message = isCluster ? `${name} 상태가 ${status.label}입니다.` : `${subject} ${status.label} 상태입니다.`;
+    tone = isError ? "danger" : status.color === "orange" ? "warning" : "success";
+  } else if (isError) {
+    message = `${subject} 구성되지 않았습니다.`;
+    tone = "danger";
+  } else {
+    message = `${subject} ${isCluster ? "구성" : "배포"}되었습니다.`;
+    tone = "success";
+  }
+
+  return (
+    <CardFooter className="ct-status-card__footer" style={{ color: `var(--pf-t--global--text--color--status--${tone}--default)` }}>
+      {isCollecting ? <StatusLoadingMessage>{message}</StatusLoadingMessage> : message}
+    </CardFooter>
+  );
 }
 
 interface StatusCardHeadingProps {
@@ -45,6 +90,7 @@ interface UsageProgressProps {
 }
 
 interface StorageCapacitySummaryProps {
+  replicaSize: number | null;
   total: string;
   usable: string;
   available: string;
@@ -250,6 +296,7 @@ export function UsageProgress({ label, value }: UsageProgressProps) {
 }
 
 export function StorageCapacitySummary({
+  replicaSize,
   total,
   usable,
   available,
@@ -257,9 +304,10 @@ export function StorageCapacitySummary({
   usagePercentage,
 }: StorageCapacitySummaryProps) {
   const percent = parseUsagePercent(usagePercentage);
+  const isReplicated = replicaSize !== null;
   const progressValue = [
     isKnownValue(used) ? `${used} 사용 중` : "",
-    isKnownValue(available) ? `${available} 사용 가능` : "",
+    isKnownValue(available) ? `${available} 남음` : "",
     isKnownValue(usagePercentage) ? `사용률 ${usagePercentage}` : "",
   ].filter(Boolean).join(" / ") || "N/A";
 
@@ -267,23 +315,26 @@ export function StorageCapacitySummary({
     <div className="ct-status-card__capacity">
       <div className="ct-status-card__capacity-header">
         <span className="ct-status-card__info-label">스토리지 용량</span>
+        {isReplicated && isKnownValue(total) && (
+          <span className="ct-status-card__info-label">물리 전체 용량 {total}</span>
+        )}
       </div>
       <div className="ct-status-card__capacity-grid">
         <div className="ct-status-card__capacity-item">
-          <span>총 용량</span>
-          <strong>{isKnownValue(total) ? total : "N/A"}</strong>
+          <span>{isReplicated ? `전체 용량 (Replica ${replicaSize})` : "물리 전체 용량"}</span>
+          <strong>{isReplicated ? usable : total}</strong>
         </div>
         <div className="ct-status-card__capacity-item">
-          <span>Usable 용량</span>
-          <strong>{isKnownValue(usable) ? usable : "N/A"}</strong>
+          <span>{isReplicated ? "사용 중인 용량" : "물리 사용 중인 용량"}</span>
+          <strong>{used}</strong>
         </div>
         <div className="ct-status-card__capacity-item">
-          <span>사용 가능 용량</span>
+          <span>{isReplicated ? "사용 가능 용량" : "물리 여유 용량"}</span>
           <strong>{isKnownValue(available) ? available : "N/A"}</strong>
         </div>
       </div>
       <div className="ct-status-card__capacity-usage">
-        <span className="ct-status-card__info-label">사용량</span>
+        <span className="ct-status-card__info-label">{isReplicated ? "사용량" : "물리 사용량"}</span>
         <span className="ct-status-card__progress-value">{progressValue}</span>
       </div>
       <div className="ct-status-card__capacity-bar">

@@ -124,27 +124,35 @@ class GfsImageTests(unittest.TestCase):
     def setUp(self):
         tree = ast.parse((ROOT / 'python/gfs/gfs_manage.py').read_text())
         function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'create_ccvm_cluster')
-        self.copy = Mock()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.image = self.root / 'ccvm.qcow2'
+        self.copy = Mock(side_effect=lambda _source, target, _label: Path(target).write_bytes(b'complete image'))
         self.step = Mock()
         self.mounted = Mock(return_value=subprocess.CompletedProcess([], 0, 'gfs2\n', ''))
-        self.existing = Mock(return_value=False)
         self.namespace = {'copy_image': self.copy, 'run_step': self.step, 'progress': Mock(),
             'subprocess': SimpleNamespace(run=self.mounted, PIPE=subprocess.PIPE),
-            'os': SimpleNamespace(path=SimpleNamespace(isfile=self.existing)), 'time': Mock(),
+            'os': os, 'tempfile': tempfile, 'time': Mock(),
             'pluginpath': '/fixture/plugin', 'json': json, 'createReturn': lambda **value: json.dumps(value)}
         exec(compile(ast.Module(body=[function], type_ignores=[]), 'gfs_manage.py', 'exec'), self.namespace)
 
     def run_gfs(self):
         output = io.StringIO()
         with redirect_stdout(output):
-            self.namespace['create_ccvm_cluster']('glue-gfs', '/mnt/glue-gfs', 'cloudcenter_res', [])
+            self.namespace['create_ccvm_cluster']('glue-gfs', str(self.root), 'cloudcenter_res', [])
         return json.loads(output.getvalue())
 
     def test_gfs_copy_finishes_before_resize_and_resource_creation(self):
         self.assertEqual(self.run_gfs()['code'], 200)
+        staged_image = self.copy.call_args.args[1]
         self.copy.assert_called_once_with('/var/lib/libvirt/images/ablestack-template.qcow2',
-                                         '/mnt/glue-gfs/ccvm.qcow2', 'CCVM 이미지 GFS2 복사')
-        self.assertEqual([call.args[1][0] for call in self.step.call_args_list], ['cp', 'qemu-img', 'pcs', 'pcs'])
+                                         staged_image, 'CCVM 이미지 GFS2 복사')
+        self.assertEqual(Path(staged_image).parent.parent, self.root)
+        commands = [call.args[1] for call in self.step.call_args_list]
+        self.assertEqual([argv[0] for argv in commands], ['cp', 'qemu-img', 'pcs', 'pcs'])
+        self.assertEqual(commands[1], ['qemu-img', 'resize', staged_image, '+500G'])
+        self.assertEqual(self.image.read_bytes(), b'complete image')
 
     def test_copy_failure_cannot_resize_or_create_a_vm_resource(self):
         self.copy.side_effect = RuntimeError('fixture disk full')
@@ -153,6 +161,15 @@ class GfsImageTests(unittest.TestCase):
         self.assertIn('disk full', result['val'])
         self.assertEqual([call.args[1][0] for call in self.step.call_args_list], ['cp'])
 
+    def test_resize_failure_does_not_publish_the_image_or_prevent_retry(self):
+        self.step.side_effect = [None, RuntimeError('fixture resize failed')]
+        self.assertEqual(self.run_gfs()['code'], 500)
+        self.assertFalse(self.image.exists())
+        self.assertFalse(list(self.root.glob('.ccvm-*')))
+        self.step.side_effect = None
+        self.assertEqual(self.run_gfs()['code'], 200)
+        self.assertTrue(self.image.is_file())
+
     def test_unmounted_destination_never_copies_into_the_host_root_filesystem(self):
         self.mounted.return_value = subprocess.CompletedProcess([], 0, 'xfs\n', '')
         self.assertEqual(self.run_gfs()['code'], 500)
@@ -160,7 +177,7 @@ class GfsImageTests(unittest.TestCase):
         self.step.assert_not_called()
 
     def test_existing_image_is_reused_without_reporting_a_fake_copy(self):
-        self.existing.return_value = True
+        self.image.write_bytes(b'existing image')
         self.assertEqual(self.run_gfs()['code'], 200)
         self.copy.assert_not_called()
         self.assertFalse(any(call.args[1][0] == 'qemu-img' for call in self.step.call_args_list))

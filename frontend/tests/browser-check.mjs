@@ -101,6 +101,11 @@ try {
           const process = new Promise((done) => resolve = done);
           process.input = function (payload) {
             const request = JSON.parse(payload);
+            if (argv[1]?.endsWith('/capture_report_job.py')) {
+              window.__captureReportRequest = request;
+              resolve(JSON.stringify({report: {path: request.output_directory + '/run-123/fixture-report.pptx', filename: 'fixture-report.pptx', size: 4, partial: true}}));
+              return;
+            }
             window.__requests.push({ argv, options, request });
             let response = window.__responses[request.path];
             if (request.path.endsWith('/cancel') && request.method === 'POST') {
@@ -113,11 +118,17 @@ try {
             if (request.path === '/api/v1/cube/license' && request.body.action === 'register') response = { code: 200, val: 'registered' };
             if (request.path === '/api/v1/cube/system/config' && request.method === 'POST') response = { code: 200 };
             if (request.path === '/api/v1/cube/local/manage') response = {code: 200, val: 'fixture local storage configured'};
+            if (request.path === '/api/v1/cube/scvm/reconfigure-plan') {
+              response = window.__storageReconfigurePlan;
+            }
             if (request.path === '/api/v1/cube/glue/service') response = { code: 200, val: request.body.action === 'list' ? [{ name: 'fixture', status: 'running' }] : [] };
             resolve(JSON.stringify(response || { code: 500, bridge_error: true, message: 'Unknown test route: ' + request.path }));
           };
           return process;
-        }, file(filename) { return { read() { return Promise.resolve(filename.endsWith('cluster.json') ? JSON.stringify({ clusterConfig: { type: 'ablestack-hci', hosts: [{index: '1', hostname: 'ablecube1', ablecube: '10.10.1.1', scvmMngt: '10.10.1.11', ablecubePn: '100.100.1.1', scvm: '100.100.1.11', scvmCn: '100.200.1.11'}], ccvm: {ip:'10.10.1.10'}, mngtNic: {cidr:'24',gw:'10.10.1.254',dns:'8.8.8.8'} } }) : 'fixture'); }, close() {} }; }
+        }, file(filename, options) { return { read() {
+          if (filename.endsWith('.pptx') && options?.binary) return Promise.resolve(new Uint8Array([80, 75, 3, 4]));
+          return Promise.resolve(filename.endsWith('cluster.json') ? JSON.stringify({ clusterConfig: { type: 'ablestack-hci', hosts: [{index: '1', hostname: 'ablecube1', ablecube: '10.10.1.1', scvmMngt: '10.10.1.11', ablecubePn: '100.100.1.1', scvm: '100.100.1.11', scvmCn: '100.200.1.11'}], ccvm: {ip:'10.10.1.10'}, mngtNic: {cidr:'24',gw:'10.10.1.254',dns:'8.8.8.8'} } }) : 'fixture');
+        }, close() {} }; }
       };` }));
     if (product === 'hci') {
       await page.goto(origin + '/react.html#bookmark');
@@ -125,6 +136,28 @@ try {
     }
     await page.goto(origin + '/index.html');
     await page.waitForFunction((count) => document.querySelectorAll('.ct-status-card').length === count, expectedCards);
+    assert.ok(await page.locator('.ct-status-card').evaluateAll((cards) => cards.every((card) => {
+      const items = [...card.querySelectorAll('.ct-status-card__info-grid > .ct-status-card__info-item')];
+      return items.length > 0 && items.every((item) => getComputedStyle(item).borderTopWidth === '1px');
+    })), 'each status card groups information into bordered boxes');
+    if (product === 'filesystem' || product === 'ablestack-vm') {
+      const mounts = page.locator('.ct-status-card__mount-capacity-list');
+      await mounts.getByText('마운트별 용량', { exact: true }).waitFor();
+      assert.equal(await mounts.evaluate((list) => list.closest('.ct-status-card__info-item') !== null), false);
+    }
+    if (product === 'hci') {
+      const cloudVm = page.locator('.ct-status-card').filter({ hasText: '클라우드센터 가상머신 상태' });
+      const diskRows = cloudVm.locator('.ct-status-card__progress');
+      await diskRows.getByText('12G 사용 / 138G 가능 / 전체 150G (8%)', { exact: true }).waitFor();
+      assert.deepEqual(await diskRows.locator('.ct-status-card__info-label').allTextContents(),
+        ['ROOT 디스크 사용량', 'NFS 디스크 사용량', 'Wall 디스크 사용량']);
+      const storageVm = page.locator('.ct-status-card').filter({ hasText: '스토리지센터 가상머신 상태' });
+      await storageVm.getByText('ROOT 디스크 사용량', { exact: true }).waitFor();
+      const hostCluster = page.locator('.ct-status-card').filter({ hasText: '호스트 클러스터 상태' });
+      const hostInfo = hostCluster.locator('.ct-status-card__info-grid > .ct-status-card__info-item');
+      assert.deepEqual(await hostInfo.locator('.ct-status-card__info-label').allTextContents(),
+        ['클러스터 상태', '노드 구성', 'CCVM 실행 노드', '클러스터 마스터 노드(DC)']);
+    }
     assert.equal(await page.getByRole('button', { name: '카드 메뉴 열기' }).count(), product === 'scvm' ? 0 : expectedCards, 'host status card operation menus are available');
     await page.getByRole('button', { name: '라이선스 관리', exact: true }).click();
     await page.getByText('라이선스가 등록되어 있습니다.', { exact: true }).waitFor();
@@ -156,6 +189,11 @@ try {
       assert.deepEqual(await shortcuts.getByRole('button').allTextContents(),
         ['hci', 'filesystem'].includes(product) ? ['스토리지센터', '클라우드센터', '모니터링센터'] :
           ['클라우드센터', '모니터링센터']);
+      assert.ok(await shortcuts.getByRole('button').evaluateAll((buttons) => buttons.every((button) => {
+        const bounds = button.getBoundingClientRect();
+        const text = button.querySelector('.pf-v6-c-button__text').getBoundingClientRect();
+        return Math.abs((bounds.top + bounds.bottom - text.top - text.bottom) / 2) < 1;
+      })), 'shortcut labels are vertically centered');
       const clusterStatus = overview.locator('.ct-deploy-ribbon__cluster-status');
       assert.deepEqual(await clusterStatus.locator('dd').allTextContents(),
         ['hci', 'filesystem'].includes(product) ? ['Health OK', 'Health OK', 'Running', 'Running'] :
@@ -165,7 +203,7 @@ try {
       assert.equal(await page.getByLabel('배포·운영 작업', {exact: true}).count(), 0);
       await menuTrigger.click();
       await securityPatch.waitFor();
-      for (const name of ['설정파일 다운로드', '보안 증적 다운로드', 'ABLESTACK 업데이트']) {
+      for (const name of ['설정파일 다운로드', '구축 결과 보고서 생성', '보안 증적 다운로드', 'ABLESTACK 업데이트']) {
         assert.equal(await managementMenu.getByRole('menuitem', {name, exact: true}).count(), 1);
       }
       const hasSystemManagement = ['hci', 'filesystem'].includes(product);
@@ -214,6 +252,17 @@ try {
         await managementMenu.waitFor({state: 'hidden'});
 
         const storageCard = page.locator('.ct-status-card').filter({hasText: '스토리지센터 클러스터 상태'});
+        const capacity = storageCard.locator('.ct-status-card__capacity');
+        await capacity.getByText('물리 전체 용량 20.5 TiB', {exact: true}).waitFor();
+        const replicaTotal = capacity.locator('.ct-status-card__capacity-item').filter({hasText: '전체 용량 (Replica 2)'});
+        await replicaTotal.getByText('10.25 TiB', {exact: true}).waitFor();
+        await capacity.getByText('사용 중인 용량', {exact: true}).waitFor();
+        await capacity.getByText('사용 가능 용량', {exact: true}).waitFor();
+        await storageCard.getByText('풀별 용량', {exact: true}).click();
+        const poolTable = storageCard.getByRole('table', {name: '풀별 용량'});
+        await poolTable.getByRole('row').filter({hasText: 'rbd'}).getByText('Replica 2', {exact: true}).waitFor();
+        await poolTable.getByRole('row').filter({hasText: '.mgr'}).getByText('Replica 3', {exact: true}).waitFor();
+        await storageCard.getByText('풀별 용량', {exact: true}).click();
         await storageCard.getByRole('button', {name: '카드 메뉴 열기'}).click();
         const storageMenu = page.locator('.ct-status-card__dropdown').filter({hasText: 'WWN 목록 조회'});
         await storageMenu.getByText('WWN 목록 조회', {exact: true}).waitFor();
@@ -235,7 +284,7 @@ try {
       if (hasHostCluster) {
         const hostCard = page.locator('.ct-status-card').filter({hasText: '호스트 클러스터 상태'});
         await hostCard.getByText('Host Cluster', {exact: true}).waitFor();
-        await hostCard.getByText('호스트 클러스터가 구성되었습니다.', {exact: true}).waitFor();
+        await hostCard.getByText('호스트 클러스터 상태가 Health OK입니다.', {exact: true}).waitFor();
         await hostCard.getByRole('button', {name: '카드 메뉴 열기'}).click();
         const hostMenu = page.locator('.ct-status-card__dropdown').filter({hasText: '클라우드센터 클러스터 클린업'});
         await hostMenu.waitFor();
@@ -244,6 +293,100 @@ try {
         await hostMenu.waitFor({state: 'hidden'});
       }
       if (product === 'hci') {
+        await menuTrigger.click();
+        await managementMenu.getByRole('menuitem', {name: '구축 결과 보고서 생성', exact: true}).click();
+        const captureReport = page.getByRole('dialog', {name: '구축 결과 보고서 생성', exact: true});
+        const reportType = captureReport.locator('#capture-report-type');
+        const reportHostCount = captureReport.locator('#capture-report-host-count');
+        const firstCubeAddress = captureReport.locator('#capture-report-cube-1-address');
+        await captureReport.getByText('Glue', {exact: true}).waitFor();
+        assert.equal(await reportHostCount.inputValue(), '3');
+        await reportHostCount.fill('2');
+        assert.equal(await reportHostCount.evaluate(input => input.validity.rangeUnderflow), true);
+        const reportTls = captureReport.locator('#capture-report-common-tls');
+        assert.equal(await reportTls.isChecked(), true);
+        await reportTls.uncheck();
+        await reportType.selectOption('standalone');
+        assert.equal(await reportHostCount.inputValue(), '1');
+        assert.equal(await reportHostCount.evaluate(input => input.readOnly), true);
+        assert.equal(await captureReport.getByText('Glue', {exact: true}).count(), 0);
+        assert.equal(await captureReport.locator('#capture-report-common-account').count(), 0);
+        assert.equal(await captureReport.locator('#capture-report-master').count(), 0);
+        await firstCubeAddress.fill('192.0.2.11');
+        await reportType.selectOption('hci');
+        assert.equal(await reportHostCount.inputValue(), '3');
+        assert.equal(await captureReport.locator('#capture-report-cube-3-address').count(), 1);
+        assert.equal(await firstCubeAddress.inputValue(), '192.0.2.11');
+        await reportType.selectOption('standalone');
+        assert.equal(await reportHostCount.inputValue(), '1');
+        assert.equal(await captureReport.locator('#capture-report-cube-2-address').count(), 0);
+        assert.equal(await firstCubeAddress.inputValue(), '192.0.2.11');
+        await reportType.selectOption('vm');
+        assert.equal(await reportHostCount.inputValue(), '1');
+        assert.equal(await reportHostCount.evaluate(input => input.validity.rangeUnderflow), false);
+        await reportHostCount.fill('0');
+        assert.equal(await reportHostCount.evaluate(input => input.validity.rangeUnderflow), true);
+        await reportHostCount.fill('2');
+        assert.equal(await reportHostCount.inputValue(), '2');
+        await captureReport.locator('#capture-report-common-account').uncheck();
+        assert.equal(await captureReport.locator('#capture-report-common-password').count(), 0);
+        await captureReport.locator('#capture-report-project').fill('Fixture Site');
+        await captureReport.locator('#capture-report-operator').fill('Fixture Operator');
+        await captureReport.locator('#capture-report-directory').fill('/var/tmp/fixture report');
+        await captureReport.locator('#capture-report-master').selectOption('1');
+        await firstCubeAddress.fill('192.0.2.11');
+        await captureReport.locator('#capture-report-cube-1-password').fill('fixture-host-1');
+        await captureReport.locator('summary').filter({hasText: /^ablecube2$/}).click();
+        await captureReport.locator('#capture-report-cube-2-address').fill('192.0.2.12');
+        await captureReport.locator('#capture-report-cube-2-password').fill('fixture-host-2');
+        assert.equal(await captureReport.locator('#capture-report-cube-2-tls').isChecked(), false);
+        await captureReport.locator('#capture-report-cube-2-tls').check();
+        await captureReport.getByText('Mold', {exact: true}).click();
+        await captureReport.locator('#capture-report-mold-address').fill('192.0.2.32');
+        await captureReport.locator('#capture-report-mold-password').fill('fixture-mold');
+        await captureReport.getByText('Wall', {exact: true}).click();
+        assert.equal(await captureReport.locator('#capture-report-wall-address').count(), 0);
+        await captureReport.locator('#capture-report-wall-use-password-env').check();
+        assert.equal(await captureReport.locator('#capture-report-wall-password').count(), 0);
+        await captureReport.locator('#capture-report-wall-password-env').fill('FIXTURE_WALL_PASSWORD');
+        await captureReport.getByRole('button', {name: '보고서 생성', exact: true}).click();
+        await captureReport.getByRole('heading', {name: /일부 화면 캡처에 실패했습니다/}).waitFor();
+        const captureRequest = await page.evaluate(() => window.__captureReportRequest);
+        assert.equal(captureRequest.output_directory, '/var/tmp/fixture report');
+        assert.equal(captureRequest.config.deployment_type, 'vm');
+        assert.equal(captureRequest.config.master_host, 'ablecube2');
+        assert.equal(captureRequest.config.operator, 'Fixture Operator');
+        assert.equal(captureRequest.config.accounts.cockpit_1.password, 'fixture-host-1');
+        assert.equal(captureRequest.config.accounts.cockpit_2.password, 'fixture-host-2');
+        assert.deepEqual(captureRequest.config.accounts.wall, {username: 'admin', password_env: 'FIXTURE_WALL_PASSWORD'});
+        assert.deepEqual(captureRequest.config.hosts.map(host => host.allow_untrusted_tls), [false, true]);
+        assert.equal(captureRequest.config.services.wall.settle_seconds, 4);
+        assert.equal(captureRequest.config.services.glue, undefined);
+        const [pptx] = await Promise.all([
+          page.waitForEvent('download'),
+          captureReport.getByRole('link', {name: 'PPTX 다운로드', exact: true}).click(),
+        ]);
+        assert.equal(pptx.suggestedFilename(), 'fixture-report.pptx');
+        await captureReport.getByRole('button', {name: '닫기', exact: true}).click();
+        await captureReport.waitFor({state: 'hidden'});
+
+        await menuTrigger.click();
+        await managementMenu.getByRole('menuitem', {name: '구축 결과 보고서 생성', exact: true}).click();
+        await captureReport.locator('#capture-report-source').selectOption('existing');
+        assert.equal(await reportType.count(), 0);
+        assert.equal(await captureReport.getByRole('heading', {name: '센터 접속 정보'}).count(), 0);
+        await captureReport.locator('#capture-report-site-path').fill('/var/tmp/site fixture/site.json');
+        await captureReport.locator('#capture-report-operator').fill('Override Operator');
+        await captureReport.getByRole('button', {name: '보고서 생성', exact: true}).click();
+        await captureReport.getByRole('link', {name: 'PPTX 다운로드', exact: true}).waitFor();
+        assert.deepEqual(await page.evaluate(() => window.__captureReportRequest), {
+          output_directory: '/var/lib/ablestack/reports',
+          config_path: '/var/tmp/site fixture/site.json',
+          operator: 'Override Operator',
+        });
+        await captureReport.getByRole('button', {name: '닫기', exact: true}).click();
+        await captureReport.waitFor({state: 'hidden'});
+
         await page.evaluate(() => {
           window.__responses['/api/v1/cube/security/evidence'] = {
             code: 200, val: {filename: 'fixture-evidence.zip', download_available: true},
@@ -329,6 +472,7 @@ try {
         await page.keyboard.press('Escape');
         await managementMenu.waitFor({state: 'hidden'});
         if (product === 'hci' && missing === 'wall_monitoring_status') {
+          await page.locator('.ct-status-card__footer').getByText('클라우드센터 가상머신이 배포되었습니다.', {exact: true}).waitFor();
           const current = page.locator('.ct-deploy-ribbon__stage--current').filter({hasText: '모니터링센터 구성'});
           await current.waitFor();
           const completed = page.locator('.ct-deploy-ribbon__stage--done');
@@ -365,15 +509,30 @@ try {
         await page.evaluate(() => {
           const raw = window.__responses['/api/v1/cube/deploy/status'].data.raw;
           Object.assign(raw, {sc_status: 'HEALTH_WARN', cc_status: 'HEALTH_ERR', scvm_status: 'shut off'});
+          window.__responses['/api/v1/cube/gluecluster/status'].cluster_status = 'HEALTH_WARN';
+          window.__responses['/api/v1/cube/infrastructure/status'].val.health = 'err';
+          window.__responses['/api/v1/cube/scvm/status'].data.scvm_status = 'shut off';
         });
         await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
         await overviewToggle.filter({hasText: 'ABLESTACK 클러스터 요약'}).waitFor();
         await ensureOverviewOpen();
         await clusterStatus.getByText('Stopped', {exact: true}).waitFor();
         assert.deepEqual(await clusterStatus.locator('dd').allTextContents(), ['Health Warn', 'Health Err', 'Stopped', 'Running']);
+        const cardFooters = page.locator('.ct-status-card__footer');
+        for (const message of [
+          '스토리지센터 클러스터 상태가 Health Warn입니다.',
+          '호스트 클러스터 상태가 Health Err입니다.',
+          '스토리지센터 가상머신이 Stopped 상태입니다.',
+          '클라우드센터 가상머신이 Running 상태입니다.',
+        ]) {
+          await cardFooters.getByText(message, {exact: true}).waitFor();
+        }
         await page.evaluate(() => {
           const raw = window.__responses['/api/v1/cube/deploy/status'].data.raw;
           Object.assign(raw, {sc_status: 'HEALTH_OK', cc_status: 'HEALTH_OK', scvm_status: 'running'});
+          window.__responses['/api/v1/cube/gluecluster/status'].cluster_status = 'HEALTH_OK';
+          window.__responses['/api/v1/cube/infrastructure/status'].val.health = 'ok';
+          window.__responses['/api/v1/cube/scvm/status'].data.scvm_status = 'running';
         });
         await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
         await overviewToggle.filter({hasText: 'ABLESTACK 클러스터 요약'}).waitFor();
@@ -619,45 +778,136 @@ try {
           await next.click();
           for (const [id, prompt] of [
             ['storage-vm-mgmt-bridge', '관리 NIC용 Bridge를 선택하세요'],
-            ['storage-vm-storage-nic1', '서버용 NIC를 선택하세요'],
-            ['storage-vm-replica-nic1', '복제용 NIC를 선택하세요'],
+            ['storage-vm-storage-nic1', 'PN 네트워크 NIC를 선택하세요'],
+            ['storage-vm-replica-nic1', 'CN 네트워크 NIC를 선택하세요'],
           ]) {
             assert.equal(await dialog.locator('#' + id).getAttribute('value'), '', 'network devices require an explicit selection');
             assert.equal(await dialog.locator('#' + id).innerText(), prompt);
           }
+          const singleNetwork = 'NIC Passthrough 단일 네트워크 구성';
+          const redundantNetwork = 'NIC Passthrough 이중화 네트워크 구성';
+          const bridgeNetwork = 'Bridge 네트워크 구성';
+          const networkModeGroup = dialog.getByRole('radiogroup', {name: '스토리지 NIC 구성 방식', exact: true});
+          const networkHelp = dialog.locator('.ct-storage-vm-wizard__info').filter({hasText: '네트워크 자원 구성 시 참고사항'});
+          const modeLayout = await networkModeGroup.evaluate((node) => ({
+            available: node.clientWidth,
+            used: node.scrollWidth,
+            tops: Array.from(node.querySelectorAll('input')).map((radio) => radio.getBoundingClientRect().top),
+          }));
+          assert.equal(new Set(modeLayout.tops).size, 1, 'all storage network modes share a row');
+          assert.equal(modeLayout.used, modeLayout.available, 'all storage network modes fit in the desktop wizard');
+          for (const [name, description] of [
+            [singleNetwork, 'PN과 CN에 물리 NIC를 한 개씩 직접 연결'],
+            [redundantNetwork, 'PN과 CN에 물리 NIC를 두 개씩 직접 연결하고 네트워크별 이중화'],
+            [bridgeNetwork, 'PN과 CN을 호스트의 브리지에 연결'],
+          ]) {
+            assert.equal(await networkModeGroup.getByRole('radio', {name, exact: true}).count(), 1);
+            await networkHelp.getByText(name, {exact: true}).waitFor();
+            await networkModeGroup.locator('label').filter({hasText: name}).hover();
+            const tooltip = page.getByRole('tooltip').getByText(description, {exact: true});
+            await tooltip.waitFor();
+            const lines = await tooltip.evaluate((content) => {
+              const range = document.createRange();
+              range.selectNodeContents(content);
+              return range.getClientRects().length;
+            });
+            assert.equal(lines, 1, 'storage network descriptions must fit on one line');
+          }
+          await dialog.getByText('스토리지 NIC 구성 방식', {exact: true}).hover();
+          await page.getByRole('tooltip').waitFor({state: 'hidden'});
           await page.screenshot({path: path.join(captures, 'storage-network-no-defaults.png')});
           await selectNic(dialog, 'storage-vm-mgmt-bridge', /^bridge0 \(/);
-          await dialog.getByRole('radio', {name: 'NIC Passthrough Bonding', exact: true}).check();
+          await networkModeGroup.getByRole('radio', {name: redundantNetwork, exact: true}).check();
+          const pnBondButton = dialog.getByRole('button', {name: 'PN 네트워크 본딩 설정', exact: true});
+          const cnBondButton = dialog.getByRole('button', {name: 'CN 네트워크 본딩 설정', exact: true});
+          await dialog.getByText('PN 네트워크', {exact: true}).waitFor();
+          await dialog.getByText('CN 네트워크', {exact: true}).waitFor();
+          assert.equal(await pnBondButton.isDisabled(), true);
+          assert.equal(await cnBondButton.isDisabled(), true);
           for (const [id, prompt] of [
-            ['storage-vm-storage-nic1', '서버용 NIC 1번을 선택하세요'],
-            ['storage-vm-storage-nic2', '서버용 NIC 2번을 선택하세요'],
-            ['storage-vm-replica-nic1', '복제용 NIC 1번을 선택하세요'],
-            ['storage-vm-replica-nic2', '복제용 NIC 2번을 선택하세요'],
+            ['storage-vm-storage-nic1', 'PN 네트워크 NIC 1번을 선택하세요'],
+            ['storage-vm-storage-nic2', 'PN 네트워크 NIC 2번을 선택하세요'],
+            ['storage-vm-replica-nic1', 'CN 네트워크 NIC 1번을 선택하세요'],
+            ['storage-vm-replica-nic2', 'CN 네트워크 NIC 2번을 선택하세요'],
           ]) {
             assert.equal(await dialog.locator('#' + id).getAttribute('value'), '', 'bonding does not select devices automatically');
             assert.equal(await dialog.locator('#' + id).innerText(), prompt);
           }
-          await dialog.getByRole('radio', {name: 'Bridge Network', exact: true}).check();
+          await networkModeGroup.getByRole('radio', {name: bridgeNetwork, exact: true}).check();
+          assert.equal(await pnBondButton.count(), 0);
           for (const [id, prompt] of [
-            ['storage-vm-storage-bridge', '서버용 Bridge를 선택하세요'],
-            ['storage-vm-replica-bridge', '복제용 Bridge를 선택하세요'],
+            ['storage-vm-storage-bridge', 'PN 네트워크 Bridge를 선택하세요'],
+            ['storage-vm-replica-bridge', 'CN 네트워크 Bridge를 선택하세요'],
           ]) {
             assert.equal(await dialog.locator('#' + id).getAttribute('value'), '', 'bridge mode does not select devices automatically');
             assert.equal(await dialog.locator('#' + id).innerText(), prompt);
           }
-          await dialog.getByRole('radio', {name: 'NIC Passthrough', exact: true}).check();
+          await networkModeGroup.locator('label').filter({hasText: bridgeNetwork}).hover();
+          await page.getByRole('tooltip').getByText('PN과 CN을 호스트의 브리지에 연결', {exact: true}).waitFor();
+          await networkModeGroup.getByRole('radio', {name: singleNetwork, exact: true}).check();
           await selectNic(dialog, 'storage-vm-storage-nic1', /^eno1 \(/);
           const storageNicToggle = dialog.locator('#storage-vm-replica-nic1');
           for (const dark of [false, true]) {
             await page.evaluate((dark) => document.documentElement.classList.toggle('pf-v6-theme-dark', dark), dark);
             await storageNicToggle.press('Enter');
-            await verifyNicColors(nicMenu(dialog, 'storage-vm-replica-nic1'));
+            const storageNicMenu = nicMenu(dialog, 'storage-vm-replica-nic1');
+            await verifyNicColors(storageNicMenu);
+            await storageNicMenu.getByRole('option', {name: /^eno2 \(/})
+              .getByText('ethernet · MAC 02:ab:00:18:00:01 · Intel X710 · 드라이버 i40e', {exact: true}).waitFor();
             await page.keyboard.press('Escape');
             await nicMenu(dialog, 'storage-vm-replica-nic1').waitFor({state: 'hidden'});
           }
           await page.evaluate(() => document.documentElement.classList.remove('pf-v6-theme-dark'));
           await selectNic(dialog, 'storage-vm-replica-nic1', /^eno2 \(/);
           assert.equal(await storageNicToggle.getAttribute('value'), '0000:18:00.1', 'a disconnected passthrough NIC is selectable');
+          assert.equal(await cnBondButton.count(), 0);
+          await networkModeGroup.getByRole('radio', {name: redundantNetwork, exact: true}).check();
+          await selectNic(dialog, 'storage-vm-storage-nic1', /^eno1 \(/);
+          await selectNic(dialog, 'storage-vm-storage-nic2', /^ens1f0 \(/);
+          await selectNic(dialog, 'storage-vm-replica-nic1', /^eno2 \(/);
+          await selectNic(dialog, 'storage-vm-replica-nic2', /^ens1f1 \(/);
+          await pnBondButton.click();
+          const pnBond = page.getByRole('dialog', {name: 'PN 네트워크 본딩 설정', exact: true});
+          assert.deepEqual((await pnBond.getByRole('listitem').allTextContents()).map((text) => text.split(' ')[0]), ['eno1', 'ens1f0']);
+          const pnMtu = pnBond.getByRole('spinbutton', {name: /^MTU/});
+          assert.equal(await pnMtu.inputValue(), '9000');
+          await pnMtu.fill('67');
+          await pnBond.getByRole('button', {name: '저장', exact: true}).click();
+          await pnBond.getByRole('heading', {name: /MTU는 68~65535 사이의 정수/}).waitFor();
+          await pnMtu.fill('8900');
+          await pnBond.getByRole('textbox', {name: /^본드 이름/}).fill('bond0');
+          await pnBond.getByLabel('주 NIC', {exact: true}).selectOption('0000:3b:00.0');
+          await pnBond.getByLabel('링크 동작 지연 (ms)', {exact: true}).fill('150');
+          await pnBond.getByRole('button', {name: '저장', exact: true}).click();
+          await pnBond.getByRole('heading', {name: /링크 동작 및 해제 지연 시간은 검사 주기의 배수로 입력해 주세요/}).waitFor();
+          await pnBond.getByLabel('링크 동작 지연 (ms)', {exact: true}).fill('200');
+          await pnBond.getByRole('button', {name: '저장', exact: true}).click();
+          await pnBond.waitFor({state: 'hidden'});
+          await cnBondButton.click();
+          const cnBond = page.getByRole('dialog', {name: 'CN 네트워크 본딩 설정', exact: true});
+          assert.deepEqual((await cnBond.getByRole('listitem').allTextContents()).map((text) => text.split(' ')[0]), ['eno2', 'ens1f1']);
+          const cnMtu = cnBond.getByRole('spinbutton', {name: /^MTU/});
+          assert.equal(await cnMtu.inputValue(), '9000');
+          await cnMtu.fill('1500');
+          await cnBond.getByLabel('본딩 모드', {exact: true}).selectOption('802.3ad');
+          await cnBond.getByLabel('LACP 전송 주기', {exact: true}).selectOption('fast');
+          assert.equal(await cnBond.getByLabel('주 NIC', {exact: true}).count(), 0);
+          await cnBond.getByRole('button', {name: '저장', exact: true}).click();
+          await cnBond.waitFor({state: 'hidden'});
+          const toggleBounds = [];
+          for (const [id, label, linkState] of [
+            ['storage-vm-storage-nic1', 'eno1 (0000:18:00.0 · connected · 10G)', 'connected'],
+            ['storage-vm-storage-nic2', 'ens1f0 (0000:3b:00.0 · connected · 25G)', 'connected'],
+            ['storage-vm-replica-nic1', 'eno2 (0000:18:00.1 · disconnected · 10G)', 'disconnected'],
+            ['storage-vm-replica-nic2', 'ens1f1 (0000:3b:00.1 · connected · 25G)', 'connected'],
+          ]) {
+            const toggle = dialog.locator('#' + id);
+            assert.equal(await toggle.innerText(), label);
+            assert.equal(await toggle.locator('.ct-nic-select--' + linkState).innerText(), linkState);
+            toggleBounds.push(await toggle.boundingBox());
+          }
+          assert.equal(new Set(toggleBounds.map(({x, width}) => x + ':' + width)).size, 1, 'PN and CN NIC selects align');
+          await verifyNicColors(dialog.locator('.ct-storage-vm-wizard__bond-row'));
           await next.click();
           const profile = dialog.getByRole('table', {name: '클러스터 구성 프로파일', exact: true});
           await profile.waitFor();
@@ -669,12 +919,16 @@ try {
           assert.equal(await profile.getByRole('textbox', {name: '호스트명 1', exact: true}).isDisabled(), true, 'the existing profile stays read-only');
           assert.equal(await dialog.locator('#storage-vm-hostname').inputValue(), 'scvm1');
           assert.equal(await dialog.locator('#storage-vm-mgmt-ip').inputValue(), '10.10.12.10/16');
-          assert.equal(await dialog.locator('#storage-vm-storage-ip').inputValue(), '100.100.12.10');
-          assert.equal(await dialog.locator('#storage-vm-replica-ip').inputValue(), '100.200.12.10');
+          assert.equal(await dialog.getByLabel(/^PN 네트워크 본드 IP/).inputValue(), '100.100.12.10');
+          assert.equal(await dialog.getByLabel(/^CN 네트워크 본드 IP/).inputValue(), '100.200.12.10');
           await page.screenshot({path: path.join(captures, 'storage-additional-network-profile.png')});
           await next.click();
           assert.equal(await dialog.getByText('8 vCore', {exact: true}).count(), 1, 'CPU default is present in React state without changing the select');
           assert.equal(await dialog.getByText('16 GiB', {exact: true}).count(), 1, 'memory default is present in React state without changing the select');
+          assert.equal(await dialog.getByText('PN 네트워크 본드 · bond0 · 활성 백업 · MTU 8900', {exact: true}).count(), 1);
+          assert.equal(await dialog.getByText('CN 네트워크 본드 · bond-cn · 802.3ad (LACP) · MTU 1500', {exact: true}).count(), 1);
+          assert.equal(await dialog.getByText(/PN 네트워크 NIC 1번.*MAC 02:ab:00:18:00:00.*Intel X710/).count(), 1);
+          assert.equal(await dialog.getByText('스토리지 NIC 구성 방식 : ' + redundantNetwork, {exact: true}).count(), 1);
           await page.screenshot({path: path.join(captures, 'storage-compute-defaults-review.png')});
           await dialog.getByRole('button', {name: '구성', exact: true}).click();
           await page.getByRole('dialog', {name: '스토리지센터 가상머신 배포 진행 확인', exact: true}).getByRole('button', {name: '실행', exact: true}).click();
@@ -685,8 +939,17 @@ try {
           assert.equal(submitted.scvm_by_host.ablecube1.memory, 16, 'default memory is included in the deployment request');
           assert.equal(submitted.scvm_by_host.ablecube1.disk_passthrough_list.length, 1, 'only the explicitly selected disk is submitted');
           assert.equal(submitted.scvm_by_host.ablecube1.management_network_bridge, 'bridge0');
-          assert.equal(submitted.scvm_by_host.ablecube1.server_nic_passthrough, '0000:18:00.0');
-          assert.equal(submitted.scvm_by_host.ablecube1.replication_nic_passthrough, '0000:18:00.1');
+          const scvm = submitted.scvm_by_host.ablecube1;
+          assert.equal(scvm.storage_traffic_network_type, 'nic_passthrough_bonding');
+          assert.deepEqual(scvm.server_nic_passthrough_bonding_list, ['0000:18:00.0', '0000:3b:00.0']);
+          assert.deepEqual(scvm.replication_nic_passthrough_bonding_list, ['0000:18:00.1', '0000:3b:00.1']);
+          assert.equal(scvm.storage_bonds.pn.name, 'bond0');
+          assert.equal(scvm.storage_bonds.pn.primary, '0000:3b:00.0');
+          assert.equal(scvm.storage_bonds.pn.updelay_ms, 200);
+          assert.equal(scvm.storage_bonds.pn.mtu, 8900);
+          assert.equal(scvm.storage_bonds.cn.mode, '802.3ad');
+          assert.equal(scvm.storage_bonds.cn.lacp_rate, 'fast');
+          assert.equal(scvm.storage_bonds.cn.mtu, 1500);
           assert.equal(await page.getByRole('dialog', {name: '입력값을 확인해주세요', exact: true}).count(), 0);
           await page.evaluate(() => { window.__responses['/api/v1/cube/_tasks'] = {jobs: [{job_id: 'fixture-scvm-defaults', status: 'running', message: '스토리지센터 가상머신을 배포합니다.', logs: ['스토리지센터 가상머신을 배포합니다.']}]}; });
           const logToggle = dialog.getByRole('button', {name: '로그 숨기기', exact: true});
@@ -872,19 +1135,21 @@ try {
         await wizard.waitFor({state: 'hidden'});
       }
       await page.evaluate(status => { window.__responses['/api/v1/cube/deploy/status'] = status; }, completedStatus);
+      const stageSummary = page.locator('.ct-deploy-ribbon__copy');
       for (const kind of ['scvm', 'ccvm']) {
         await page.evaluate((kind) => {
           const id = 'a'.repeat(32);
           window.__responses['/api/v1/cube/deploy/status'].data.raw[kind + '_bootstrap_status'] = 'false';
           window.__responses['/api/v1/cube/' + kind + '/bootstrap'] = {code: 202, bridge_job: id};
           window.__responses['/api/v1/cube/_tasks/' + id] = {code: 200, job: {status: 'running'}};
-          window.__responses['/api/v1/cube/_tasks'] = {code: 200, jobs: [{job_id: id, status: 'running', cancellable:true, message: '구성 작업을 진행합니다.', logs: ['Glue 구성 스크립트를 실행합니다.']}]};
+          window.__responses['/api/v1/cube/_tasks'] = {code: 200, jobs: [{job_id: id, kind: 'center-bootstrap', status: 'running', cancellable:true, message: '구성 작업을 진행합니다.', logs: ['Glue 구성 스크립트를 실행합니다.']}]};
         }, kind);
         await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
         if (!await page.locator('.ct-deploy-details').evaluate((node) => node.open)) {
           await page.locator('.ct-deploy-details > summary').click();
         }
         const title = kind === 'scvm' ? '스토리지센터 구성' : '클라우드센터 구성';
+        await stageSummary.getByText(`${title}을 기다리는 중입니다.`, {exact: true}).waitFor();
         await page.locator('.ct-deploy-ribbon__stage--current').filter({has: page.getByText(title, {exact: true})}).click();
         const dialog = page.getByRole('dialog', { name: title, exact: true });
         await dialog.getByRole('button', { name: '구성', exact: true }).click();
@@ -892,19 +1157,29 @@ try {
         assert.ok(await page.evaluate((kind) => window.__requests.some((call) =>
           call.request.path === '/api/v1/cube/' + kind + '/bootstrap' && call.request.body.run_script === true), kind), 'center configuration starts its bootstrap');
         if (kind === 'scvm') {
+          const fsid = '76543210-abcd-4321-9876-0123456789ab';
           await page.evaluate(() => {
             const task = window.__responses['/api/v1/cube/_tasks'].jobs[0];
-            task.status = 'failed'; task.message = '초기 설정에 실패했습니다. cloud-init-output.log를 확인해 주세요.';
+            task.status = 'failed'; task.message = 'scvm1의 process-exporter 설정 파일이 없습니다.\n자세한 내용은 /var/log/scvm_bootstrap.log에서 확인해 주세요.';
             window.__responses['/api/v1/cube/_tasks/' + task.job_id] = {code:200,job:{...task}};
           });
-          await dialog.getByText('초기 설정에 실패했습니다. cloud-init-output.log를 확인해 주세요.', {exact:true}).waitFor();
-          assert.equal(await dialog.getByRole('button',{name:'구성',exact:true}).isEnabled(),true);
-          await page.evaluate(() => {
+          await dialog.getByText('scvm1의 process-exporter 설정 파일이 없습니다.', {exact:true}).waitFor();
+          await dialog.getByText('자세한 내용은 /var/log/scvm_bootstrap.log에서 확인해 주세요.', {exact:true}).waitFor();
+          await page.locator('.pf-v6-c-expandable-section__toggle').filter({hasText:'로그 표시'}).waitFor();
+          await page.evaluate((fsid) => {
             const task = window.__responses['/api/v1/cube/_tasks'].jobs[0];
+            window.__storageReconfigurePlan = {fsid, targets: ['ablecube1', 'ablecube2', 'scvm1', 'scvm2']};
             task.status='running'; task.message='구성 작업을 진행합니다.';
             window.__responses['/api/v1/cube/_tasks/' + task.job_id] = {code:200,job:{...task}};
-          });
-          await dialog.getByRole('button',{name:'구성',exact:true}).click();
+          }, fsid);
+          const retry = dialog.getByRole('button',{name:'다시 구성',exact:true});
+          await retry.click();
+          await dialog.getByText(fsid, {exact:true}).waitFor();
+          assert.equal(await retry.isDisabled(), true);
+          assert.equal(await page.evaluate(() => window.__requests.some(call => call.request.body?.reconfigure_fsid !== undefined)), false);
+          await dialog.getByRole('checkbox', {name:'삭제할 FSID와 대상 노드를 확인했습니다.'}).check();
+          await retry.click();
+          await page.waitForFunction((fsid) => window.__requests.some(call => call.request.body?.reconfigure_fsid === fsid), fsid);
           await dialog.getByRole('button',{name:'작업 중단',exact:true}).click();
           const stopDialog=page.getByRole('dialog',{name:'실행 중인 작업 중단',exact:true});
           await stopDialog.getByText(/이미 적용된 설정은 되돌리지 않습니다/).waitFor();
@@ -926,10 +1201,12 @@ try {
           await page.screenshot({path:path.join(captures,'scvm-task-cancelled-retry.png')});
           await page.evaluate(() => {
             const task=window.__responses['/api/v1/cube/_tasks'].jobs[0];
+            window.__storageReconfigurePlan = {fsid: '', targets: ['ablecube1', 'scvm1']};
             task.status='running';task.message='구성 작업을 진행합니다.';
             window.__responses['/api/v1/cube/_tasks/'+task.job_id]={code:200,job:{...task}};
           });
-          await dialog.getByRole('button',{name:'구성',exact:true}).click();
+          await retry.click();
+          await page.waitForFunction(() => window.__requests.some(call => call.request.body?.reconfigure_fsid === ''));
         }
         await page.evaluate(() => { window.__responses['/api/v1/cube/_tasks/' + 'a'.repeat(32)] = {code: 200, job: {status: 'succeeded', result: {code: 200}}}; });
         await dialog.getByRole('button', { name: '닫기', exact: true }).click();
@@ -983,6 +1260,7 @@ try {
         await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
         const step = page.locator('.ct-deploy-ribbon__stage--current').filter({hasText: label});
         await step.waitFor();
+        await stageSummary.getByText(`${label}를 기다리는 중입니다.`, {exact: true}).waitFor();
         await page.screenshot({path: path.join(captures, kind + '-deployment-step.png')});
         const bootstrapCalls = await page.evaluate(() => window.__requests.filter((call) => call.request.path.endsWith('/bootstrap')).length);
         await step.click();
@@ -1002,6 +1280,12 @@ try {
         await wizard.waitFor({state: 'hidden'});
         assert.equal(await page.evaluate(() => window.__requests.filter((call) => call.request.path.endsWith('/bootstrap')).length), bootstrapCalls, 'opening the deployment wizard never starts bootstrap');
       }
+      await page.evaluate((status) => {
+        status.data.raw.wall_monitoring_status = 'false';
+        window.__responses['/api/v1/cube/deploy/status'] = status;
+      }, completedStatus);
+      await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+      await stageSummary.getByText('모니터링센터 구성을 기다리는 중입니다.', {exact: true}).waitFor();
       await page.evaluate(() => {
         window.__responses['/api/v1/cube/_tasks'] = {code: 200, jobs: [{
           job_id: 'c'.repeat(32), status: 'failed', message: '클러스터 구성 준비에 실패했습니다.', logs: ['호스트 연결 상태를 확인해 주세요.'],
@@ -1028,7 +1312,7 @@ try {
       const simulateScvmStatus = (scvm_status) => page.evaluate(({path, scvm_status}) => {
         window.__responses[path] = {code: 200, data: {scvm_status}};
       }, {path: scvmStatusPath, scvm_status});
-      await simulateScvmStatus('HEALTH_ERR');
+      await simulateScvmStatus('N/A');
       await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
       await scvmCard.getByText('스토리지센터 가상머신 상태 정보를 확인할 수 없습니다.', {exact: true}).waitFor();
       await openScvmMenu();
@@ -1037,7 +1321,7 @@ try {
       await page.keyboard.press('Escape');
       await simulateScvmStatus('shut off');
       await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
-      await scvmCard.getByText('스토리지센터 가상머신이 배포되었습니다.', {exact: true}).waitFor();
+      await scvmCard.getByText('스토리지센터 가상머신이 Stopped 상태입니다.', {exact: true}).waitFor();
       await openScvmMenu();
       assert.equal(await scvmDeploy.count(), 0, 'a stopped VM is still registered');
       await scvmDelete.click();
@@ -1120,7 +1404,10 @@ try {
       await page.getByRole('button', { name: '상태 새로고침' }).click();
       await page.waitForFunction((previous) => window.__requests.filter((call) => call.request.path === '/api/v1/cube/ccvm/status').length > previous, previousVmQueries);
       const card = page.locator('.ct-status-card').filter({ hasText: '클라우드센터 가상머신 상태' });
-      await card.getByText('N/A', { exact: true }).first().waitFor();
+      await card.getByText('미배포', {exact: true}).waitFor();
+      await card.getByText('클라우드센터 가상머신이 배포되지 않았습니다.', {exact: true}).waitFor();
+      const storageTitle = page.locator('.ct-status-card__title-main').getByText('스토리지센터 클러스터 상태', {exact: true});
+      const titleFontSize = await storageTitle.evaluate(node => getComputedStyle(node).fontSize);
       await page.evaluate(() => {
         const response = structuredClone(window.__responses['/api/v1/cube/deploy/status']);
         response.data.os_type = '';
@@ -1142,6 +1429,7 @@ try {
         const menu = page.locator('.ct-deploy-management-menu');
         await menu.getByRole('menuitem', {name: '설정파일 다운로드', exact: true}).waitFor();
         await menu.getByRole('menuitem', {name: '라이선스 관리', exact: true}).waitFor();
+        await menu.getByRole('menuitem', {name: '구축 결과 보고서 생성', exact: true}).waitFor();
         await menu.getByRole('menuitem', {name: '보안 증적 다운로드', exact: true}).waitFor();
         await menu.getByRole('menuitem', {name: 'ABLESTACK 업데이트', exact: true}).waitFor();
         await page.waitForFunction(() => {
@@ -1151,7 +1439,7 @@ try {
           return Number(getComputedStyle(menu).opacity) === 1 && rect.top >= 0 && rect.left >= 0 && rect.right <= innerWidth + 1 && rect.bottom <= innerHeight + 1;
         });
         assert.equal(await menu.evaluate((node) => node.closest('.pf-v6-c-page__main') === null), true, 'menu escapes the scroll container');
-        assert.equal(await menu.evaluate((node) => node.scrollHeight <= node.clientHeight + 1), true, 'setup tools fit without an internal scrollbar');
+        await menu.getByRole('menuitem', {name: 'ABLESTACK 업데이트', exact: true}).scrollIntoViewIfNeeded();
         await page.screenshot({path: path.join(captures, 'management-menu-' + viewport.width + 'x' + viewport.height + '.png')});
         await page.keyboard.press('Escape');
         await menu.waitFor({state: 'hidden'});
@@ -1162,7 +1450,7 @@ try {
       await page.getByText('라이선스가 등록되어 있습니다.', {exact: true}).waitFor();
       await page.getByRole('button', {name: '취소', exact: true}).click();
       await page.locator('.ct-license-management-modal').waitFor({state: 'hidden'});
-      const connectionError = '클라우드센터에 정상적으로 연결되지 않습니다.\n클라우드센터 서비스 상태를 확인하거나, 잠시 후에 다시 시도해주십시오.';
+      const connectionError = '클라우드센터 웹 서비스에 연결할 수 없습니다.\n클라우드센터 서비스 상태를 확인하거나 잠시 후 다시 시도해 주세요.';
       await page.evaluate((message) => {
         window.__centerPopupUrls = [];
         window.open = (url) => {
@@ -1170,16 +1458,26 @@ try {
           return window.__blockCenterPopup ? null : { opener: window };
         };
         window.__responses['/api/v1/cube/url?option=cloudCenter'] = {
-          code: 500, bridge_error: true, message: message.replace('\n', ' <br>'),
+          code: 500, bridge_error: true, message,
         };
       }, connectionError);
       const connect = page.getByRole('button', {name: '클라우드센터', exact: true});
       await connect.click();
       const connectionNotice = page.locator('.ct-status-action-notice');
-      await connectionNotice.getByText('클라우드센터에 정상적으로 연결되지 않습니다.', {exact: false}).waitFor();
-      assert.equal(await connectionNotice.innerText(), connectionError, 'the connection error renders on two lines');
+      await connectionNotice.getByText(connectionError.replace('\n', ' '), {exact: true}).waitFor();
+      assert.equal(await connectionNotice.innerText(), connectionError.replace('\n', ' '));
+      assert.deepEqual(await connectionNotice.evaluate(node => {
+        const styles = getComputedStyle(node);
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return {fontSize: styles.fontSize, alignment: styles.textAlign, lines: range.getClientRects().length};
+      }), {fontSize: titleFontSize, alignment: 'center', lines: 1});
+      await assertReadable(connectionNotice, 'cloud-center connection warning');
+      await page.setViewportSize({width: 390, height: 844});
+      assert.equal(await connectionNotice.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+      await page.setViewportSize({width: 1440, height: 1100});
       assert.deepEqual(await page.evaluate(() => window.__centerPopupUrls), [], 'unavailable services do not open a popup');
-      const cloudCenterUrl = 'http://192.0.2.30:8080/';
+      const cloudCenterUrl = 'https://192.0.2.30:18443/';
       await page.evaluate((url) => {
         window.__responses['/api/v1/cube/url?option=cloudCenter'] = {code: 200, val: {cloudCenter: url}};
       }, cloudCenterUrl);

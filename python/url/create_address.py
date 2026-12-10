@@ -53,9 +53,13 @@ def cloudCenter(action, H=False):
     if action == 'cloudCenter':
         try:
             # 클라우드센터
-            value = "http://"+ip+":8080"
-            with requests.get(value, timeout=3, stream=True) as response:
-                response.raise_for_status()
+            value = f'https://{ip}:18443'
+            # Probe the CCVM directly without ambient credentials. The browser handles
+            # certificate validation when opening the address.
+            with requests.Session() as session:
+                session.trust_env = False
+                with session.get(value, timeout=3, stream=True, verify=False, allow_redirects=False) as response:
+                    response.raise_for_status()
 
         except requests.RequestException:
             return createReturn(code=500, val="클라우드센터 웹 서비스에 연결할 수 없습니다.\n클라우드센터 서비스 상태를 확인하거나 잠시 후 다시 시도해 주세요.")
@@ -71,20 +75,13 @@ def cloudCenter(action, H=False):
 def wallCenter(action, H=False):
 
     ip = socket.gethostbyname('ccvm-mngt')
+    value = f'https://{ip}:18081/login'
 
     if action == 'wallCenter':
         try:
-            # 모니터링센터
-            value = "https://"+ip+":8081/login"
-            request = requests.get(value, verify=False, timeout=3)
-
-        except:
-             # http 접속되지않는 경우
+            requests.get(value, verify=False, timeout=3)
+        except requests.RequestException:
             return createReturn(code=500, val="모니터링센터 대시보드에 정상적으로 연결되지 않습니다. <br>Wall 모니터링센터 서비스 상태를 확인하거나, 잠시 후에 다시 시도해주십시오.")
-
-    else:
-        # 클라우드센터 가상머신
-        value = 'https://'+ip+':8081/login'
 
     if H:
         return json.dumps(json.loads(createReturn(code=200, val=value, retname=action)), indent=4)

@@ -67,6 +67,35 @@
   margin: 0;
 }
 
+.ct-storage-vm-wizard__network-modes {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-block: 2px;
+
+  .pf-v6-c-radio {
+    gap: 4px;
+    min-block-size: 32px;
+    padding: 5px;
+  }
+
+  .pf-v6-c-radio__input {
+    flex: 0 0 12px;
+    inline-size: 12px;
+    block-size: 12px;
+  }
+
+  .pf-v6-c-radio__label {
+    font-size: 12px;
+    white-space: nowrap;
+  }
+}
+
+.ct-storage-vm-wizard__network-tooltip {
+  pointer-events: none;
+  white-space: nowrap;
+}
+
 .ct-storage-vm-wizard__form-horizontal .pf-v6-c-form__group {
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);
@@ -131,6 +160,27 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.ct-storage-vm-wizard__bond-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 10rem;
+  align-items: center;
+  gap: 12px;
+}
+
+.ct-storage-vm-wizard__bond-actions {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .ct-storage-vm-wizard__bond-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .ct-storage-vm-wizard__disk-item {

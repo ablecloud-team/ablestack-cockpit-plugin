@@ -68,7 +68,8 @@ def infrastructureDetail():
         pacemaker_running = stack is not None and stack.get('pacemakerd-state') == 'running'
         corosync_running = stack is not None and stack.get('type') == 'corosync'
         resource = root.find(".//resource[@id='cloudcenter_res']")
-        resource_started = resource is not None and resource.get('role') == 'Started'
+        ccvm_role = resource.get('role', '') if resource is not None else ''
+        resource_started = ccvm_role == 'Started'
         resource_node = resource.find('./node') if resource is not None else None
         ccvm_running_node = resource_node.get('name', '') if resource_node is not None else ''
 
@@ -110,6 +111,7 @@ def infrastructureDetail():
             'online_nodes': online_nodes,
             'offline_nodes': offline_nodes,
             'resource_started': resource_started,
+            'ccvm_role': ccvm_role,
             'ccvm_running_node': ccvm_running_node,
             'current_dc': current_dc.get('name', '') if current_dc is not None else '',
         }

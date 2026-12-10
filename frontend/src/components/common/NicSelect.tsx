@@ -11,6 +11,15 @@ interface NicSelectProps {
   onChange: (value: string) => void;
   placeholder?: string;
   isDisabled?: boolean;
+  showCompactSummary?: boolean;
+}
+
+function nicLabel(option: InventorySelectOption, compact: boolean, colorFullLabel = false) {
+  const stateClass = option.linkState ? `ct-nic-select--${option.linkState}` : undefined;
+  const nic = compact ? option.summary : undefined;
+  if (!nic) return <span className={colorFullLabel ? stateClass : undefined}>{option.label}</span>;
+
+  return <>{nic.name} ({nic.pci && `${nic.pci} · `}<span className={stateClass}>{nic.state}</span>{nic.speed && ` · ${nic.speed}`})</>;
 }
 
 export default function NicSelect({
@@ -20,6 +29,7 @@ export default function NicSelect({
   onChange,
   placeholder = options.find((option) => !option.value)?.label ?? "Bridge를 선택하세요",
   isDisabled = false,
+  showCompactSummary = false,
 }: NicSelectProps) {
   const [isOpen, setIsOpen] = React.useState(false);
   const selected = options.find((option) => option.value && option.value === value);
@@ -54,15 +64,16 @@ export default function NicSelect({
           isFullWidth
           onClick={() => setIsOpen((open) => !open)}
         >
-          <span id={id + "-value"}>{selected?.label ?? placeholder}</span>
+          <span id={id + "-value"}>{selected ? nicLabel(selected, showCompactSummary) : placeholder}</span>
         </MenuToggle>
       )}
     >
       <SelectList id={menuId} aria-label={placeholder}>
         <SelectOption value="">{placeholder}</SelectOption>
         {options.filter((option) => option.value).map((option) => (
-          <SelectOption key={option.value} value={option.value}>
-            <span className={option.linkState ? `ct-nic-select--${option.linkState}` : undefined}>{option.label}</span>
+          <SelectOption key={option.value} value={option.value}
+            description={showCompactSummary ? option.summary?.details || undefined : undefined}>
+            {nicLabel(option, showCompactSummary, true)}
           </SelectOption>
         ))}
       </SelectList>

@@ -130,7 +130,9 @@ RPM은 첫 부팅/네트워크 연결 후 설치 자료를 확인하는 초기�
 `cn-scvm*` 별칭의 IPv4 주소를 중복 없이 추출하며 관리망 별칭(`scvm*-mngt`)은 제외합니다.
 별칭에 `ccvm`이 포함된 IP는 다른 스토리지 별칭이 함께 있어도 검사에서 제외합니다.
 각 IP로 `ping -n -M do -s 8972 -c 1 -W 2 IP`를 3회 실행하고 모두 응답해야 구성을 시작합니다.
-일부 패킷이 유실되거나 검사할 주소가 없으면 구성 스크립트와 완료 상태 변경을 실행하지 않습니다.
+일부 응답이 없으면 10초간 기다린 뒤 전체 주소를 다시 검사합니다. 최대 3번 재검사하며,
+중간에 모든 주소가 응답하면 구성을 이어갑니다. 재검사까지 실패하거나 검사할 주소가 없으면
+구성 스크립트와 완료 상태 변경을 실행하지 않습니다.
 통신 검사 실패 시 스토리지 네트워크 설정 문제, SCVM 배포·초기 설정 진행 중,
 케이블·스위치 연결 문제 등의 가능한 원인을 안내합니다. 잠시 후 재시도하고 계속 실패하면
 스토리지 네트워크와 스위치의 VLAN·MTU 설정을 확인하도록 표시합니다.
@@ -141,6 +143,9 @@ RPM은 첫 부팅/네트워크 연결 후 설치 자료를 확인하는 초기�
 `/var/log/ccvm_bootstrap.log`에 관리자 전용으로 저장하고 화면에는 진행 메시지만 표시합니다.
 완료·실패 후에도 창을 유지하며 성공 후 닫기를 누르면 상태를 갱신합니다.
 모든 구성 작업에 성공한 뒤에만 각 호스트의 구성 완료 상태를 저장합니다.
+실패 화면에서는 원인과 상세 로그 경로를 표시하며, **다시 구성**에서 전체 호스트와 SCVM의
+Glue FSID를 조회합니다. 구성 완료 기록, 기존 OSD 또는 사용자 풀이 있으면 자동 정리를
+중단합니다. 검사한 FSID와 삭제 대상 노드를 확인한 경우 해당 클러스터만 정리한 뒤 다시 구성합니다.
 
 HCI의 CCVM 배포는 Ceph 디스크 이미지 변환과 크기 변경에 성공한 뒤 PCS 리소스를
 생성합니다. 디스크 준비 실패 시 명령의 오류를 화면에 반환하고 리소스 생성으로
@@ -450,9 +455,9 @@ VM 등록 JSON에는 그 VM 자신의 인증서·개인키만 포함합니다. �
 
 cloud-init은 `bootstrap-vm.sh`를 실행해 RPM 설치, 설치 정책 저장, 초기화 서비스 활성화,
 등록과 에이전트 재시작을 순서대로 수행합니다. 패키지·인증서 오류는 뒤 명령의 성공으로
-가리지 않고 cloud-init 오류로 처리합니다. SCVM의 `sortEth.sh`가 NIC 이름을 바꾸고
-재부팅해야 하는 동안 관리 IP가 없으면 자료를 보관하고 다음 네트워크 이벤트/부팅에
-초기화 서비스가 다시 등록합니다. NIC 이름을 고정하지 않고 지정한 관리 IP를 확인합니다.
+가리지 않고 cloud-init 오류로 처리합니다. 관리 IP가 아직 준비 중이면 등록 자료를
+보관하고 다음 네트워크 이벤트나 부팅에서 등록을 다시 시도합니다. 초기화 서비스는
+지정한 관리 IP로 관리 인터페이스를 확인합니다.
 
 SCVM·CCVM 템플릿에서 Cockpit과 `cube-agent.service`가 disabled 상태여도 배포 시
 다음 정책을 적용합니다. 서비스 활성화는 VM 내부에서 실행하는 cloud-init 명령입니다.
@@ -465,10 +470,14 @@ SCVM·CCVM 템플릿에서 Cockpit과 `cube-agent.service`가 disabled 상태여
 
 `bootstrap-vm.sh`는 `cube-agent.service`와 초기화 서비스·path unit을 명시적으로
 enable하므로 템플릿의 disabled 상태를 유지하지 않습니다. 이 정책은 HCI/PowerFlex의
-SCVM에도 적용합니다. SCVM의 Cockpit socket은 `sortEth.sh` 실행 전에 활성화하여
-재부팅 뒤에도 접속할 수 있게 합니다. Cockpit은 socket activation을 사용하므로
+SCVM에도 적용합니다. SCVM의 Cockpit socket은 첫 부팅에 활성화하며, 본딩 구성은
+cloud-init 작업을 마친 뒤 재부팅합니다. Cockpit은 socket activation을 사용하므로
 `cockpit.service` 자체를 enable하지 않습니다.
 [Cockpit 시작 문서](https://docs.cockpit-project.org/cockpit-guide/latest/guide/startup.html)
+
+SCVM·CCVM의 첫 cloud-init 실행은 마지막에 `ablestack`과 root 비밀번호를
+만료합니다. 게스트 관리는 `ablestack`으로 접속해 sudo를 사용합니다.
+최초 SSH 로그인에서 초기 비밀번호를 변경한 뒤 다시 접속합니다.
 
 이 변경은 새로 생성하는 cloud-init ISO에 적용됩니다. 이미 배포한 VM의 서비스
 상태는 소스/RPM 업데이트만으로 자동 변경하지 않습니다.
@@ -507,11 +516,15 @@ seed ISO에는 비밀키가 들어가므로 접근을 제한하고 배포 산출
 
 이 변경은 플러그인 코드의 SSH/SCP/Paramiko 실행과 Cockpit `{host: ...}` 채널을
 대체합니다. Cephadm의 자체 배포/오케스트레이션과 Pacemaker `VirtualDomain`의
-`migration_transport=ssh`는 외부 구성 요소의 기능으로 남아 있습니다. 기존 SSH
-키 생성·배포 UI도 이 구성 요소들이 사용하므로 유지합니다.
+`migration_transport=ssh`는 외부 구성 요소의 기능으로 남아 있습니다. 새 Glue
+클러스터에서 Cephadm은 공유 SSH 키로 `ablestack-cephadm`에 접속하고 sudo로
+실행합니다. 이 계정의 비밀번호 인증은 잠겨 있습니다. 이전에 배포한 SCVM으로
+새 Glue를 구성할 때는 구성 스크립트가 같은 계정을 준비합니다.
+기존 Glue 클러스터에 새 SCVM을 추가할 때는 해당 클러스터의 Cephadm SSH 계정으로
+새 SCVM에 접속할 수 있도록 먼저 준비해야 합니다.
 
 따라서 **이 변경만으로 시스템의 root SSH 로그인이나 sshd를 일괄 비활성화하면
-안 됩니다.** Cephadm은 전용 sudo 서비스 계정으로 별도 전환하고, Libvirt 마이그레이션은
+안 됩니다.** 기존 Cephadm 클러스터의 계정 전환은 별도로 진행하고, Libvirt 마이그레이션은
 호스트 간 TLS 인증과 관련 데몬 설정을 준비한 후 전환해야 합니다. 현재 클러스터의
 Ceph/Libvirt 버전·인증서·마이그레이션 네트워크를 확인하지 않고 이 설정을 자동으로
 바꾸지 않습니다. 저장소 밖의 Glue API/Wall 스크립트나 VM 이미지 내부 코드가 자체
