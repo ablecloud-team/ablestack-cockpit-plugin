@@ -30,7 +30,7 @@ export default function DbBackupModal({ isOpen, onClose }: { isOpen: boolean; on
       if (Number(response.code) !== 200) throw new Error(String(response.val));
       setResult(typeof response.val === 'string' ? response.val : JSON.stringify(response.val, null, 2));
       if (action === 'instantBackup' && typeof response.val === 'string' && response.val.endsWith('.sql')) {
-        const handle = cockpit.file(response.val);
+        const handle = cockpit.file(response.val, { binary: true });
         try {
           const contents = await handle.read();
           setDownload(URL.createObjectURL(new Blob([contents], { type: 'application/sql' })));
