@@ -510,6 +510,23 @@ def storage_action(a, path, body):
                    'check-host', 'check-stonith', 'remove-host', 'create-ccvm-cluster'}
     clvm_actions = {'list-hba-wwn', 'list-clvm', 'create-clvm', 'delete-clvm', 'delete-gfs', 'extend', 'add-extend', 'rescan', 'scan', 'list-gfs'}
     choice(action, gfs_actions | clvm_actions)
+    if action in ('init-pcs-cluster', 'configure-stonith', 'create-gfs'):
+        profile = a.cluster()
+        if profile.get('type') == 'ablestack-vm':
+            import gfs_cluster
+            nodes = gfs_cluster.nodes_for(profile)
+            if action == 'init-pcs-cluster':
+                if body.get('disks'):
+                    capacity = storage_action(a, path, {'action': 'check-gfs-capacity', 'disks': body['disks']})['val']
+                    if not capacity['allowed']:
+                        raise ValueError(f"GFS2 파일시스템은 최대 {capacity['max_filesystem_size_tb']} TB까지 구성할 수 있습니다.")
+                return run(a, 'Pacemaker 클러스터 시작 및 호스트 상태 확인',
+                           lambda: gfs_cluster.prepare(a, nodes))
+            if action == 'configure-stonith':
+                return run(a, '호스트별 IPMI 펜싱 구성 및 확인',
+                           lambda: gfs_cluster.configure_fencing(a, nodes, body.get('stonith', [])))
+            run(a, 'GFS2 생성 전 펜싱 및 잠금 상태 확인',
+                lambda: gfs_cluster.wait_for_storage(a, nodes, gfs_cluster.cib(a), check_locking=True))
     module = 'gfs/gfs_manage.py' if action in gfs_actions else 'clvm/disk_manage.py'
     args = ['--' + action]
     if action in ('configure-stonith', 'check-ipmi'):

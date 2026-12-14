@@ -107,6 +107,7 @@ export default function GfsStorageConfigureWizardModal({
   const [diskLoadError, setDiskLoadError] = React.useState("");
   const [clusterLoadState, setClusterLoadState] = React.useState<InventoryLoadState>("idle");
   const [clusterLoadError, setClusterLoadError] = React.useState("");
+  const [isVmCluster, setIsVmCluster] = React.useState(false);
 
   const [reviewOpen, setReviewOpen] = React.useState({
     external: true,
@@ -244,6 +245,7 @@ export default function GfsStorageConfigureWizardModal({
       .then((profile) => {
         if (!isActive) return;
 
+        setIsVmCluster(profile.type === "ablestack-vm");
         const hosts = profile.hosts
           .map((host, index) => ({
             hostName: host.hostname || `host-${host.index || index + 1}`,
@@ -417,14 +419,14 @@ export default function GfsStorageConfigureWizardModal({
   }));
 
   const executeDeploy = async () => {
-    setDeployMessage("GFS PCS 초기화를 시작하고 있습니다.");
+    setDeployMessage(isVmCluster ? "Pacemaker 클러스터를 준비하고 있습니다." : "GFS PCS 초기화를 시작하고 있습니다.");
     setDeploySteps({ pcs: "running", stonith: "pending", gfs: "pending", alert: "pending", profile: "pending" });
 
     try {
       await initGfsPcsCluster(selectedDisks);
       setDeployStep("pcs", "succeeded");
       setDeployStep("stonith", "running");
-      setDeployMessage("IPMI STONITH 구성을 적용하고 있습니다.");
+      setDeployMessage(isVmCluster ? "호스트별 IPMI 펜싱을 구성하고 상태를 확인하고 있습니다." : "IPMI STONITH 구성을 적용하고 있습니다.");
 
       await configureGfsStonith(stonithDevices());
       setDeployStep("stonith", "succeeded");
@@ -1126,16 +1128,22 @@ export default function GfsStorageConfigureWizardModal({
             <div className="ct-gfs-storage-wizard__content">
             <TaskProgress />
               <Content component="p" className="ct-gfs-storage-wizard__deploy-title">
-                모든 호스트를 대상으로 PCS 클러스터를 초기화하고, IPMI 기반 STONITH와 GFS 디스크 리소스를 구성합니다.
+                {isVmCluster
+                  ? "Pacemaker 클러스터와 호스트별 IPMI 펜싱 상태를 확인한 뒤 GFS2를 구성합니다."
+                  : "모든 호스트를 대상으로 PCS 클러스터를 초기화하고, IPMI 기반 STONITH와 GFS 디스크 리소스를 구성합니다."}
               </Content>
               <div className="ct-gfs-storage-wizard__status-list">
                 <div className={wizardStatusRowClass(deploySteps.pcs)}>
                   <WizardStepStatusLabel status={deploySteps.pcs} ariaLabel="PCS 클러스터 초기화 진행 중" />
-                  <span className="ct-wizard-status-row__text">PCS 클러스터 초기화 및 GFS 디스크 준비</span>
+                  <span className="ct-wizard-status-row__text">
+                    {isVmCluster ? "Pacemaker 클러스터 시작 및 호스트 상태 확인" : "PCS 클러스터 초기화 및 GFS 디스크 준비"}
+                  </span>
                 </div>
                 <div className={wizardStatusRowClass(deploySteps.stonith)}>
                   <WizardStepStatusLabel status={deploySteps.stonith} ariaLabel="IPMI STONITH 리소스 구성 진행 중" />
-                  <span className="ct-wizard-status-row__text">IPMI STONITH 리소스 구성</span>
+                  <span className="ct-wizard-status-row__text">
+                    {isVmCluster ? "호스트별 IPMI 펜싱 구성 및 검증" : "IPMI STONITH 리소스 구성"}
+                  </span>
                 </div>
                 <div className={wizardStatusRowClass(deploySteps.gfs)}>
                   <WizardStepStatusLabel status={deploySteps.gfs} ariaLabel="GFS2 리소스 생성 진행 중" />

@@ -121,7 +121,7 @@ def run_command(command, ssh_client=None, ignore_errors=False, suppress_errors=T
             stderr_str = stderr.read().decode()
 
             # Suppress errors if specified
-            if stderr_str and not suppress_errors:
+            if not suppress_errors and stdout.channel.recv_exit_status():
                 print(f"Error running command: {command}")
                 print(stderr_str)
                 if not ignore_errors:
@@ -194,6 +194,26 @@ def modify_lvm_conf(ips):
                 'mpathconf --enable'
             )
             ret = createReturn(code=200, val="Modify Lvm Conf Success")
+
+        if os_type == 'ablestack-vm':
+            modify_command = (
+                'set -e; '
+                r'sed -Ei "s/^([[:blank:]]*)#?[[:blank:]]*use_lvmlockd[[:blank:]]*=.*$/\1use_lvmlockd = 1/;'
+                r's/^([[:blank:]]*)#?[[:blank:]]*use_devicesfile[[:blank:]]*=.*$/\1use_devicesfile = 1/" /etc/lvm/lvm.conf; '
+                'lvmconfig --validate; '
+                'lvmconfig --type full global/use_lvmlockd | grep -Eq "use_lvmlockd[[:blank:]]*=[[:blank:]]*1"; '
+                'lvmconfig --type full devices/use_devicesfile | grep -Eq "use_devicesfile[[:blank:]]*=[[:blank:]]*1"; '
+                'mpathconf --enable'
+            )
+            for host in ips:
+                ssh_client = connect_to_host(host)
+                try:
+                    run_command(modify_command, ssh_client, suppress_errors=False)
+                except Exception:
+                    return print(createReturn(code=500, val=f'{host} 호스트의 공유 LVM 설정을 적용하지 못했습니다.'))
+                finally:
+                    ssh_client.close()
+            return print(ret)
 
         if ips:
             for ip in ips:
@@ -403,6 +423,8 @@ def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num
             raise ValueError("Select at least one disk without duplicates.")
         if os_type == 'ablestack-vm':
             require_capacity(max_filesystem_size_tb(ablestack_json_file_path), disk_bytes(disks))
+            if vg_name in run_command('vgs --noheadings -o vg_name', suppress_errors=False).split():
+                raise ValueError(f'{vg_name} 볼륨 그룹이 이미 존재합니다. 기존 GFS2 구성 상태를 확인해 주세요.')
         if stripe_size_kib is not None:
             set_gfs_stripe_size(stripe_size_kib)
         stripe_size_kib = get_gfs_stripe_size()

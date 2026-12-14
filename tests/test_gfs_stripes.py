@@ -157,6 +157,16 @@ class GfsStripeTests(unittest.TestCase):
             self.assertIn('40 TB', json.loads(stdout.getvalue())['val'])
         self.assertEqual(self.commands, [])
 
+    def test_vm_retry_preserves_an_existing_volume_group(self):
+        self.module.os_type = 'ablestack-vm'
+        self.module.run_command.return_value = 'vg_test\n'
+        self.module.run_command.side_effect = None
+        with patch.object(self.module, 'disk_bytes', return_value=40 * 10**12):
+            result = self.create(['/dev/sdb', '/dev/sdc'], 128)
+        self.assertEqual(result['code'], 500)
+        self.assertIn('볼륨 그룹이 이미 존재합니다', result['val'])
+        self.module.run_command.assert_called_once_with('vgs --noheadings -o vg_name', suppress_errors=False)
+
     def test_vm_pcs_init_allows_a_new_volume_below_the_limit(self):
         self.module.os_type = 'ablestack-vm'
         self.module.get_lv_path.side_effect = FileNotFoundError
