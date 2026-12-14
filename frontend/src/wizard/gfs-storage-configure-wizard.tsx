@@ -29,6 +29,7 @@ import {
 import { InfoCircleIcon, AngleRightIcon, ExclamationTriangleIcon, QuestionCircleIcon } from "@patternfly/react-icons";
 
 import ValidationErrorModal from "../components/common/ValidationErrorModal";
+import { useGfsCapacity } from "../hooks/useGfsCapacity";
 import WizardStepStatusLabel, { wizardStatusRowClass } from "../components/common/WizardStepStatus";
 import { fetchClusterConfigProfile } from "../services/api/cluster-config";
 import {
@@ -91,6 +92,8 @@ export default function GfsStorageConfigureWizardModal({
 }: GfsStorageConfigureWizardModalProps) {
   const [externalSyncMode, setExternalSyncMode] = React.useState<ExternalSyncMode>("duplication");
   const [selectedDisks, setSelectedDisks] = React.useState<string[]>([]);
+  const capacityRequest = React.useMemo(() => isOpen ? { disks: selectedDisks } : null, [isOpen, selectedDisks]);
+  const capacity = useGfsCapacity(capacityRequest);
   const [stripeSize, setStripeSize] = React.useState<GfsStripeSizeKib>(128);
   const [stripeLoadState, setStripeLoadState] = React.useState<InventoryLoadState>("idle");
   const [stripeError, setStripeError] = React.useState("");
@@ -316,6 +319,10 @@ export default function GfsStorageConfigureWizardModal({
       return "GFS 디스크를 선택해주세요.";
     }
 
+    if (capacity.error || capacity.pending) {
+      return capacity.error || "GFS2 용량을 확인하고 있습니다.";
+    }
+
     if (stripeLoadState !== "success") {
       return stripeError || "Stripe 설정 확인·저장이 끝난 뒤 다시 시도해주세요.";
     }
@@ -529,7 +536,7 @@ export default function GfsStorageConfigureWizardModal({
         : "다음";
     const primaryDisabled = isExternalSyncRequired ||
       isExternalSyncRunning ||
-      ((isReview || stepId === "gfs-disk-configure") && stripeLoadState !== "success") ||
+      ((isReview || stepId === "gfs-disk-configure") && (stripeLoadState !== "success" || capacity.pending || !!capacity.error)) ||
       (isDeploy && deployPhase !== "done" && deployPhase !== "error");
 
     return (
@@ -759,6 +766,8 @@ export default function GfsStorageConfigureWizardModal({
               </Content>
               <Form className="ct-gfs-storage-wizard__section ct-gfs-storage-wizard__form-horizontal" isHorizontal>
                 <FormGroup label="GFS용 디스크 구성 대상 장치" isRequired fieldId="gfs-disk-list">
+                  {capacity.error ? <Alert variant="danger" isInline title={capacity.error} /> :
+                    capacity.details && <Content component="p">{capacity.details}</Content>}
                   {diskLoadState === "loading" ? (
                     <div className="ct-gfs-storage-wizard__loading">
                       <Spinner size="sm" aria-label="GFS 디스크 목록 확인 중" />

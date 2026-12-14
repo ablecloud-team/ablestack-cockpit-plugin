@@ -6,6 +6,7 @@ export type GfsStripeSizeKib = typeof GFS_STRIPE_SIZES_KIB[number];
 export type GfsManageAction =
   | "get-gfs-settings"
   | "set-gfs-settings"
+  | "check-gfs-capacity"
   | "init-pcs-cluster"
   | "create-gfs"
   | "configure-stonith"
@@ -187,6 +188,34 @@ export async function fetchGfsStripeSize(): Promise<GfsStripeSizeKib> {
 
 export async function saveGfsStripeSize(stripeSizeKib: GfsStripeSizeKib): Promise<GfsStripeSizeKib> {
     return stripeSizeFromResult(await runGfsManage("set-gfs-settings", { stripe_size_kib: stripeSizeKib }, "GFS Stripe 설정 저장에 실패했습니다."));
+}
+
+export interface GfsCapacityRequest {
+    disks?: string[];
+    vg_name?: string;
+    lv_name?: string;
+    resize?: boolean;
+}
+
+export interface GfsCapacity {
+    max_filesystem_size_tb: number | null;
+    estimated_size_bytes: number | null;
+    allowed: boolean;
+}
+
+export async function checkGfsCapacity(selection: GfsCapacityRequest): Promise<GfsCapacity> {
+    const result = await runGfsManage("check-gfs-capacity", { ...selection }, "GFS2 용량을 확인하지 못했습니다.");
+    const value = result.val;
+    if (!isRecord(value) || typeof value.allowed !== "boolean" ||
+        !(value.max_filesystem_size_tb === null || typeof value.max_filesystem_size_tb === "number") ||
+        !(value.estimated_size_bytes === null || typeof value.estimated_size_bytes === "number")) {
+        throw new Error("GFS2 용량 설정을 확인하지 못했습니다.");
+    }
+    return {
+        max_filesystem_size_tb: typeof value.max_filesystem_size_tb === "number" ? value.max_filesystem_size_tb : null,
+        estimated_size_bytes: typeof value.estimated_size_bytes === "number" ? value.estimated_size_bytes : null,
+        allowed: value.allowed,
+    };
 }
 
 export function createGfsStorage(disks: string[], stripeSizeKib: GfsStripeSizeKib = 128): Promise<GfsManageResult> {

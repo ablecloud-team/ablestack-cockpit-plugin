@@ -10,11 +10,16 @@ import subprocess
 import os
 import json
 import concurrent.futures
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
+from gfs_capacity import capacity_estimate, extend_filesystem, max_filesystem_size_tb, require_capacity, resize_devices
 
 from sh import python3
 from ablestack import *
 
 json_file_path = pluginpath + "/tools/properties/cluster.json"
+ablestack_json_file_path = pluginpath + "/tools/properties/ablestack.json"
+
 def openClusterJson():
     try:
         with open(json_file_path, 'r') as json_file:
@@ -404,7 +409,16 @@ def list_hba_wwn():
 
 def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disks, gfs_name, non_stop_check):
     multipath_check = os.popen("multipath -l -v 1").read().strip()
+    enforce_limit = os_type == 'ablestack-vm' and action in ('extend', 'add-extend')
+    maintenance_enabled = False
     try:
+        if enforce_limit:
+            limit = max_filesystem_size_tb(ablestack_json_file_path)
+            estimate = capacity_estimate(limit, mpath_disks or (), f'{vg_name}/{lv_name}', resize=action == 'extend')
+            require_capacity(limit, estimate['estimated_size_bytes'])
+        if action in ('extend', 'add-extend') and non_stop_check == "true":
+            run_command("pcs property set maintenance-mode=true", suppress_errors=not enforce_limit)
+            maintenance_enabled = True
         if action == "rescan":
             for i in range(len(json_data["clusterConfig"]["hosts"])):
                 host = json_data["clusterConfig"]["hosts"][i]
@@ -460,11 +474,10 @@ def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disk
             print(json.dumps(json.loads(ret), indent=4))
 
         elif action == "extend":
-            if non_stop_check == "true":
-                run_command("pcs property set maintenance-mode=true")
-
-            disk_list = run_command(f"python3 {pluginpath}/python/disk/disk_action.py mpath-list")
-            disk_list = json.loads(disk_list)
+            blockdevices = []
+            if not enforce_limit:
+                disk_list = run_command(f"python3 {pluginpath}/python/disk/disk_action.py mpath-list")
+                blockdevices = json.loads(disk_list)['val']['blockdevices']
             gfs_disks = []
             mpath_name = []
             mpath_path = []
@@ -472,7 +485,7 @@ def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disk
             lv_path = []
 
             if multipath_check != "":
-                for bd in disk_list['val']['blockdevices']:
+                for bd in blockdevices:
                     if 'children' in bd and bd['children']:
                         first_level = bd['children'][0]
                         if 'children' in first_level and first_level['children']:
@@ -511,7 +524,7 @@ def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disk
                                         if third_level['path'] not in lv_path:
                                             lv_path.append(third_level['path'])
             else:
-                for bd in disk_list['val']['blockdevices']:
+                for bd in blockdevices:
                     if 'children' in bd and bd['children']:
                         first_level = bd['children'][0]
                         if 'children' in first_level and first_level['children']:
@@ -533,8 +546,16 @@ def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disk
                                 if second_level['path'] not in lv_path:
                                     lv_path.append(second_level['path'])
 
+            partition_numbers = {}
+            if enforce_limit:
+                devices = resize_devices(vg_name)
+                partition_numbers = {parent: partition for parent, _, partition, _ in devices}
+                mpath_path = list(partition_numbers)
+                mpath_path_partition = [pv for _, pv, _, _ in devices]
+
             for path in mpath_path:
-                run_command(f"parted -s {path} resizepart 1 100% -f")
+                run_command(f"parted -s {path} resizepart {partition_numbers.get(path, 1)} 100% -f",
+                            suppress_errors=not enforce_limit)
                 for i in range(len(json_data["clusterConfig"]["hosts"])):
                     host = json_data["clusterConfig"]["hosts"][i]
                     ip = host["ablecube"]
@@ -543,10 +564,13 @@ def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disk
                 ssh_client.close()
 
             for path_partition in mpath_path_partition:
-                run_command(f"pvresize {path_partition}")
+                run_command(f"pvresize {path_partition}", suppress_errors=not enforce_limit)
 
-            run_command(f"lvextend -l +100%FREE {vg_name}/{lv_name}")
-            run_command(f"gfs2_grow {mount_point}")
+            if enforce_limit:
+                extend_filesystem(f'{vg_name}/{lv_name}', mount_point, ablestack_json_file_path)
+            else:
+                run_command(f"lvextend -l +100%FREE {vg_name}/{lv_name}")
+                run_command(f"gfs2_grow {mount_point}")
 
             for path in mpath_path:
                 for i in range(len(json_data["clusterConfig"]["hosts"])):
@@ -555,9 +579,6 @@ def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disk
                     ssh_client = connect_to_host(ip)
                     run_command(f"partprobe {path}", ssh_client)
                 ssh_client.close()
-
-            if non_stop_check == "true":
-                run_command("pcs property set maintenance-mode=false")
 
             ret = createReturn(code=200, val=f"Success to extend GFS Disk")
             print(json.dumps(json.loads(ret), indent=4))
@@ -569,14 +590,10 @@ def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disk
                 ssh_client = connect_to_host(ip)
                 run_command("for host in /sys/class/scsi_host/*; do echo '- - -' > '$host/scan'; done", ssh_client)
             ssh_client.close()
-
             ret = createReturn(code=200, val=f"Success to scan GFS Disk")
             print(json.dumps(json.loads(ret), indent=4))
 
         elif action == "add-extend":
-            if non_stop_check == "true":
-                run_command("pcs property set maintenance-mode=true")
-
             mpath_partition = []
 
             for mpath in mpath_disks:
@@ -591,8 +608,9 @@ def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disk
                     else:
                         disk_partition = mpath + "1"
                 mpath_partition.append(disk_partition)
-                run_command(f"parted -s {mpath} mklabel gpt mkpart {gfs_name} 0% 100% set 1 lvm on")
-                run_command(f"pvcreate {disk_partition}")
+                run_command(f"parted -s {mpath} mklabel gpt mkpart {gfs_name} 0% 100% set 1 lvm on",
+                            suppress_errors=not enforce_limit)
+                run_command(f"pvcreate {disk_partition}", suppress_errors=not enforce_limit)
 
             for mpath in mpath_disks:
                 if multipath_check != "":
@@ -614,13 +632,12 @@ def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disk
                     run_command(f"lvmdevices --adddev {disk_partition}", ssh_client)
                 ssh_client.close()
 
-            run_command(f"vgextend {vg_name} {' '.join(mpath_partition)}")
-            run_command(f"lvextend -l +100%FREE /dev/{vg_name}/{lv_name}")
-
-            run_command(f"gfs2_grow {mount_point}")
-
-            if non_stop_check == "true":
-                run_command("pcs property set maintenance-mode=false")
+            run_command(f"vgextend {vg_name} {' '.join(mpath_partition)}", suppress_errors=not enforce_limit)
+            if enforce_limit:
+                extend_filesystem(f'{vg_name}/{lv_name}', mount_point, ablestack_json_file_path)
+            else:
+                run_command(f"lvextend -l +100%FREE /dev/{vg_name}/{lv_name}")
+                run_command(f"gfs2_grow {mount_point}")
 
             ret = createReturn(code=200, val=f"Success to Extend Add GFS Disk")
             print(json.dumps(json.loads(ret), indent=4))
@@ -628,6 +645,11 @@ def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disk
     except Exception as e:
         ret = createReturn(code=500, val=f"Failed to Rescan and Extend GFS Disk: {str(e)}")
         print(json.dumps(json.loads(ret), indent=4))
+    finally:
+        if maintenance_enabled:
+            run_command("pcs property set maintenance-mode=false")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Cluster configuration script")
 

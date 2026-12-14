@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
 from deployment_progress import copy_image, progress, run_step
+from gfs_capacity import block_size, check_creation_vg, disk_bytes, max_filesystem_size_tb, require_capacity
 from ablestack import *
 
 json_file_path = pluginpath+"/tools/properties/cluster.json"
@@ -251,6 +252,8 @@ def setup_cluster(cluster_name, list_ips):
 
 def init_pcs_cluster(disks,vg_name,lv_name,list_ips):
     try:
+        if os_type == 'ablestack-vm' and disks != 'None':
+            require_capacity(max_filesystem_size_tb(ablestack_json_file_path), disk_bytes(disks))
         if len(list_ips) == 1:
             run_command("pcs cluster stop", ignore_errors=True)
             run_command("pcs cluster destroy", ignore_errors=True)
@@ -259,7 +262,10 @@ def init_pcs_cluster(disks,vg_name,lv_name,list_ips):
             run_command("pcs cluster destroy --all", ignore_errors=True)
 
         if disks != "None":
-            result = get_lv_path(vg_name,lv_name)
+            try:
+                result = get_lv_path(vg_name, lv_name)
+            except FileNotFoundError:
+                result = ''
             lvm_init_command = (
                     'sed -i "s/use_lvmlockd = 1/# use_lvmlockd = 0/" /etc/lvm/lvm.conf;'
                     'sed -i "s/use_devicesfile = 1/use_devicesfile = 0/" /etc/lvm/lvm.conf;'
@@ -331,8 +337,8 @@ def init_pcs_cluster(disks,vg_name,lv_name,list_ips):
         ret = createReturn(code=200, val="Init PCS Cluster Success")
         return print(json.dumps(json.loads(ret), indent=4))
 
-    except Exception:
-        ret = createReturn(code=500, val="Init PCS Cluster Failure")
+    except Exception as error:
+        ret = createReturn(code=500, val="Init PCS Cluster Failure: " + str(error))
         return print(json.dumps(json.loads(ret), indent=4))
 def configure_stonith_devices(stonith_info, list_ips):
     """Configure STONITH devices and constraints."""
@@ -395,6 +401,8 @@ def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num
     try:
         if not disks or any(not disk.strip() for disk in disks) or len(set(disks)) != len(disks):
             raise ValueError("Select at least one disk without duplicates.")
+        if os_type == 'ablestack-vm':
+            require_capacity(max_filesystem_size_tb(ablestack_json_file_path), disk_bytes(disks))
         if stripe_size_kib is not None:
             set_gfs_stripe_size(stripe_size_kib)
         stripe_size_kib = get_gfs_stripe_size()
@@ -441,6 +449,8 @@ def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num
         # 공유 볼륨 그룹 생성
         run_command(f"vgcreate --yes --shared {vg_name} {' '.join(pv_disks)} ")
         # 논리 볼륨 생성
+        if os_type == 'ablestack-vm':
+            check_creation_vg(vg_name, max_filesystem_size_tb(ablestack_json_file_path))
         run_command(
             f"lvcreate --yes --activate sy -n {lv_name} -i {stripe_count} "
             f"-I {stripe_size_kib}k -l 100%FREE {vg_name}",
@@ -448,6 +458,8 @@ def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num
         )
         # GFS2 파일 시스템 생성
         lv_path = get_lv_path(vg_name, lv_name)
+        if os_type == 'ablestack-vm':
+            require_capacity(max_filesystem_size_tb(ablestack_json_file_path), block_size(lv_path))
         journal_size_mb, resource_group_size_mb = get_gfs_mkfs_sizes()
         run_command(
             f"mkfs.gfs2 -j{num_journals} -p lock_dlm -t {cluster_name}:{gfs_name} "

@@ -17,7 +17,12 @@ await build({
     import React from 'react'; import {createRoot} from 'react-dom/client';
     import '@patternfly/patternfly/patternfly.css';
     import Wizard from './src/wizard/gfs-storage-configure-wizard.tsx';
-    createRoot(document.getElementById('app')).render(<Wizard isOpen onClose={()=>{}} />);
+    import GfsDiskActionModal from './src/cards/gfs-disk-action-modal.tsx';
+    const existing = {id:'vg/lv',name:'test-gfs',mount:'/mnt/test-gfs',pv:'/dev/vg/lv',vg:'vg',lv:'lv',size:'60 TB',uuid:'fixture',disks:[]};
+    const candidate = {id:'lun-1',value:'/dev/mapper/fixture-lun-1',name:'LUN 1',device:'/dev/dm-1',size:'5 TB',pathMode:'Multipath',inUse:false};
+    createRoot(document.getElementById('app')).render(location.hash === '#extend' ?
+      <GfsDiskActionModal action="extend" isOpen gfsDisks={[existing]} availableDisks={[candidate]}
+        onClose={()=>{}} onConfirm={()=>{}} /> : <Wizard isOpen onClose={()=>{}} />);
   `, resolveDir: frontend, loader: 'tsx'},
   bundle: true, outfile: path.join(output, 'app.js'), platform: 'browser', jsx: 'automatic',
   loader: {'.woff2':'file','.woff':'file','.ttf':'file','.svg':'file'},
@@ -34,6 +39,12 @@ window.__fixtureCockpit={spawn(){let resolve;const p=new Promise(done=>resolve=d
   if(r.path==='/api/v1/cube/cluster/config')result={clusterConfig:{type:'ablestack-vm',hosts:[1,2,3].map(i=>({hostname:'fixture-host-'+i,ablecube:'192.0.2.'+i}))}};
   if(r.path.startsWith('/api/v1/cube/disk?'))result={code:200,val:{blockdevices:[1,2,3].map(i=>({id:'/dev/mapper/fixture-lun-'+i,path:'/dev/mapper/fixture-lun-'+i,name:'LUN '+i,size:'1 TiB',state:'running',type:'mpath',wwn:'fixture-wwn-'+i}))}};
   if(r.body.action==='get-gfs-settings')result={code:200,val:{stripe_size_kib:Number(localStorage.getItem('fixture-stripe-size')||128)}};
+  if(r.body.action==='check-gfs-capacity'){
+    const limit=Number(localStorage.getItem('fixture-gfs-limit')||64);
+    const count=r.body.disks?.length||0;
+    const size=r.body.vg_name ? (r.body.resize ? 70 : 60+5*count) : count;
+    result={code:200,val:{max_filesystem_size_tb:limit,estimated_size_bytes:size?size*1e12:null,allowed:size<=limit}};
+  }
   if(r.body.action==='set-gfs-settings'){
     if(window.__failSave)result={code:500,val:'설정 저장 테스트 실패'};
     else{localStorage.setItem('fixture-stripe-size',r.body.stripe_size_kib);result={code:200,val:{stripe_size_kib:r.body.stripe_size_kib}};}
@@ -57,6 +68,17 @@ try {
   };
   await page.goto(pathToFileURL(path.join(output,'index.html')).href);
   await openDiskStep();
+  await page.getByText('파일시스템당 최대 64 TB',{exact:true}).waitFor();
+  await page.evaluate(()=>localStorage.setItem('fixture-gfs-limit','1'));
+  await page.getByRole('checkbox',{name:'LUN 1 선택',exact:true}).check();
+  await page.getByRole('checkbox',{name:'LUN 2 선택',exact:true}).check();
+  await page.locator('.pf-v6-c-alert__title').filter({hasText:'파일시스템당 최대 1 TB · 예상 용량 2 TB. 제한을 초과합니다.'}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'다음',exact:true}).isDisabled(),true);
+  await page.getByRole('checkbox',{name:'LUN 2 선택',exact:true}).uncheck();
+  await page.getByText('파일시스템당 최대 1 TB · 예상 용량 1 TB',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'다음',exact:true}).isEnabled(),true);
+  await page.evaluate(()=>localStorage.removeItem('fixture-gfs-limit'));
+  await page.getByRole('checkbox',{name:'LUN 1 선택',exact:true}).uncheck();
   const select=page.getByRole('combobox',{name:'Stripe당 데이터 블록 크기',exact:true});
   assert.equal(await select.inputValue(),'128');
   assert.deepEqual(await select.locator('option').allTextContents(),['64KiB','128KiB','256KiB','512KiB']);
@@ -114,7 +136,26 @@ try {
   assert.deepEqual(errors,[]);
   console.log('React: defaults, tooltip, four choices, persistence, failed-save guard and simulated deployment passed.');
 
-  for(const [label,root] of [['diplo',repo+'-diplo'],['europa',repo+'-europa'],['react-legacy',repo]]){
+  await page.goto(pathToFileURL(path.join(output,'index.html')).href+'#extend');
+  await page.reload();
+  await page.getByRole('checkbox',{name:'test-gfs 선택',exact:true}).check();
+  await page.locator('.pf-v6-c-alert__title').filter({hasText:'파일시스템당 최대 64 TB · 예상 용량 70 TB. 제한을 초과합니다.'}).waitFor();
+  const extend = page.getByRole('button',{name:'확장',exact:true});
+  assert.equal(await extend.isDisabled(),true);
+  await page.getByRole('radio',{name:'새로운 LUN 디스크 추가',exact:true}).check();
+  await page.getByRole('checkbox',{name:'LUN 1 선택',exact:true}).check();
+  await page.locator('.pf-v6-c-alert__title').filter({hasText:'파일시스템당 최대 64 TB · 예상 용량 65 TB. 제한을 초과합니다.'}).waitFor();
+  assert.equal(await extend.isDisabled(),true);
+  await page.evaluate(()=>localStorage.setItem('fixture-gfs-limit','65'));
+  await page.getByRole('checkbox',{name:'LUN 1 선택',exact:true}).uncheck();
+  await page.getByRole('checkbox',{name:'LUN 1 선택',exact:true}).check();
+  await page.getByText('파일시스템당 최대 65 TB · 예상 용량 65 TB',{exact:true}).waitFor();
+  assert.equal(await extend.isEnabled(),true);
+  console.log('React: existing disk resize, LUN expansion and changed capacity limit passed.');
+
+  const legacyProjects = process.argv.includes('--react-only') ? [] :
+    [['diplo',repo+'-diplo'],['europa',repo+'-europa'],['react-legacy',repo]];
+  for(const [label,root] of legacyProjects){
     const css=await readFile(path.join(root,'src/common/ablestack.css'),'utf8');
     const html=await readFile(path.join(root,'src/features/gfs-storage-configure-wizard.html'),'utf8');
     const source=await readFile(path.join(root,'src/features/gfs-storage-configure-wizard.js'),'utf8');

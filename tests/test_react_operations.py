@@ -39,6 +39,16 @@ def request(path, body=None, method='POST'):
 
 
 class OperationTests(unittest.TestCase):
+    def test_gfs_capacity_check_is_synchronous_and_uses_server_selected_arguments(self):
+        a = adapter()
+        req = request('gfs/manage', {'action': 'check-gfs-capacity', 'vg_name': 'vg_glue',
+                                      'lv_name': 'lv_glue', 'resize': True})
+        self.assertFalse(operations.should_queue(req))
+        operations.dispatch(a, req)
+        a.tool.assert_called_once_with('common/gfs_capacity.py',
+                                      ['--vg-name', 'vg_glue', '--lv-name', 'lv_glue', '--resize'],
+                                      target=None, timeout=3600)
+
     def test_gfs_stripe_settings_are_synchronous_and_do_not_run_cluster_commands(self):
         a = adapter()
         for action in ('get-gfs-settings', 'set-gfs-settings'):

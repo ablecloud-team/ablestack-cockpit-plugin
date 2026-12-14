@@ -734,6 +734,11 @@ export function getPreviewCubeApiResponse<T>(
       : {};
     const action = String(body.action ?? "init-pcs-cluster");
 
+    if (action === "check-gfs-capacity") {
+      const limit = previewProductType() === "ablestack-vm" ? 64 : null;
+      return { code: 200, val: { max_filesystem_size_tb: limit, estimated_size_bytes: null, allowed: true } } as T;
+    }
+
     if (action === "get-gfs-settings" || action === "set-gfs-settings") {
       const selected = Number(body.stripe_size_kib ?? window.sessionStorage.getItem("preview-gfs-stripe-size-kib") ?? 128);
       if (action === "set-gfs-settings") window.sessionStorage.setItem("preview-gfs-stripe-size-kib", String(selected));

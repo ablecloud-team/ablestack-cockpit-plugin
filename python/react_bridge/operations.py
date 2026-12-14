@@ -489,6 +489,18 @@ def dispatch(a, request, reporter=None):
 
 def storage_action(a, path, body):
     action = body.get('action', 'list-hba-wwn' if path == 'hba/manage' else '')
+    if path == 'gfs/manage' and action == 'check-gfs-capacity':
+        args = []
+        if body.get('disks'):
+            if not isinstance(body['disks'], list):
+                raise ValueError('확인할 디스크 목록을 선택해 주세요.')
+            args += ['--disks', ','.join(map(atom, body['disks']))]
+        for key in ('vg_name', 'lv_name'):
+            if body.get(key):
+                args += ['--' + key.replace('_', '-'), atom(body[key])]
+        if body.get('resize') is True:
+            args.append('--resize')
+        return checked(a, 'common/gfs_capacity.py', args)
     if path == 'gfs/manage' and action in ('get-gfs-settings', 'set-gfs-settings'):
         args = ['--' + action]
         if action == 'set-gfs-settings':

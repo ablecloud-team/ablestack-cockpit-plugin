@@ -60,6 +60,7 @@ class GfsStripeTests(unittest.TestCase):
         self.assertEqual(defaults['stripe_size_kib'], 128)
         self.assertEqual(defaults['journal_size_mb'], 512)
         self.assertEqual(defaults['resource_group_size_mb'], 1024)
+        self.assertEqual(defaults['max_filesystem_size_tb'], 64)
 
     def test_all_supported_selections_persist_as_numbers_and_keep_other_config(self):
         for value in (64, 128, 256, 512):
@@ -135,10 +136,34 @@ class GfsStripeTests(unittest.TestCase):
 
     def test_raw_disks_get_partition_names_before_lv_creation(self):
         self.module.os_type = 'ablestack-vm'
-        result = self.create(['/dev/sdb', '/dev/sdc'], 128)
+        with patch.object(self.module, 'disk_bytes', return_value=64 * 10**12), \
+             patch.object(self.module, 'check_creation_vg') as vg, \
+             patch.object(self.module, 'block_size', return_value=64 * 10**12):
+            result = self.create(['/dev/sdb', '/dev/sdc'], 128)
         self.assertEqual(result['code'], 200, result)
+        vg.assert_called_once_with('vg_test', 64)
+        self.assertTrue(any('-l 100%FREE vg_test' in cmd for cmd, _ in self.commands))
         self.assertIn('pvcreate -ff --yes /dev/sdb1', [cmd for cmd, _ in self.commands])
         self.assertIn('pvcreate -ff --yes /dev/sdc1', [cmd for cmd, _ in self.commands])
+
+    def test_vm_creation_and_pcs_init_reject_over_limit_before_writing(self):
+        self.module.os_type = 'ablestack-vm'
+        self.original['gfs']['max_filesystem_size_tb'] = 40
+        self.config.write_text(json.dumps(self.original))
+        with patch.object(self.module, 'disk_bytes', return_value=40 * 10**12 + 1):
+            self.assertIn('40 TB', self.create(['/dev/sdb', '/dev/sdc'], 128)['val'])
+            with redirect_stdout(io.StringIO()) as stdout:
+                self.module.init_pcs_cluster(['/dev/sdb'], 'vg_test', 'lv_test', ['node-1'])
+            self.assertIn('40 TB', json.loads(stdout.getvalue())['val'])
+        self.assertEqual(self.commands, [])
+
+    def test_vm_pcs_init_allows_a_new_volume_below_the_limit(self):
+        self.module.os_type = 'ablestack-vm'
+        self.module.get_lv_path.side_effect = FileNotFoundError
+        with patch.object(self.module, 'disk_bytes', return_value=40 * 10**12), redirect_stdout(io.StringIO()) as stdout:
+            self.module.init_pcs_cluster(['/dev/sdb'], 'vg_test', 'lv_test', ['node-1'])
+        self.assertEqual(json.loads(stdout.getvalue())['code'], 200)
+        self.assertFalse(any(cmd.startswith('lvremove ') for cmd, _ in self.commands))
 
     def test_settings_cli_reads_and_writes_without_running_storage_commands(self):
         for arguments, expected in ((['--get-gfs-settings'], 128),
