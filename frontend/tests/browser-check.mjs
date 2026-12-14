@@ -1655,7 +1655,9 @@ try {
       await fallback.waitFor();
       assert.equal(await fallback.getAttribute('href'), cloudCenterUrl, 'popup blocking leaves a direct link');
       await page.evaluate(() => { window.__permission.allowed = false; window.__permission.callbacks.forEach((callback) => callback()); });
-      await page.getByText('Cockpit에서 관리자 접근을 활성화해 주세요.').waitFor();
+      const accessWarning = page.locator('.pf-v6-c-alert__title').filter({ hasText: '관리자 접근을 활성화해 주세요.' });
+      await accessWarning.waitFor();
+      assert.equal((await accessWarning.innerText()).trim().split('\n').at(-1), '관리자 접근을 활성화해 주세요.');
       assert.equal(await page.locator('.ct-status-card').count(), 0, 'revoked access removes all status cards');
     }
     if (product === 'standalone') {

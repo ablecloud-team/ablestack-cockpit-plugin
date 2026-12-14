@@ -310,7 +310,7 @@ def route(request):
 
 def main():
     if os.geteuid() != 0:
-        raise PermissionError('Cockpit에서 관리자 접근을 활성화해 주세요.')
+        raise PermissionError('관리자 접근을 활성화해 주세요.')
     if len(sys.argv) == 3 and sys.argv[1] == '--worker':
         from tasks import worker
         worker(sys.argv[2], sys.modules[__name__])
