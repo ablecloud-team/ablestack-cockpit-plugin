@@ -10,7 +10,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from guest_ssh import scvm_id, sync_known_hosts
-from operations import atom, checked, choice, flag, host_list, hosts, number, storage_action
+from operations import atom, checked, choice, configure_local_storage, flag, host_list, hosts, number, storage_action
 from progress import emit, report_scvm_placement, run
 from scvm_bonding import passthrough_bonds
 
@@ -419,8 +419,7 @@ def deploy(a, payload, reporter):
                 storage_action(a, 'gfs/manage', {'action': 'set-alert'})
                 return flag(a, 'bootstrap', 'gfs_configure', all_hosts=True)
             if name == 'local_prepare':
-                checked(a, 'local/local_manage.py', ['--create-local-disk', '--disks', ','.join(map(atom, payload['local']['disks']))])
-                return flag(a, 'bootstrap', 'local_configure')
+                return configure_local_storage(a, payload['local']['disks'])
             if name == 'ccvm_prepare':
                 ccvm_lifecycle(a, 'initialize')
                 cloudinit(a, 'ccvm', payload.get('ccvm_cloudinit', {}))

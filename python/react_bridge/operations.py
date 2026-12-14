@@ -109,6 +109,17 @@ def flag(a, section, key, value='true', all_hosts=False):
     return run(a, '클러스터 호스트의 구성 상태 저장' if all_hosts else '현재 호스트의 구성 상태 저장', update)
 
 
+def configure_local_storage(a, disks):
+    if not isinstance(disks, list) or not disks:
+        raise ValueError('구성할 로컬 스토리지 디스크를 선택해 주세요.')
+    paths = list(map(atom, disks))
+    if not all(path.startswith('/dev/') and ',' not in path for path in paths):
+        raise ValueError('로컬 스토리지 디스크 경로를 확인해 주세요.')
+    result = checked(a, 'local/local_manage.py', ['--create-local-disk', '--disks', ','.join(paths)])
+    flag(a, 'bootstrap', 'local_configure')
+    return result
+
+
 def authorize_ssh_key(root, public_key):
     identity = public_key.encode().split()[:2]
     if len(identity) != 2:
@@ -385,9 +396,9 @@ def dispatch(a, request, reporter=None):
     if path in ('clvm/manage', 'hba/manage', 'gfs/manage'):
         return storage_action(a, path, body)
     if path == 'local/manage':
-        return checked(a, 'local/local_manage.py',
-                       ['--' + choice(action, ('create-local-disk', 'local-disk-status', 'reset'))] +
-                       (['--disks', ','.join(map(atom, body['disks']))] if body.get('disks') else []))
+        if action == 'create-local-disk':
+            return configure_local_storage(a, body.get('disks'))
+        return checked(a, 'local/local_manage.py', ['--' + choice(action, ('local-disk-status', 'reset'))])
     if path == 'rbd/manage':
         args = ['--' + choice(action, ('create-rbd-image', 'delete-rbd-image')), '--list-ip', host_list(a)]
         for key in ('size', 'image_name'):
