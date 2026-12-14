@@ -56,6 +56,46 @@ class ReactBridgeTests(unittest.TestCase):
     def request(self, path, body=None, method='GET'):
         return bridge.route({'path': path, 'method': method, 'body': body or {}})
 
+    def test_glue_card_requires_manual_intent_and_all_ceph_flags(self):
+        health = {'cluster_status': 'HEALTH_WARN', 'maintenance_status': True,
+                  'json_raw': {'health': {'checks': {'OSD_DOWN': {'summary': {'message': 'osd.1 is down'}}}}}}
+        for reads, expected in (([RuntimeError('key not found')], False),
+                                (['false'], False),
+                                (['true', '{"flags":"noout"}'], False),
+                                (['true', '{"flags":"noout,nobackfill,norecover"}'], True)):
+            with self.subTest(reads=reads), patch.object(bridge, 'command', side_effect=reads), \
+                 patch.object(bridge, 'tool', return_value={'code': 200, 'val': health}):
+                result = self.request('/api/v1/cube/gluecluster/status')
+            self.assertEqual(result, {**health, 'ui_maintenance_active': expected})
+
+    def test_only_manual_glue_enable_records_ui_intent_and_successful_disable_clears_it(self):
+        from operations import dispatch
+        from storage_maintenance import UI_MAINTENANCE_KEY
+        request = {'path': '/api/v1/cube/gluecluster/update', 'method': 'POST'}
+        cases = [
+            ({'action': 'set_noout', 'source': 'manual'}, 'true'),
+            ({'action': 'set_noout', 'source': 'auto_shutdown'}, None),
+            ({'action': 'set_noout'}, None),
+            ({'action': 'unset_noout', 'source': 'manual'}, 'false'),
+        ]
+        with patch.object(bridge, 'tool', return_value={'code': 200}) as tool, patch.object(bridge, 'command') as command:
+            for body, expected in cases:
+                with self.subTest(body=body):
+                    command.reset_mock()
+                    dispatch(bridge, dict(request, body=body))
+                    tool.assert_called_with('scc_status/scc_status_update.py', [body['action']], target=None, timeout=3600)
+                    if expected is None:
+                        command.assert_not_called()
+                    else:
+                        command.assert_called_once_with(['ceph', 'config-key', 'set', UI_MAINTENANCE_KEY, expected], timeout=10)
+
+        with patch.object(bridge, 'tool', return_value={'code': 500, 'val': 'Ceph error'}), \
+             patch.object(bridge, 'command') as command:
+            for action in ('set_noout', 'unset_noout'):
+                with self.assertRaisesRegex(RuntimeError, 'Ceph error'):
+                    dispatch(bridge, dict(request, body={'action': action, 'source': 'manual'}))
+            command.assert_not_called()
+
     def test_vm_reads_use_existing_collector(self):
         with patch.object(bridge, 'command', side_effect=['scvm\n', 'shut off\n']), \
              patch.object(bridge, 'tool', return_value={'code': 200, 'val': {'scvm_status': 'HEALTH_ERR', 'cpu': '8'}}) as tool:

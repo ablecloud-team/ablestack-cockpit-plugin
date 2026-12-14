@@ -80,11 +80,10 @@ const fenceDeviceStatuses: Record<string, { tone: string; label: string }> = {
 interface CloudClusterStatusProps {
   pollingEnabled?: boolean;
   readOnly?: boolean;
-  showCurrentStatus?: boolean;
   onReadyChange?: (ready: boolean) => void;
 }
 
-export default function CloudClusterStatus({ pollingEnabled = true, readOnly = false, showCurrentStatus = false, onReadyChange }: CloudClusterStatusProps) {
+export default function CloudClusterStatus({ pollingEnabled = true, readOnly = false, onReadyChange }: CloudClusterStatusProps) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState<CloudClusterConfirmAction | null>(null);
   const [isMigrationModalOpen, setIsMigrationModalOpen] = React.useState(false);
@@ -365,7 +364,6 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
         kind="cluster"
         status={statusMeta}
         isCollecting={isCollecting}
-        showCurrentStatus={showCurrentStatus}
       />
 
       {currentConfirmAction && (

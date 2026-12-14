@@ -25,7 +25,7 @@ import {
     InfoCircleIcon,
 } from "@patternfly/react-icons";
 
-import { clusterStatusMeta, DotStatus, vmStatusMeta } from "../cards/status-card-layout";
+import { clusterStatusMeta, DotStatus, storageClusterStatusMeta, vmStatusMeta } from "../cards/status-card-layout";
 import { useStatusPolling } from "../hooks/useStatusPolling.ts";
 import {
     DEPLOY_STATUS_FALLBACK,
@@ -47,6 +47,8 @@ interface DeploymentOverviewProps {
   onOpenDeployRun: () => void;
   onStatusChange?: (status: DeployStatusData) => void;
   isHostClusterReady?: boolean;
+    storageMaintenanceActive?: boolean;
+    observedCloudVmStatus?: string;
   mode?: "ribbon" | "flow";
 }
 
@@ -522,13 +524,11 @@ function labelTextForStatus(value: string): string {
     case "FALSE":
         return "미완료";
     case "RUNNING":
-        return "실행중";
+        return vmStatusMeta(value).label;
     case "HEALTH_OK":
-        return "정상";
     case "HEALTH_WARN":
-        return "주의";
     case "HEALTH_ERR":
-        return "오류";
+        return clusterStatusMeta(value).label;
     case "HEALTH_ERR1":
         return "클러스터 미구성";
     case "HEALTH_ERR2":
@@ -612,18 +612,19 @@ function formatDateTime(value: string): string {
     }).format(date);
 }
 
-function rawStatusRows(status: DeployStatusData) {
+function rawStatusRows(status: DeployStatusData, storageMaintenanceActive: boolean, cloudVmStatus: string) {
     const raw = status.raw;
 
     return [
         { label: "라이선스", value: raw.licenseStatus },
         { label: "클러스터 구성", value: raw.clusterConfigStatus },
-        { label: "스토리지센터 가상머신", value: raw.storageVmStatus },
+        { label: "스토리지센터 가상머신", value: raw.storageVmStatus, meta: vmStatusMeta(raw.storageVmStatus) },
         { label: "스토리지센터 구성", value: raw.storageVmBootstrapStatus },
-        { label: "스토리지 클러스터", value: raw.storageClusterStatus },
+        { label: "스토리지 클러스터", value: raw.storageClusterStatus,
+          meta: storageClusterStatusMeta(raw.storageClusterStatus, storageMaintenanceActive) },
         { label: "GFS 구성", value: raw.gfsConfigureStatus },
         { label: "로컬 스토리지", value: raw.localConfigureStatus },
-        { label: "클라우드센터 가상머신", value: raw.cloudVmStatus },
+        { label: "클라우드센터 가상머신", value: cloudVmStatus, meta: vmStatusMeta(cloudVmStatus) },
         { label: "클라우드센터 구성", value: raw.cloudVmBootstrapStatus },
         { label: "클라우드 PCS", value: raw.cloudClusterStatus },
         { label: "모니터링", value: raw.monitoringStatus },
@@ -770,14 +771,19 @@ function nextStageMessage(currentStage: string, currentStageLabel: string, statu
     return STAGE_WAITING_MESSAGES[currentStage] ?? `다음 작업은 ${currentStageLabel}입니다.`;
 }
 
-function ClusterStatusSummary({ status }: { status: DeployStatusData }) {
+function ClusterStatusSummary({ status, storageMaintenanceActive, cloudVmStatus }: {
+    status: DeployStatusData;
+    storageMaintenanceActive: boolean;
+    cloudVmStatus: string;
+}) {
     const { raw, osType } = status;
     const hasStorageCenter = STORAGE_CENTER_PRODUCT_TYPES.has(osType);
     const rows = [
-        ...(hasStorageCenter ? [{ title: "스토리지 클러스터 상태", ...clusterStatusMeta(raw.storageClusterStatus) }] : []),
+        ...(hasStorageCenter ? [{ title: "스토리지 클러스터 상태",
+            ...storageClusterStatusMeta(raw.storageClusterStatus, storageMaintenanceActive) }] : []),
         ...(osType !== "ablestack-standalone" ? [{ title: "호스트 클러스터 상태", ...clusterStatusMeta(raw.cloudClusterStatus) }] : []),
         ...(hasStorageCenter ? [{ title: "스토리지센터 가상머신 상태", ...vmStatusMeta(raw.storageVmStatus) }] : []),
-        { title: "클라우드센터 가상머신 상태", ...vmStatusMeta(raw.cloudVmStatus) },
+        { title: "클라우드센터 가상머신 상태", ...vmStatusMeta(cloudVmStatus) },
     ];
 
     return (
@@ -866,6 +872,8 @@ export default function DeploymentOverview({
     onOpenDeployRun,
     onStatusChange,
     isHostClusterReady = false,
+    storageMaintenanceActive = false,
+    observedCloudVmStatus = "",
     mode = "flow",
 }: DeploymentOverviewProps) {
     const [statusError, setStatusError] = React.useState("");
@@ -924,6 +932,7 @@ export default function DeploymentOverview({
         onSuccess: handleStatusSuccess,
         onError: handleStatusError,
     });
+    const cloudVmStatus = observedCloudVmStatus || data.raw.cloudVmStatus;
 
     const loadJobs = React.useCallback(() => {
         fetchDeployRunJobs()
@@ -1297,7 +1306,11 @@ export default function DeploymentOverview({
                                         />
                                     )
                                     : isFlowComplete
-                                        ? <ClusterStatusSummary status={data} />
+                                        ? <ClusterStatusSummary
+                                            status={data}
+                                            storageMaintenanceActive={storageMaintenanceActive}
+                                            cloudVmStatus={cloudVmStatus}
+                                        />
                                         : renderStageList("ribbon")}
                             </div>
                             {!isFlowComplete && workflowControls}
@@ -1454,11 +1467,11 @@ export default function DeploymentOverview({
                     <div className="ct-deploy-overview__raw">
                         <div className="ct-deploy-overview__section-title">상태 스냅샷</div>
                         <div className="ct-deploy-overview__raw-grid">
-                            {rawStatusRows(data).map((row) => (
+                            {rawStatusRows(data, storageMaintenanceActive, cloudVmStatus).map((row) => (
                                 <div key={row.label} className="ct-deploy-overview__raw-item">
                                     <span>{row.label}</span>
-                                    <Label color={labelColorForStatus(row.value)}>
-                                        {labelTextForStatus(row.value)}
+                                    <Label color={row.meta?.color ?? labelColorForStatus(row.value)}>
+                                        {row.meta?.label ?? labelTextForStatus(row.value)}
                                     </Label>
                                 </div>
                             ))}

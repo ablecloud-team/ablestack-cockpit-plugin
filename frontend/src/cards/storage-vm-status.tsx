@@ -70,11 +70,10 @@ const STORAGE_VM_ACTIONS: Record<StorageVmAction, { title: string; message: stri
 interface StorageVmStatusProps {
   pollingEnabled?: boolean;
   readOnly?: boolean;
-  showCurrentStatus?: boolean;
   onDeploy?: (restoreUnavailable: boolean) => void;
 }
 
-export default function StorageVmStatus({ pollingEnabled = true, readOnly = false, showCurrentStatus = false, onDeploy }: StorageVmStatusProps) {
+export default function StorageVmStatus({ pollingEnabled = true, readOnly = false, onDeploy }: StorageVmStatusProps) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [isDeployChoiceOpen, setIsDeployChoiceOpen] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState<StorageVmAction | null>(null);
@@ -302,7 +301,6 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
         kind="vm"
         status={statusMeta}
         isCollecting={isCollecting}
-        showCurrentStatus={showCurrentStatus}
       />
 
       {currentConfirmAction && (

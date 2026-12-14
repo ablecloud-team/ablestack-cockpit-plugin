@@ -17,6 +17,7 @@ export interface StorageClusterStatusData {
   storageUsedCapacity: string;
   storageUsagePercentage: string;
   maintenanceStatus: boolean;
+  uiMaintenanceActive: boolean;
   healthChecks: StorageClusterHealthCheck[];
 }
 
@@ -97,6 +98,7 @@ interface GlueClusterStatusResponse {
   usable_bytes?: number | string;
   usable_capacity_bytes?: number | string;
   maintenance_status?: boolean;
+  ui_maintenance_active?: boolean;
   json_raw?: {
     quorum_names?: string[] | string;
     monmap?: {
@@ -156,6 +158,7 @@ export const STORAGE_CLUSTER_STATUS_FALLBACK: StorageClusterStatusData = {
   storageUsedCapacity: "N/A",
   storageUsagePercentage: "N/A",
   maintenanceStatus: false,
+  uiMaintenanceActive: false,
   healthChecks: [],
 };
 
@@ -569,6 +572,7 @@ function mapGlueClusterStatus(response: GlueClusterStatusResponse): StorageClust
     storageUsedCapacity: used,
     storageUsagePercentage: usagePercentage,
     maintenanceStatus: response.maintenance_status ?? false,
+    uiMaintenanceActive: response.ui_maintenance_active === true,
     healthChecks: formatHealthChecks(response.json_raw?.health?.checks),
   };
 }
@@ -618,7 +622,8 @@ function getApiErrorMessage(response: {
 }
 
 export async function updateStorageClusterMaintenanceMode(
-  mode: StorageClusterMaintenanceAction
+  mode: StorageClusterMaintenanceAction,
+  source: "manual" | "auto_shutdown"
 ): Promise<GlueClusterUpdateResponse> {
   const parsed = await requestCubeApi<GlueClusterUpdateResponse>(
     "/api/v1/cube/gluecluster/update",
@@ -626,6 +631,7 @@ export async function updateStorageClusterMaintenanceMode(
       method: "POST",
       body: {
         action: GLUE_CLUSTER_MAINTENANCE_ACTION[mode],
+        source,
       },
     }
   );

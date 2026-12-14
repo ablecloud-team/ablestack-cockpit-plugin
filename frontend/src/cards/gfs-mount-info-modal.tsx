@@ -14,6 +14,7 @@ import {
   ExclamationTriangleIcon,
   InfoCircleIcon,
 } from "@patternfly/react-icons";
+import { clusterStatusMeta } from "./status-card-layout";
 
 export interface GfsMountInfo {
   mountPath: string;
@@ -44,24 +45,21 @@ function statusMeta(status: string) {
 
   if (normalizedStatus.includes("ok")) {
     return {
-      label: "Health OK",
-      color: "green" as const,
+      ...clusterStatusMeta("HEALTH_OK"),
       icon: <CheckCircleIcon />,
     };
   }
 
   if (normalizedStatus.includes("warn")) {
     return {
-      label: "Health Warn",
-      color: "orange" as const,
+      ...clusterStatusMeta("HEALTH_WARN"),
       icon: <ExclamationTriangleIcon />,
     };
   }
 
   if (normalizedStatus.includes("err") || normalizedStatus.includes("error")) {
     return {
-      label: "Health Err",
-      color: "red" as const,
+      ...clusterStatusMeta("HEALTH_ERR"),
       icon: <ExclamationCircleIcon />,
     };
   }

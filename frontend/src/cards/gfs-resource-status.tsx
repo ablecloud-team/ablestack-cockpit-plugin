@@ -12,11 +12,7 @@ import {
   MenuToggle,
 } from "@patternfly/react-core";
 
-import {
-  STATUS_LOADING_LABEL,
-  STATUS_UNKNOWN_LABEL,
-  StatusLoadingMessage,
-} from "./status-loading";
+import { StatusLoadingMessage } from "./status-loading";
 import WwnListModal from "./wwn-list-modal";
 import ActionProgressModal from "../components/common/ActionProgressModal";
 import type { ActionProgressPhase } from "../components/common/ActionProgressModal";
@@ -40,27 +36,13 @@ import {
   type GfsHost,
 } from "../services/api/card-actions";
 import {
+  clusterStatusMeta,
   DotStatus,
   InfoGrid,
   InfoItem,
   StatusCardHeading,
 } from "./status-card-layout";
 import "./status-card.scss";
-
-const STATUS_META = {
-  HEALTH_OK: {
-    label: "Health OK",
-    color: "green",
-  },
-  HEALTH_WARN: {
-    label: "Health Warn",
-    color: "orange",
-  },
-  HEALTH_ERR: {
-    label: "Health Err",
-    color: "red",
-  },
-};
 
 export default function GfsResourceStatus({ pollingEnabled = true, readOnly = false }: { pollingEnabled?: boolean; readOnly?: boolean }) {
   const [isOpen, setIsOpen] = React.useState(false);
@@ -216,20 +198,9 @@ export default function GfsResourceStatus({ pollingEnabled = true, readOnly = fa
     }
   };
 
-  const statusDetail = (statusKey: string) => (
-    isCollecting
-      ? {
-        label: STATUS_LOADING_LABEL,
-        color: "orange",
-      }
-      : (STATUS_META as any)[statusKey] ?? {
-        label: statusKey || STATUS_UNKNOWN_LABEL,
-        color: "orange",
-      }
-  );
-  const fenceStatus = statusDetail(data.fenceDeviceStatus);
-  const lockStatus = statusDetail(data.lockDeviceStatus);
-  const gfsStatus = statusDetail(data.gfsDeviceStatus);
+  const fenceStatus = clusterStatusMeta(data.fenceDeviceStatus, isCollecting);
+  const lockStatus = clusterStatusMeta(data.lockDeviceStatus, isCollecting);
+  const gfsStatus = clusterStatusMeta(data.gfsDeviceStatus, isCollecting);
 
   return (
     <Card className="ct-status-card">

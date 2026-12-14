@@ -21,6 +21,7 @@ import { useStatusPolling } from "../hooks/useStatusPolling";
 import {
   CLOUD_VM_STATUS_FALLBACK,
   fetchCloudVmStatus,
+  type CloudVmStatusData,
 } from "../services/api/cloud-vm-status";
 import {
   controlCloudVmService,
@@ -104,7 +105,13 @@ CloudVmSelectAction,
   },
 };
 
-export default function CloudVmStatus({ pollingEnabled = true, readOnly = false, showCurrentStatus = false }: { pollingEnabled?: boolean; readOnly?: boolean; showCurrentStatus?: boolean }) {
+interface CloudVmStatusProps {
+  pollingEnabled?: boolean;
+  readOnly?: boolean;
+  onVmStatusChange?: (status: string) => void;
+}
+
+export default function CloudVmStatus({ pollingEnabled = true, readOnly = false, onVmStatusChange }: CloudVmStatusProps) {
   const [dbBackupOpen, setDbBackupOpen] = React.useState(false);
   const [isOpen, setIsOpen] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState<CloudVmConfirmAction | null>(null);
@@ -119,13 +126,18 @@ export default function CloudVmStatus({ pollingEnabled = true, readOnly = false,
     message: string;
   }>({ isOpen: false, title: "", phase: "running", message: "" });
 
+  const handleStatusLoad = React.useCallback((status: CloudVmStatusData) => {
+    onVmStatusChange?.(status.vmStatus);
+  }, [onVmStatusChange]);
   const handleStatusError = React.useCallback((error: unknown) => {
     console.error("cloud vm status API error:", error);
-  }, []);
+    onVmStatusChange?.(CLOUD_VM_STATUS_FALLBACK.vmStatus);
+  }, [onVmStatusChange]);
   const { data, isCollecting, refresh } = useStatusPolling({
     fetcher: fetchCloudVmStatus,
     fallback: CLOUD_VM_STATUS_FALLBACK,
     enabled: pollingEnabled,
+    onSuccess: handleStatusLoad,
     onError: handleStatusError,
   });
 
@@ -386,7 +398,6 @@ export default function CloudVmStatus({ pollingEnabled = true, readOnly = false,
         kind="vm"
         status={statusMeta}
         isCollecting={isCollecting}
-        showCurrentStatus={showCurrentStatus}
       />
 
       {currentConfirmAction && (

@@ -1379,7 +1379,7 @@ export default function AllInOneControlModal({
                 </div>
                 <div>
                     <strong>4. 상태 검증</strong>
-                    <span>Glue Cluster 상태가 Health OK 또는 Warn인지 확인합니다.</span>
+                    <span>Glue 클러스터 상태가 정상 또는 경고인지 확인합니다.</span>
                 </div>
             </div>
         </div>

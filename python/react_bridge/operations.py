@@ -383,7 +383,12 @@ def dispatch(a, request, reporter=None):
             args += ['--target', atom(body['target'])]
         return checked(a, 'pcs/main.py', args, target=a.pcs_target())
     if path == 'gluecluster/update':
-        return checked(a, 'scc_status/scc_status_update.py', [choice(action, ('set_noout', 'unset_noout'))])
+        from storage_maintenance import set_ui_maintenance
+        action = choice(action, ('set_noout', 'unset_noout'))
+        result = checked(a, 'scc_status/scc_status_update.py', [action])
+        if action == 'unset_noout' or body.get('source') == 'manual':
+            set_ui_maintenance(a, action == 'set_noout')
+        return result
     if path in ('gluecluster/config', 'glue/config/update'):
         return checked(a, 'glue/update_glue_config.py', ['update'], target='scvm')
     if path in ('url', 'gluecluster/url'):

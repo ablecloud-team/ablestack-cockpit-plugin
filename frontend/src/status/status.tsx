@@ -90,6 +90,8 @@ export default function StatusPage() {
     const [isCheckingStorageReconfigure, setIsCheckingStorageReconfigure] = React.useState(false);
     const [isStorageReconfigureConfirmed, setIsStorageReconfigureConfirmed] = React.useState(false);
     const [deployStatus, setDeployStatus] = React.useState<DeployStatusData>(DEPLOY_STATUS_FALLBACK);
+    const [storageMaintenanceActive, setStorageMaintenanceActive] = React.useState(false);
+    const [observedCloudVmStatus, setObservedCloudVmStatus] = React.useState("");
     const [actionNotice, setActionNotice] = React.useState("");
     const [centerLink, setCenterLink] = React.useState<{ url: string; title: string } | null>(null);
     const actionRequest = React.useRef(0);
@@ -97,6 +99,8 @@ export default function StatusPage() {
     const deploymentComplete = isDeploymentComplete(deployStatus);
 
     const refreshDeployOverview = React.useCallback(() => {
+        setStorageMaintenanceActive(false);
+        setObservedCloudVmStatus("");
         setStatusRefreshKey((current) => current + 1);
     }, []);
 
@@ -320,7 +324,6 @@ export default function StatusPage() {
                 <CloudClusterStatus
                   key="cloud-cluster"
                   pollingEnabled={deployStatus.polling.cloudCluster.enabled}
-                  showCurrentStatus={deploymentComplete}
                   onReadyChange={setIsHostClusterReady}
                 />
             );
@@ -329,7 +332,7 @@ export default function StatusPage() {
                 <CloudVmStatus
                   key="cloud-vm"
                   pollingEnabled={deployStatus.polling.cloudVm.enabled}
-                  showCurrentStatus={deploymentComplete}
+                  onVmStatusChange={setObservedCloudVmStatus}
                 />
             );
         } else if (osType === "ablestack-standalone") {
@@ -337,7 +340,7 @@ export default function StatusPage() {
                 <CloudVmStatus
                   key="cloud-vm"
                   pollingEnabled={deployStatus.polling.cloudVm.enabled}
-                  showCurrentStatus={deploymentComplete}
+                  onVmStatusChange={setObservedCloudVmStatus}
                 />
             );
         } else if (osType === "ablestack-hci-filesystem") {
@@ -345,14 +348,13 @@ export default function StatusPage() {
                 <StorageClusterStatus
                   key="storage-cluster"
                   pollingEnabled={deployStatus.polling.storageCluster.enabled}
-                  showCurrentStatus={deploymentComplete}
+                  onMaintenanceChange={setStorageMaintenanceActive}
                 />
             );
             cards.push(
                 <CloudClusterStatus
                   key="cloud-cluster"
                   pollingEnabled={deployStatus.polling.cloudCluster.enabled}
-                  showCurrentStatus={deploymentComplete}
                   onReadyChange={setIsHostClusterReady}
                 />
             );
@@ -360,7 +362,6 @@ export default function StatusPage() {
                 <StorageVmStatus
                   key="storage-vm"
                   pollingEnabled={deployStatus.polling.storageVm.enabled}
-                  showCurrentStatus={deploymentComplete}
                   onDeploy={(restoreUnavailable) => setStorageVmDeployMode(restoreUnavailable ? "restore-unavailable" : "fresh")}
                 />
             );
@@ -368,7 +369,7 @@ export default function StatusPage() {
                 <CloudVmStatus
                   key="cloud-vm"
                   pollingEnabled={deployStatus.polling.cloudVm.enabled}
-                  showCurrentStatus={deploymentComplete}
+                  onVmStatusChange={setObservedCloudVmStatus}
                 />
             );
             addGfsCards();
@@ -377,14 +378,13 @@ export default function StatusPage() {
                 osType === 'powerflex' ? <PowerflexStatus key="powerflex" /> : <StorageClusterStatus
                   key="storage-cluster"
                   pollingEnabled={deployStatus.polling.storageCluster.enabled}
-                  showCurrentStatus={deploymentComplete}
+                  onMaintenanceChange={setStorageMaintenanceActive}
                 />
             );
             cards.push(
                 <CloudClusterStatus
                   key="cloud-cluster"
                   pollingEnabled={deployStatus.polling.cloudCluster.enabled}
-                  showCurrentStatus={deploymentComplete}
                   onReadyChange={setIsHostClusterReady}
                 />
             );
@@ -392,7 +392,6 @@ export default function StatusPage() {
                 <StorageVmStatus
                   key="storage-vm"
                   pollingEnabled={deployStatus.polling.storageVm.enabled}
-                  showCurrentStatus={deploymentComplete}
                   onDeploy={(restoreUnavailable) => setStorageVmDeployMode(restoreUnavailable ? "restore-unavailable" : "fresh")}
                 />
             );
@@ -400,7 +399,7 @@ export default function StatusPage() {
                 <CloudVmStatus
                   key="cloud-vm"
                   pollingEnabled={deployStatus.polling.cloudVm.enabled}
-                  showCurrentStatus={deploymentComplete}
+                  onVmStatusChange={setObservedCloudVmStatus}
                 />
             );
         }
@@ -446,6 +445,8 @@ export default function StatusPage() {
                   onOpenDeployRun={openAllInOneControl}
                   onStatusChange={setDeployStatus}
                   isHostClusterReady={isHostClusterReady}
+                  storageMaintenanceActive={storageMaintenanceActive}
+                  observedCloudVmStatus={observedCloudVmStatus}
                 />
                 </details>
             </PageSection>

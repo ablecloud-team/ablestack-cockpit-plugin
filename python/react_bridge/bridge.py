@@ -298,7 +298,9 @@ def route(request):
     if path == '/api/v1/cube/ccvm/status':
         return cloud_vm_status()
     if path == '/api/v1/cube/gluecluster/status':
-        return success(tool('scc_status/scc_status_detail.py', ['detail', '--pool-capacity'])).get('val', {})
+        from storage_maintenance import ui_maintenance_active
+        status = success(tool('scc_status/scc_status_detail.py', ['detail', '--pool-capacity'])).get('val', {})
+        return {**status, 'ui_maintenance_active': ui_maintenance_active(sys.modules[__name__])}
     if path == '/api/v1/cube/gfs/resource/status':
         return tool('gfs/gfs_resource_status.py')
     if path == '/api/v1/cube/gfs/disk/status':

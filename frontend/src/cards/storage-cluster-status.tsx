@@ -47,7 +47,7 @@ import {
 } from "../services/api/card-actions";
 import {
   DotStatus,
-  clusterStatusMeta,
+  storageClusterStatusMeta,
   InfoGrid,
   InfoItem,
   StatusCardFooter,
@@ -56,9 +56,14 @@ import {
 } from "./status-card-layout";
 import "./status-card.scss";
 
-export default function StorageClusterStatus({ pollingEnabled = true, readOnly = false, showCurrentStatus = false }: { pollingEnabled?: boolean; readOnly?: boolean; showCurrentStatus?: boolean }) {
+interface StorageClusterStatusProps {
+  pollingEnabled?: boolean;
+  readOnly?: boolean;
+  onMaintenanceChange?: (active: boolean) => void;
+}
+
+export default function StorageClusterStatus({ pollingEnabled = true, readOnly = false, onMaintenanceChange }: StorageClusterStatusProps) {
   const [isOpen, setIsOpen] = React.useState(false);
-  const [isMaintenance, setIsMaintenance] = React.useState(false);
   const [maintenanceModeToConfirm, setMaintenanceModeToConfirm] =
     React.useState<MaintenanceModeAction | null>(null);
   const [maintenanceProgress, setMaintenanceProgress] = React.useState<{
@@ -96,13 +101,13 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
     message: string;
   }>({ isOpen: false, title: "", phase: "running", message: "" });
 
-  const handleStatusLoad = React.useCallback((nextData: StorageClusterStatusData) => {
-    setIsMaintenance(nextData.maintenanceStatus);
-  }, []);
+  const handleStatusLoad = React.useCallback((status: StorageClusterStatusData) => {
+    onMaintenanceChange?.(status.uiMaintenanceActive);
+  }, [onMaintenanceChange]);
   const handleStatusError = React.useCallback((error: unknown) => {
     console.error("storage cluster status API error:", error);
-    setIsMaintenance(false);
-  }, []);
+    onMaintenanceChange?.(false);
+  }, [onMaintenanceChange]);
   const { data, isCollecting, refresh } = useStatusPolling({
     fetcher: fetchStorageClusterStatus,
     fallback: STORAGE_CLUSTER_STATUS_FALLBACK,
@@ -111,7 +116,7 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
     onError: handleStatusError,
   });
 
-  const statusMeta = clusterStatusMeta(data.clusterStatus, isCollecting);
+  const statusMeta = storageClusterStatusMeta(data.clusterStatus, data.uiMaintenanceActive, isCollecting);
 
   const isClusterUnknown = data.clusterStatus === "N/A" || data.clusterStatus === "";
   const canOpenHealthChecks =
@@ -143,12 +148,8 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
     });
 
     try {
-      await updateStorageClusterMaintenanceMode(mode);
-      sessionStorage.setItem(
-        "storage_cluster_maintenance_status",
-        String(isNextMaintenance)
-      );
-      setIsMaintenance(isNextMaintenance);
+      await updateStorageClusterMaintenanceMode(mode, "manual");
+      refresh();
       setMaintenanceProgress({
         isOpen: true,
         phase: "success",
@@ -325,14 +326,14 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
               <DropdownList>
                 <DropdownGroup label="운영 모드" className="ct-status-card__menu-group">
                   <DropdownItem
-                    isDisabled={isMaintenance}
+                    isDisabled={data.uiMaintenanceActive}
                     onClick={() => openMaintenanceModeModal("set")}
                   >
                     유지보수 모드 설정
                   </DropdownItem>
 
                   <DropdownItem
-                    isDisabled={!isMaintenance}
+                    isDisabled={!data.maintenanceStatus && !data.uiMaintenanceActive}
                     onClick={() => openMaintenanceModeModal("unset")}
                   >
                     유지보수 모드 해제
@@ -457,7 +458,6 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
         kind="cluster"
         status={statusMeta}
         isCollecting={isCollecting}
-        showCurrentStatus={showCurrentStatus}
       />
 
       <MaintenanceModeConfirmModal
