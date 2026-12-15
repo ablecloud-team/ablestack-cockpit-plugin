@@ -321,9 +321,9 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
           <summary>클러스터 상세</summary>
           {data.statusNode && <p className="ct-status-card__host-query-node">서비스 조회 호스트 {data.statusNode}</p>}
           <InfoGrid className="ct-status-card__host-summary">
-            <InfoItem label="Pacemaker"><ClusterServiceStatus state={data.services.pacemaker} /></InfoItem>
-            <InfoItem label="Corosync"><ClusterServiceStatus state={data.services.corosync} /></InfoItem>
-            <InfoItem label="펜싱">
+            <InfoItem label="클러스터 리소스 관리 (Pacemaker)"><ClusterServiceStatus state={data.services.pacemaker} /></InfoItem>
+            <InfoItem label="클러스터 통신 (Corosync)"><ClusterServiceStatus state={data.services.corosync} /></InfoItem>
+            <InfoItem label="장애 호스트 격리 (펜싱)">
               <DotStatus tone={data.fencing?.enabled == null ? "grey" : data.fencing.enabled ? "green" : "orange"}>
                 {data.fencing?.enabled == null ? "확인 불가" : data.fencing.enabled ? "활성화" : "비활성화"}
               </DotStatus>
@@ -331,27 +331,30 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
           </InfoGrid>
           {data.fencing && (
             data.fencing.devices.length ? (
-              <div className="ct-status-card__host-table">
-                <Table role="table" aria-label="펜싱 장치" variant="compact">
-                  <Thead>
-                    <Tr><Th>펜싱 장치</Th><Th>에이전트</Th><Th>실행 호스트</Th><Th>상태</Th></Tr>
-                  </Thead>
-                  <Tbody>
-                    {data.fencing.devices.map(device => {
-                      const hosts = device.running_nodes?.map(node => hostnames.get(node) || node).join(", ");
-                      const status = fenceDeviceStatuses[device.role];
-                      return (
-                        <Tr key={device.name}>
-                          <Td dataLabel="펜싱 장치">{device.name}</Td>
-                          <Td dataLabel="에이전트">{device.agent}</Td>
-                          <Td dataLabel="실행 호스트">{hosts || (device.role === "Stopped" ? "—" : "확인 불가")}</Td>
-                          <Td dataLabel="상태"><DotStatus tone={status?.tone ?? "grey"}>{status?.label ?? "확인 불가"}</DotStatus></Td>
-                        </Tr>
-                      );
-                    })}
-                  </Tbody>
-                </Table>
-              </div>
+              <section aria-labelledby="ct-host-fencing-heading">
+                <h3 id="ct-host-fencing-heading" className="ct-status-card__host-subheading">호스트 펜싱 장치</h3>
+                <div className="ct-status-card__host-table">
+                  <Table role="table" aria-labelledby="ct-host-fencing-heading" variant="compact">
+                    <Thead>
+                      <Tr><Th>펜싱 장치</Th><Th>에이전트</Th><Th>실행 호스트</Th><Th>상태</Th></Tr>
+                    </Thead>
+                    <Tbody>
+                      {data.fencing.devices.map(device => {
+                        const hosts = device.running_nodes?.map(node => hostnames.get(node) || node).join(", ");
+                        const status = fenceDeviceStatuses[device.role];
+                        return (
+                          <Tr key={device.name}>
+                            <Td dataLabel="펜싱 장치">{device.name}</Td>
+                            <Td dataLabel="에이전트">{device.agent}</Td>
+                            <Td dataLabel="실행 호스트">{hosts || (device.role === "Stopped" ? "—" : "확인 불가")}</Td>
+                            <Td dataLabel="상태"><DotStatus tone={status?.tone ?? "grey"}>{status?.label ?? "확인 불가"}</DotStatus></Td>
+                          </Tr>
+                        );
+                      })}
+                    </Tbody>
+                  </Table>
+                </div>
+              </section>
             ) : data.fencing.enabled !== false && (
               <p className="ct-status-card__host-query-node">등록된 펜싱 장치 없음</p>
             )

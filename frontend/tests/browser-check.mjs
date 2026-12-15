@@ -325,18 +325,19 @@ try {
         assert.equal(await hostDetails.evaluate(element => element.open), false);
         const detailsToggle = hostDetails.locator('summary');
         await detailsToggle.click();
-        await hostDetails.getByText('Pacemaker', {exact: true}).waitFor();
-        await hostDetails.getByText('Corosync', {exact: true}).waitFor();
+        assert.deepEqual(await hostDetails.locator('.ct-status-card__info-label').allInnerTexts(),
+          ['클러스터 리소스 관리 (Pacemaker)', '클러스터 통신 (Corosync)', '장애 호스트 격리 (펜싱)']);
         assert.equal(await hostDetails.getByText('등록된 펜싱 장치 없음', {exact: true}).count(), 0);
         if (product === 'ablestack-vm') {
           await hostDetails.getByText('활성화', {exact: true}).waitFor();
-          const fencing = hostDetails.getByRole('table', {name: '펜싱 장치', exact: true});
+          await hostDetails.getByRole('heading', {name: '호스트 펜싱 장치', exact: true}).waitFor();
+          const fencing = hostDetails.getByRole('table', {name: '호스트 펜싱 장치', exact: true});
           assert.deepEqual(await fencing.getByRole('columnheader').allTextContents(), ['펜싱 장치', '에이전트', '실행 호스트', '상태']);
           assert.deepEqual(await fencing.getByRole('row').filter({hasText: 'fence-ablecube1'}).getByRole('cell').allTextContents(),
             ['fence-ablecube1', 'fence_ipmilan', 'ablecube2', '실행 중']);
         } else {
           await hostDetails.getByText('비활성화', {exact: true}).waitFor();
-          assert.equal(await hostDetails.getByRole('table', {name: '펜싱 장치', exact: true}).count(), 0);
+          assert.equal(await hostDetails.getByRole('table', {name: '호스트 펜싱 장치', exact: true}).count(), 0);
         }
         await detailsToggle.click();
 

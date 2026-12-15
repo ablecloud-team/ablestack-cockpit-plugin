@@ -1669,6 +1669,10 @@
   > :not(summary) {
     margin-block-start: 8px;
   }
+
+  .ct-status-card__info-label {
+    text-transform: none;
+  }
 }
 
 .ct-status-card__host-query-node {
