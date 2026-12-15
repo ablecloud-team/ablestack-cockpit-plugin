@@ -30,7 +30,7 @@ export function vmStatusMeta(status: string, isCollecting = false): StatusMeta {
     case "not deployed": return { label: VM_MISSING_LABEL, color: "orange" };
     case "shutoff":
     case "shut off":
-    case "stopped": return { label: "정지", color: "orange" };
+    case "stopped": return { label: "정지", color: "red" };
     case "shutdown":
     case "in shutdown": return { label: "종료 중", color: "orange" };
     case "paused": return { label: "일시 정지", color: "orange" };

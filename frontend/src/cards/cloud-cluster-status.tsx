@@ -281,7 +281,7 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
             {data.nodes.length ? `${data.onlineNodes.length} / ${data.nodes.length}` : "확인 불가"}
           </InfoItem>
           <InfoItem label="CCVM 상태">
-            <DotStatus tone={isCloudVmRunning ? "green" : data.resourceStatus === "정지" ? "orange" : "grey"}>
+            <DotStatus tone={isCloudVmRunning ? "green" : data.resourceStatus === "정지" ? "red" : "grey"}>
               {isCloudVmRunning ? "실행 중" : data.resourceStatus === "정지" ? "정지" : "확인 불가"}
             </DotStatus>
           </InfoItem>
