@@ -1,7 +1,6 @@
 // GFS 디스크 추가/삭제/확장/상세정보 모달입니다.
 import React from "react";
 import {
-  Alert,
   Button,
   ClipboardCopy,
   Content,
@@ -11,7 +10,6 @@ import {
   ModalHeader,
 } from "@patternfly/react-core";
 import { ExclamationTriangleIcon } from "@patternfly/react-icons";
-import { useGfsCapacity } from "../hooks/useGfsCapacity";
 import type { DiskInventoryOption } from "../services/api/inventory";
 
 export type GfsDiskAction = "add" | "delete" | "extend" | "info";
@@ -95,18 +93,6 @@ export default function GfsDiskActionModal({
   const [extendMethod, setExtendMethod] = React.useState("resize");
   const [isNoDowntime, setIsNoDowntime] = React.useState(false);
   const [selectedExtendDisks, setSelectedExtendDisks] = React.useState<string[]>([]);
-  const target = action === "extend" ? gfsDisks.find(disk => disk.id === selectedIds[0]) : undefined;
-  const vg = target?.vg;
-  const lv = target?.lv;
-  const capacityRequest = React.useMemo(() => {
-    if (!isOpen) return null;
-    if (action === "add") return { disks: selectedIds };
-    if (action !== "extend") return null;
-    if (!vg || !lv || (extendMethod === "add-lun" && !selectedExtendDisks.length)) return {};
-    return extendMethod === "resize" ? { vg_name: vg, lv_name: lv, resize: true }
-      : { vg_name: vg, lv_name: lv, disks: selectedExtendDisks };
-  }, [isOpen, action, selectedIds, vg, lv, extendMethod, selectedExtendDisks]);
-  const capacity = useGfsCapacity(capacityRequest);
 
   React.useEffect(() => {
     if (!isOpen) {
@@ -125,8 +111,7 @@ export default function GfsDiskActionModal({
   const isAdd = action === "add";
   const isExtend = action === "extend";
   const isExecutable = isInfo || (
-    selectedIds.length > 0 && !capacity.pending && !capacity.error &&
-      (!isExtend || extendMethod === "resize" || selectedExtendDisks.length > 0)
+    selectedIds.length > 0 && (!isExtend || extendMethod === "resize" || selectedExtendDisks.length > 0)
   );
   const execute = () => {
     if (isInfo) {
@@ -374,8 +359,6 @@ export default function GfsDiskActionModal({
         )}
         {isInfo ? renderInfo() : isAdd ? renderAvailableDiskTable() : renderGfsDiskTable()}
         {isExtend && extendMethod === "add-lun" ? renderAvailableDiskTable() : null}
-        {capacity.error ? <Alert variant="danger" isInline title={capacity.error} /> :
-          capacity.details && <Content component="p">{capacity.details}</Content>}
       </ModalBody>
       <ModalFooter>
         <Button variant="primary" isDisabled={!isExecutable} onClick={execute}>

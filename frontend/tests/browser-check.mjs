@@ -234,16 +234,17 @@ try {
       const glueUpdate = managementMenu.getByRole('menuitem', {name: '전체 호스트 Glue 설정 업데이트', exact: true});
       const sshPort = managementMenu.getByRole('menuitem', {name: 'SSH 포트 변경', exact: true});
       const monitoringUpdate = managementMenu.getByRole('menuitem', {name: '모니터링센터 수집 정보 업데이트', exact: true});
+      const monitoringReconfigure = managementMenu.getByRole('menuitem', {name: '모니터링센터 다시 구성', exact: true});
       const shutdown = managementMenu.getByRole('menuitem', {name: '전체 시스템 자동 종료', exact: true});
       const removeHost = managementMenu.getByRole('menuitem', {name: 'Cube 호스트 제거', exact: true});
       assert.deepEqual(await managementMenu.getByRole('heading').allTextContents(), [
-        '설정·라이선스', '보안', '업데이트',
-        ...(hasHostCluster ? ['모니터링'] : []),
+        '설정·라이선스', '보안', '업데이트', '모니터링',
         ...(hasSystemManagement ? ['시스템 관리'] : []),
       ]);
       assert.equal(await glueUpdate.count(), hasSystemManagement ? 1 : 0);
       assert.equal(await sshPort.count(), hasHostCluster ? 1 : 0);
       assert.equal(await monitoringUpdate.count(), hasHostCluster ? 1 : 0);
+      assert.equal(await monitoringReconfigure.count(), 1);
       if (hasSystemManagement) {
         await page.evaluate(() => {
           window.__responses['/api/v1/cube/gfs/manage'] = {
@@ -1502,6 +1503,27 @@ try {
       await scvmCard.getByText('미배포', {exact: true}).waitFor();
       const scvmChoice = page.getByRole('dialog', {name: '스토리지센터VM 배포 방식 선택'});
       const freshWizard = page.getByRole('dialog', {name: '스토리지센터 가상머신 배포 마법사', exact: true});
+      const recoveryOverview = page.locator('.ct-deploy-details');
+      const showScvmStage = async (message, scvmStatus, actions) => {
+        await page.evaluate(({status, message, scvmStatus, actions}) => {
+          Object.assign(status.data, {message_key: message, available_actions: actions});
+          Object.assign(status.data.raw, {scvm_status: scvmStatus, scvm_group_ready: scvmStatus === 'running', scvm_bootstrap_status: 'false'});
+          window.__responses['/api/v1/cube/deploy/status'] = status;
+        }, {status: completedStatus, message, scvmStatus, actions});
+        await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+      };
+      await showScvmStage('storage_vm_recovery_required', 'not deployed', ['recover_storage_vm']);
+      await recoveryOverview.getByRole('button', {name: '기존 VM 복구 또는 새 VM 배포', exact: true}).click();
+      assert.equal(await recoveryOverview.getByRole('button', {name: '스토리지센터', exact: true}).count(), 0);
+      await scvmChoice.getByRole('button', {name: '기존 VM 복구', exact: true}).waitFor();
+      await scvmChoice.getByRole('button', {name: '새 VM 배포', exact: true}).waitFor();
+      await scvmChoice.getByRole('button', {name: '취소', exact: true}).click();
+      await showScvmStage('storage_vm_not_configured', 'running', ['configure_storage_vm']);
+      await recoveryOverview.getByRole('button', {name: '스토리지센터 구성', exact: true}).waitFor();
+      assert.equal(await recoveryOverview.getByRole('button', {name: '스토리지센터', exact: true}).count(), 0);
+      await page.evaluate((status) => { window.__responses['/api/v1/cube/deploy/status'] = status; }, completedStatus);
+      await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+      await recoveryOverview.locator('summary').filter({hasText: 'ABLESTACK 클러스터 요약'}).waitFor();
       const backupNotice = freshWizard.locator('.pf-v6-c-alert__title').filter({hasText: '복구에 필요한 VM 설정 또는 시스템 디스크를 찾을 수 없어 새 VM 배포로 진행합니다.'});
       const closeFreshWizard = async () => {
         await freshWizard.getByRole('button', {name: 'Close', exact: true}).click();

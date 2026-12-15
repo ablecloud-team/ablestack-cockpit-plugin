@@ -119,7 +119,7 @@ class CloudInitEnrollmentTests(unittest.TestCase):
         ]}}))
         tree = ast.parse((REPO / "tools/cloudinit/gencloudinit.py").read_text())
         functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and
-                     node.name in ("genUserFromFile", "normalize_pubkey", vm + "Gen")]
+                     node.name in ("genMeta", "genUserFromFile", "normalize_pubkey", vm + "Gen")]
         namespace = {"json": json, "yaml": yaml, "base64": base64, "tmpdir": str(self.root),
                      "pluginpath": str(REPO), "os_type": cluster_type, "createReturn": lambda **kwargs: json.dumps(kwargs),
                      "bond_profiles": bond_profiles, "normalize_storage_bonds": normalize_storage_bonds,
@@ -137,7 +137,10 @@ class CloudInitEnrollmentTests(unittest.TestCase):
                                  storage_bonds=storage_bonds)
             hostname, address, bundle = "scvm1", "192.0.2.21", self.bundle
         else:
-            namespace["ccvmGen"](sn_nic=None, sn_ip=None, sn_prefix=None, sn_gw=None, sn_dns=None)
+            deployment_id = "7275a4d8-f200-11f1-af7c-0024816b756c"
+            namespace["genMeta"]("ccvm", instance_id=deployment_id)
+            namespace["ccvmGen"](sn_nic=None, sn_ip=None, sn_prefix=None, sn_gw=None, sn_dns=None,
+                                 deployment_id=deployment_id)
             hostname, address, bundle = "ccvm", "192.0.2.31", self.root / "ccvm"
             bundle.mkdir()
             (bundle / "agent.json").write_text(json.dumps({"enabled": True, "node_id": hostname, "listen": address}))
@@ -189,6 +192,10 @@ class CloudInitEnrollmentTests(unittest.TestCase):
 
     def test_ccvm_enrolls_agent_but_disables_cockpit_and_stops_its_web_service(self):
         seed = self.role_seed("ccvm")
+        metadata = yaml.safe_load((self.root / "meta-data").read_text())
+        identity = next(item for item in seed["write_files"] if item["path"] == "/etc/ablestack/ccvm-deployment-id")
+        self.assertEqual(identity["content"].strip(), metadata["instance-id"])
+        self.assertEqual(metadata["local-hostname"], "ccvm")
         commands = seed["runcmd"]
         self.assertEqual(commands[1], ["/bin/sh", "/var/lib/ablestack/cube-agent/enrollment/ccvm/bootstrap-vm.sh",
                                        "/var/lib/ablestack/cube-agent/enrollment/ccvm"])

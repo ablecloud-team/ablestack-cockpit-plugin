@@ -34,6 +34,7 @@ import logging
 import pprint
 import sys
 import tempfile
+import uuid
 
 import yaml
 from ablestack import *
@@ -161,11 +162,11 @@ meta-data파일을 생성하는 함수
 :param :hostname :str VM의 hostname
 :return 없음
 """
-def genMeta(hostname: str):
+def genMeta(hostname: str, instance_id=None):
     # with open('meta-data.tmpl', 'rt') as f:
     #     tmp_meta = f.read()
     # meta = tmp_meta.format(hostname=hostname)
-    meta = {'instance-id': f'{hostname}', 'local-hostname': f'{hostname}'}
+    meta = {'instance-id': instance_id or hostname, 'local-hostname': hostname}
     with open(f'{tmpdir}/meta-data', 'wt') as f:
         f.write(yaml.dump(meta))
 
@@ -346,7 +347,7 @@ ccvm용 네트워크설정(스토리지 네트워크 추가 없음)하는 부분
 :param 없음
 :return yaml 파일
 """
-def ccvmGen(sn_nic:str, sn_ip:str, sn_prefix: int, sn_gw:str, sn_dns:str):
+def ccvmGen(sn_nic:str, sn_ip:str, sn_prefix: int, sn_gw:str, sn_dns:str, deployment_id):
     with open(f'{tmpdir}/network-config.mgmt', 'rt') as f:
         yam = yaml.safe_load(f)
 
@@ -362,6 +363,8 @@ def ccvmGen(sn_nic:str, sn_ip:str, sn_prefix: int, sn_gw:str, sn_dns:str):
 
     with open(f'{tmpdir}/user-data', 'rt') as f:
         yam2 = yaml.safe_load(f)
+        yam2['write_files'].append({'path': '/etc/ablestack/ccvm-deployment-id', 'owner': 'root:root',
+                                   'permissions': '0644', 'content': deployment_id + '\n'})
         with open(f'{pluginpath}/shell/host/security_patch.sh', 'rt') as security_patch_file:
             security_patch = security_patch_file.read()
         yam2['write_files'].append(
@@ -664,7 +667,8 @@ def attachNodeAgent(hostname, management_ip, management_interface=None):
 
 
 def main(args):
-    genMeta(hostname=args.hostname)
+    deployment_id = str(uuid.uuid4()) if args.type == 'ccvm' else None
+    genMeta(hostname=args.hostname, instance_id=deployment_id)
     genUserFromFile(pubkeyfile=args.pubkey, privkeyfile=args.privkey, hostsfile=args.hosts, vm_type=args.type)
 
     genManagement(mgmt_nic=args.mgmt_nic, mgmt_ip=args.mgmt_ip, mgmt_prefix=args.mgmt_prefix, mgmt_gw=args.mgmt_gw,
@@ -676,7 +680,8 @@ def main(args):
     pn_nic=None, pn_ip=None, cn_nic=None, cn_ip=None,
     """
     if args.type == 'ccvm':
-        ret = ccvmGen(sn_nic=args.sn_nic, sn_ip=args.sn_ip, sn_prefix=args.sn_prefix, sn_gw=args.sn_gw, sn_dns=args.sn_dns)
+        ret = ccvmGen(sn_nic=args.sn_nic, sn_ip=args.sn_ip, sn_prefix=args.sn_prefix, sn_gw=args.sn_gw, sn_dns=args.sn_dns,
+                      deployment_id=deployment_id)
     elif args.type == 'scvm':
         ret = scvmGen(pn_nic=args.pn_nic, pn_ip=args.pn_ip, pn_prefix=args.pn_prefix, cn_nic=args.cn_nic,
                       cn_ip=args.cn_ip, cn_prefix=args.cn_prefix, master=args.master, storage_bonds=args.storage_bonds)

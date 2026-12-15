@@ -71,9 +71,14 @@ interface StorageVmStatusProps {
   pollingEnabled?: boolean;
   readOnly?: boolean;
   onDeploy?: (restoreUnavailable: boolean) => void;
+  recoveryRequested?: boolean;
+  fullRedeployPending?: boolean;
+  onRecoveryOpened?: () => void;
+  onStatusChange?: () => void;
 }
 
-export default function StorageVmStatus({ pollingEnabled = true, readOnly = false, onDeploy }: StorageVmStatusProps) {
+export default function StorageVmStatus({ pollingEnabled = true, readOnly = false, onDeploy, recoveryRequested, fullRedeployPending,
+  onRecoveryOpened, onStatusChange }: StorageVmStatusProps) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [isDeployChoiceOpen, setIsDeployChoiceOpen] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState<StorageVmAction | null>(null);
@@ -101,6 +106,13 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
   const isVmStopped = data.vmStatus === "shutOff";
   const currentConfirmAction = confirmAction ? STORAGE_VM_ACTIONS[confirmAction] : null;
 
+  React.useEffect(() => {
+    if (recoveryRequested && !readOnly) {
+      setIsDeployChoiceOpen(true);
+      onRecoveryOpened?.();
+    }
+  }, [recoveryRequested, readOnly, onRecoveryOpened]);
+
   const onSelect = () => setIsOpen(false);
 
   const openConfirmActionModal = (action: StorageVmAction) => {
@@ -112,7 +124,7 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
     setConfirmAction(null);
   };
 
-  const runAction = async (title: string, action: () => Promise<unknown>, successMessage = `${title}이 완료되었습니다.`) => {
+  const runAction = async (title: string, action: () => Promise<unknown>, successMessage = `${title}이 완료되었습니다.`, refreshOverview = false) => {
     setActionProgress({ isOpen: true, title, phase: "running", message: `${title} 작업을 실행하고 있습니다.` });
     try {
       const result = await action();
@@ -122,6 +134,7 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
         return;
       }
       await refresh();
+      if (refreshOverview) onStatusChange?.();
       setActionProgress({ isOpen: true, title, phase: "success", message: successMessage });
     } catch (error) {
       setActionProgress({
@@ -139,17 +152,21 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
     const title = `스토리지센터VM ${STORAGE_VM_ACTIONS[action].confirmLabel}`;
     setConfirmAction(null);
     const successMessage = action === "delete" ? "스토리지센터 VM이 삭제되었습니다." : undefined;
-    void runAction(title, () => controlStorageVm(action), successMessage);
+    void runAction(title, () => controlStorageVm(action), successMessage, true);
   };
 
   const openDeploy = () => {
     setIsOpen(false);
+    if (fullRedeployPending) {
+      onDeploy?.(false);
+      return;
+    }
     setIsDeployChoiceOpen(true);
   };
 
   const restoreVm = () => {
     setIsDeployChoiceOpen(false);
-    void runAction("스토리지센터VM 복구", restoreStorageVm, "스토리지센터 VM이 복구되었습니다.");
+    void runAction("스토리지센터VM 복구", restoreStorageVm, "스토리지센터 VM이 복구되었습니다.", true);
   };
 
   const deployNewVm = () => {

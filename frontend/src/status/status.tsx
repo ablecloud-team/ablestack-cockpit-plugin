@@ -69,6 +69,7 @@ export default function StatusPage() {
     React.useEffect(() => { fetchCurrentHostname().then(setHostname).catch(() => undefined); }, []);
     const [isClusterWizardOpen, setIsClusterWizardOpen] = React.useState(false);
     const [storageVmDeployMode, setStorageVmDeployMode] = React.useState<"initial" | "fresh" | "restore-unavailable" | null>(null);
+    const [isStorageVmRecoveryRequested, setStorageVmRecoveryRequested] = React.useState(false);
     const [isCloudVmWizardOpen, setIsCloudVmWizardOpen] = React.useState(false);
     const [isMonitoringWizardOpen, setIsMonitoringWizardOpen] = React.useState(false);
     const [isGfsWizardOpen, setIsGfsWizardOpen] = React.useState(false);
@@ -96,6 +97,7 @@ export default function StatusPage() {
     const [centerLink, setCenterLink] = React.useState<{ url: string; title: string } | null>(null);
     const actionRequest = React.useRef(0);
     const [statusRefreshKey, setStatusRefreshKey] = React.useState(0);
+    const [overviewRefreshKey, setOverviewRefreshKey] = React.useState(0);
     const deploymentComplete = isDeploymentComplete(deployStatus);
 
     const refreshDeployOverview = React.useCallback(() => {
@@ -103,6 +105,9 @@ export default function StatusPage() {
         setObservedCloudVmStatus("");
         setStatusRefreshKey((current) => current + 1);
     }, []);
+
+    const refreshAfterStorageVmAction = React.useCallback(() => setOverviewRefreshKey((current) => current + 1), []);
+    const dismissStorageVmRecoveryRequest = React.useCallback(() => setStorageVmRecoveryRequested(false), []);
 
     const openAllInOneControl = React.useCallback(() => {
         if (deployStatus.raw.licenseStatus.toLowerCase() !== "true") {
@@ -228,6 +233,12 @@ export default function StatusPage() {
         case "deploy_storage_vm":
             setStorageVmDeployMode("initial");
             break;
+        case "recover_storage_vm":
+            setStorageVmRecoveryRequested(true);
+            break;
+        case "redeploy_storage_vm":
+            setStorageVmDeployMode("fresh");
+            break;
         case "configure_storage_vm":
             setCenterKind('scvm');
             setCloudCenterConfigureError("");
@@ -262,6 +273,7 @@ export default function StatusPage() {
             setIsCloudResourceOpen(true);
             break;
         case "configure_monitoring":
+        case "reconfigure_monitoring":
             setIsMonitoringWizardOpen(true);
             break;
         case "open_monitoring_center":
@@ -363,6 +375,10 @@ export default function StatusPage() {
                   key="storage-vm"
                   pollingEnabled={deployStatus.polling.storageVm.enabled}
                   onDeploy={(restoreUnavailable) => setStorageVmDeployMode(restoreUnavailable ? "restore-unavailable" : "fresh")}
+                  recoveryRequested={isStorageVmRecoveryRequested}
+                  fullRedeployPending={deployStatus.raw.storageVmRedeployPending}
+                  onRecoveryOpened={dismissStorageVmRecoveryRequest}
+                  onStatusChange={refreshAfterStorageVmAction}
                 />
             );
             cards.push(
@@ -393,6 +409,10 @@ export default function StatusPage() {
                   key="storage-vm"
                   pollingEnabled={deployStatus.polling.storageVm.enabled}
                   onDeploy={(restoreUnavailable) => setStorageVmDeployMode(restoreUnavailable ? "restore-unavailable" : "fresh")}
+                  recoveryRequested={isStorageVmRecoveryRequested}
+                  fullRedeployPending={deployStatus.raw.storageVmRedeployPending}
+                  onRecoveryOpened={dismissStorageVmRecoveryRequest}
+                  onStatusChange={refreshAfterStorageVmAction}
                 />
             );
             cards.push(
@@ -439,7 +459,7 @@ export default function StatusPage() {
                 <details className="ct-deploy-details" open={!deploymentComplete}>
                 <summary>{deploymentComplete ? "ABLESTACK 클러스터 요약" : "구성 및 배포 단계"}</summary>
                 <DeploymentOverview
-                  key={`deploy-overview-${statusRefreshKey}`}
+                  key={`deploy-overview-${statusRefreshKey}-${overviewRefreshKey}`}
                   mode="ribbon"
                   onAction={handleDeployAction}
                   onOpenDeployRun={openAllInOneControl}
@@ -487,6 +507,8 @@ export default function StatusPage() {
             <StorageVmDeployWizardModal
               isOpen={storageVmDeployMode !== null}
               missingOnly={storageVmDeployMode === "fresh" || storageVmDeployMode === "restore-unavailable"}
+              joinExistingCluster={(storageVmDeployMode === "fresh" || storageVmDeployMode === "restore-unavailable") &&
+                  deployStatus.raw.storageVmBootstrapStatus.toLowerCase() === "true" && deployStatus.osType !== "powerflex"}
               restoreUnavailable={storageVmDeployMode === "restore-unavailable"}
               onClose={() => { setStorageVmDeployMode(null); refreshDeployOverview(); }}
             />

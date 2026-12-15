@@ -31,6 +31,7 @@ def adapter():
          'scvm': '100.100.0.11', 'scvmCn': '100.200.0.11'}], 'ccvm': {'ip': '10.0.0.10'}}
     a.tool.return_value = {'code': 200, 'val': 'done'}
     a.success.side_effect = lambda value: value
+    a.props.return_value = {}
     return a
 
 
@@ -39,38 +40,18 @@ def request(path, body=None, method='POST'):
 
 
 class OperationTests(unittest.TestCase):
-    def test_gfs_capacity_check_is_synchronous_and_uses_server_selected_arguments(self):
+    def test_gfs_creation_forwards_all_selected_disks_and_retires_settings_actions(self):
         a = adapter()
-        req = request('gfs/manage', {'action': 'check-gfs-capacity', 'vg_name': 'vg_glue',
-                                      'lv_name': 'lv_glue', 'resize': True})
-        self.assertFalse(operations.should_queue(req))
-        operations.dispatch(a, req)
-        a.tool.assert_called_once_with('common/gfs_capacity.py',
-                                      ['--vg-name', 'vg_glue', '--lv-name', 'lv_glue', '--resize'],
-                                      target=None, timeout=3600)
-
-    def test_gfs_stripe_settings_are_synchronous_and_do_not_run_cluster_commands(self):
-        a = adapter()
-        for action in ('get-gfs-settings', 'set-gfs-settings'):
-            body = {'action': action, 'stripe_size_kib': 256}
-            req = request('gfs/manage', body)
-            self.assertFalse(operations.should_queue(req))
-            operations.dispatch(a, req)
-            args = a.tool.call_args.args[1]
-            self.assertEqual(args, ['--get-gfs-settings'] if action.startswith('get') else
-                             ['--set-gfs-settings', '--stripe-size-kib', '256'])
-
-    def test_gfs_creation_forwards_selected_stripe_size_and_rejects_other_sizes(self):
-        a = adapter()
-        for size in (64, 128, 256, 512):
-            operations.dispatch(a, request('gfs/manage', {'action': 'create-gfs',
-                'disks': ['/dev/sdb', '/dev/sdc'], 'stripe_size_kib': size}))
-            args = a.tool.call_args.args[1]
-            self.assertEqual(args[args.index('--stripe-size-kib') + 1], str(size))
-            self.assertEqual(args[args.index('--disks') + 1], '/dev/sdb,/dev/sdc')
-        for value in (0, 129, True, 128.5, '128;echo bad'):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                operations.dispatch(a, request('gfs/manage', {'action': 'create-gfs', 'stripe_size_kib': value}))
+        operations.dispatch(a, request('gfs/manage', {'action': 'create-gfs',
+                            'disks': ['/dev/sdb', '/dev/sdc']}))
+        args = a.tool.call_args.args[1]
+        self.assertEqual(args[args.index('--disks') + 1], '/dev/sdb,/dev/sdc')
+        self.assertNotIn('--stripe-size-kib', args)
+        a.tool.reset_mock()
+        for action in ('get-gfs-settings', 'set-gfs-settings', 'check-gfs-capacity'):
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                operations.dispatch(a, request('gfs/manage', {'action': action}))
+        a.tool.assert_not_called()
 
     def test_nic_and_disk_inventory_reuse_current_collectors(self):
         a = adapter()
@@ -237,6 +218,30 @@ class OperationTests(unittest.TestCase):
         called = [call.args[0] for call in a.tool.call_args_list]
         self.assertNotIn('vm/reset_cloud_center.py', called)
         self.assertNotIn('gfs/gfs_manage.py', called)
+
+    def test_ccvm_initialization_resets_only_its_center_state_on_every_supported_product(self):
+        for kind in ('ablestack-hci', 'ablestack-hci-filesystem', 'ablestack-vm', 'ablestack-standalone'):
+            with self.subTest(kind=kind):
+                a = adapter()
+                a.cluster.return_value['type'] = kind
+                a.cluster.return_value['hosts'].append({'hostname': 'cube2'})
+                a.vm_state.return_value = 'not deployed'
+                a.pcs_status.return_value = {'code': 400 if kind == 'ablestack-hci' else 200}
+                a.command.return_value = ''
+                workflows.ccvm_lifecycle(a, 'initialize')
+                updates = [entry for entry in a.tool.call_args_list if entry.args[0] == 'common/center_progress.py']
+                self.assertEqual([entry.args[1] for entry in updates],
+                                 [['ccvm-redeploy']] * (1 if kind == 'ablestack-standalone' else 2))
+                self.assertEqual([entry.kwargs['target'] for entry in updates],
+                                 [None] if kind == 'ablestack-standalone' else ['cube1', 'cube2'])
+                self.assertEqual(a.tool.call_args_list[0], updates[0])
+
+    def test_unreachable_ccvm_host_blocks_initialization_and_flag_updates(self):
+        a = adapter()
+        a.vm_state.side_effect = RuntimeError('query failed')
+        with self.assertRaisesRegex(RuntimeError, 'cube1'):
+            workflows.ccvm_lifecycle(a, 'initialize')
+        a.tool.assert_not_called()
 
     def test_existing_gfs_cluster_without_ccvm_resource_creates_the_right_resource(self):
         a = adapter()
@@ -420,6 +425,61 @@ class OperationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '새 스토리지센터 VM'):
             workflows.deploy(a, {'only': ['scvm_prepare', 'scvm_bootstrap'], 'scvm_missing_only': True}, Mock())
         a.tool.assert_not_called()
+
+    def test_fresh_scvm_only_resets_completion_if_all_hosts_are_missing(self):
+        definition = {'cpu': 8, 'memory': 16, 'disk_type': 'none', 'management_network_bridge': 'bridge0',
+                      'storage_traffic_network_type': 'bridge'}
+        for other_state in ('not deployed', 'running', 'shut off', 'unknown'):
+            with self.subTest(other_state=other_state):
+                a = adapter()
+                a.props.return_value = {'bootstrap': {'scvm': 'true'}}
+                a.cluster.return_value['hosts'].append({'hostname': 'cube2'})
+                a.vm_state.return_value = 'not deployed'
+                with patch.object(workflows.socket, 'gethostname', return_value='cube1'), \
+                     patch.object(workflows, 'vm_inventory', return_value={'cube1': 'not deployed', 'cube2': other_state}), \
+                     patch.object(workflows, 'cloudinit'):
+                    if other_state == 'unknown':
+                        with self.assertRaisesRegex(RuntimeError, 'cube2'):
+                            workflows.scvm_prepare(a, {'cube1': definition}, missing_only=True)
+                        a.tool.assert_not_called()
+                        continue
+                    workflows.scvm_prepare(a, {'cube1': definition}, missing_only=True)
+                calls = a.tool.call_args_list
+                if other_state == 'not deployed':
+                    self.assertEqual([call.args[1] for call in calls[:2]], [['scvm-redeploy'], ['scvm-redeploy']])
+                    self.assertEqual([call.kwargs['target'] for call in calls[:2]], ['cube1', 'cube2'])
+                else:
+                    self.assertFalse(any(call.args[0] == 'common/center_progress.py' for call in calls))
+                self.assertFalse(any(call.args[0] == 'vm/reset_storage_center.py' for call in calls))
+
+    def test_scvm_restore_and_stop_leave_the_cluster_completion_file_alone(self):
+        for action in ('restore', 'stop', 'delete'):
+            a = adapter()
+            operations.dispatch(a, request('scvm/lifecycle', {'action': action}))
+            a.tool.assert_called_once_with('scvm_status/scvm_status_update.py', [action], target=None, timeout=3600)
+
+    def test_old_scvm_restore_is_unavailable_once_full_redeployment_begins(self):
+        a = adapter()
+        a.props.return_value = {'deployment_identity': {'scvm_redeploy': True}}
+        with self.assertRaisesRegex(ValueError, '새 VM을 배포'):
+            operations.dispatch(a, request('scvm/lifecycle', {'action': 'restore'}))
+        a.tool.assert_not_called()
+
+    def test_scvm_redeployment_does_not_touch_vm_files_if_flag_sync_fails(self):
+        a = adapter()
+        a.props.return_value = {'bootstrap': {'scvm': 'true'}}
+        a.cluster.return_value['hosts'].extend([{'hostname': 'cube2'}, {'hostname': 'cube3'}])
+        a.vm_state.return_value = 'not deployed'
+        a.tool.side_effect = [{'code': 200}, RuntimeError('agent unavailable'), {'code': 200}]
+        states = dict.fromkeys(('cube1', 'cube2', 'cube3'), 'not deployed')
+        definition = {'cpu': 8, 'memory': 16, 'disk_type': 'none', 'management_network_bridge': 'bridge0',
+                      'storage_traffic_network_type': 'bridge'}
+        with patch.object(workflows.socket, 'gethostname', return_value='cube1'), \
+             patch.object(workflows, 'vm_inventory', return_value=states):
+            with self.assertRaisesRegex(RuntimeError, 'cube2'):
+                workflows.scvm_prepare(a, {'cube1': definition}, missing_only=True)
+        self.assertTrue(all(call.args[0] == 'common/center_progress.py' for call in a.tool.call_args_list))
+        a.command.assert_not_called()
 
     def test_scvm_bonds_are_forwarded_to_cloudinit_and_all_four_pci_devices_go_to_libvirt(self):
         definition = {'cpu': 8, 'memory': 16, 'disk_type': 'disk_passthrough',
@@ -610,6 +670,12 @@ class ProgressTests(unittest.TestCase):
         self.assertNotIn('모니터링 대상 및 지표 수집 설정 적용 작업이 완료되었습니다.', self.logs())
         self.assertNotIn('모니터링 서비스 시작 작업', self.logs())
         self.assertNotIn('private-command-error', self.logs())
+        self.a.tool.assert_called_once_with('common/center_progress.py', ['wall-reconfigure'], target='cube1', timeout=30)
+
+    def test_unreachable_wall_guest_keeps_all_completion_flags(self):
+        self.a.command.side_effect = RuntimeError('guest unavailable')
+        with self.assertRaisesRegex(RuntimeError, 'guest unavailable'):
+            workflows.monitoring(self.a, {})
         self.a.tool.assert_not_called()
 
     def test_synchronous_operations_do_not_pollute_json_stdout_with_progress(self):

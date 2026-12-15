@@ -4,10 +4,24 @@ import argparse
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 from jumbo_precheck import PREFIX, failure_guidance, probe_timeout, progress, storage_targets
-from scvm_reconfigure import node_operation, reconfigure_plan
+from scvm_reconfigure import FSID, node_operation, reconfigure_plan
+
+
+CCVM_RECORD_ID = '''
+from pathlib import Path
+config = Path('/etc/ablestack')
+identifier = config / 'ccvm-deployment-id'
+identity = (identifier if identifier.is_file() else Path('/etc/machine-id')).read_text().strip()
+if not identity:
+    raise ValueError('CCVM 설치 식별자가 비어 있습니다.')
+config.mkdir(parents=True, exist_ok=True)
+(config / 'ccvm-configured-id').write_text(identity + '\\n')
+print(identity)
+'''
 
 
 class ProgressStream:
@@ -105,15 +119,33 @@ def configure_center(kind, license_type, client, plugin_root, logfile, hosts_fil
     if code:
         raise RuntimeError(title + ' 구성 스크립트가 실패했습니다. 마지막 진행 단계를 확인하십시오. (종료 코드 ' + str(code) + ')')
 
+    identity = ''
+    if kind == 'ccvm' or profile['type'] in ('ablestack-hci', 'ablestack-hci-filesystem'):
+        probe = ['python3', '-c', CCVM_RECORD_ID] if kind == 'ccvm' else ['ceph', 'fsid']
+        try:
+            result = client.execute(kind, probe, timeout=15)
+            value = result.stdout.decode().strip()
+            if result.returncode == 0 and (kind == 'ccvm' or FSID.fullmatch(value)):
+                identity = value
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            pass
+        if not identity:
+            progress(title + ' 설치 식별자를 조회하지 못했습니다. 구성 완료 상태를 저장합니다.')
     progress('각 호스트에 ' + title + ' 구성 완료 상태를 저장합니다.')
+    failures = []
     for host in hosts:
-        result = client.execute(host, ['python3', str(plugin_root / 'python/ablestack_json/ablestackJson.py'),
-                                      'update', '--depth1', 'bootstrap', '--depth2', kind, '--value', 'true'], timeout=30)
-        logfile.write(result.stdout)
-        logfile.write(result.stderr)
-        logfile.flush()
-        if result.returncode or json.loads(result.stdout).get('code') != 200:
-            raise RuntimeError(title + ' 구성은 완료됐지만 ' + host + '의 완료 상태 저장에 실패했습니다.')
+        try:
+            result = client.execute(host, ['python3', str(plugin_root / 'python/common/center_progress.py'),
+                                          kind + '-complete', identity], timeout=30)
+            logfile.write(result.stdout)
+            logfile.write(result.stderr)
+            logfile.flush()
+            if result.returncode or json.loads(result.stdout).get('code') != 200:
+                failures.append(host)
+        except (OSError, RuntimeError, ValueError):
+            failures.append(host)
+    if failures:
+        raise RuntimeError(title + ' 구성은 완료됐지만 일부 호스트에 완료 상태를 저장하지 못했습니다. ' + ', '.join(failures))
     progress(title + ' 구성이 완료되었습니다.')
 
 

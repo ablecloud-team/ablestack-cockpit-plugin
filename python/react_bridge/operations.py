@@ -51,8 +51,6 @@ def should_queue(request):
         body = request.get('body', {})
         return operation(body['service'], body.get('action', 'list'))['method'] != 'GET'
     action = (request.get('body') or {}).get('action', '')
-    if path == 'gfs/manage' and action in ('get-gfs-settings', 'set-gfs-settings'):
-        return False
     # The updater detaches itself. Never persist its credential-bearing request in request.json.
     if path == 'version/update':
         return False
@@ -316,6 +314,8 @@ def dispatch(a, request, reporter=None):
             return flag(a, 'bootstrap', 'gfs_configure', all_hosts=True)
         raise ValueError('지원하지 않는 설정 변경입니다.')
     if path == 'scvm/lifecycle':
+        if action == 'restore' and a.props().get('deployment_identity', {}).get('scvm_redeploy') is True:
+            raise ValueError('전체 SCVM을 새로 배포하는 중입니다. 미등록 호스트에는 새 VM을 배포해 주세요.')
         args = [choice(action, ('start', 'stop', 'delete', 'resource', 'restore'))]
         if action == 'resource':
             args += ['--cpu', number(body['cpu']), '--memory', number(body['memory'])]
@@ -505,23 +505,6 @@ def dispatch(a, request, reporter=None):
 
 def storage_action(a, path, body):
     action = body.get('action', 'list-hba-wwn' if path == 'hba/manage' else '')
-    if path == 'gfs/manage' and action == 'check-gfs-capacity':
-        args = []
-        if body.get('disks'):
-            if not isinstance(body['disks'], list):
-                raise ValueError('확인할 디스크 목록을 선택해 주세요.')
-            args += ['--disks', ','.join(map(atom, body['disks']))]
-        for key in ('vg_name', 'lv_name'):
-            if body.get(key):
-                args += ['--' + key.replace('_', '-'), atom(body[key])]
-        if body.get('resize') is True:
-            args.append('--resize')
-        return checked(a, 'common/gfs_capacity.py', args)
-    if path == 'gfs/manage' and action in ('get-gfs-settings', 'set-gfs-settings'):
-        args = ['--' + action]
-        if action == 'set-gfs-settings':
-            args += ['--stripe-size-kib', choice(str(body.get('stripe_size_kib')), ('64', '128', '256', '512'))]
-        return checked(a, 'gfs/gfs_manage.py', args)
     gfs_actions = {'init-pcs-cluster', 'create-gfs', 'configure-stonith', 'check-ipmi', 'set-alert',
                    'check-host', 'check-stonith', 'remove-host', 'create-ccvm-cluster'}
     clvm_actions = {'list-hba-wwn', 'list-clvm', 'create-clvm', 'delete-clvm', 'delete-gfs', 'extend', 'add-extend', 'rescan', 'scan', 'list-gfs'}
@@ -532,10 +515,6 @@ def storage_action(a, path, body):
             import gfs_cluster
             nodes = gfs_cluster.nodes_for(profile)
             if action == 'init-pcs-cluster':
-                if body.get('disks'):
-                    capacity = storage_action(a, path, {'action': 'check-gfs-capacity', 'disks': body['disks']})['val']
-                    if not capacity['allowed']:
-                        raise ValueError(f"GFS2 파일시스템은 최대 {capacity['max_filesystem_size_tb']} TB까지 구성할 수 있습니다.")
                 return run(a, 'Pacemaker 클러스터 시작 및 호스트 상태 확인',
                            lambda: gfs_cluster.prepare(a, nodes))
             if action == 'configure-stonith':
@@ -577,6 +556,4 @@ def storage_action(a, path, body):
         args += ['--list-ip', host_list(a)]
         if action == 'create-gfs':
             args += ['--journal-nums', str(len(hosts(a)) + 1)]
-            if body.get('stripe_size_kib') is not None:
-                args += ['--stripe-size-kib', choice(str(body['stripe_size_kib']), ('64', '128', '256', '512'))]
     return checked(a, module, args)

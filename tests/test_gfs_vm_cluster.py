@@ -134,8 +134,6 @@ class VmCluster:
 
     def tool(self, name, args, **kwargs):
         self.actions.append(args[0])
-        if args[0] == '--disks':
-            return {'code': 200, 'val': {'allowed': True, 'max_filesystem_size_tb': 64}}
         if args[0] == '--modify-lvm-conf':
             assert all(self.configuration.find(f"./resources/primitive[@id='fence-{host}']") is not None
                        for host in self.hosts)

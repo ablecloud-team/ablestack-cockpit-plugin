@@ -72,6 +72,7 @@ const VERSION_UPDATE_ACTION = "ablestack_update";
 const GLUE_CONFIG_UPDATE_ACTION = "update_glue_config";
 const SSH_PORT_CHANGE_ACTION = "change_ssh_port";
 const MONITORING_CONFIG_UPDATE_ACTION = "update_monitoring_config";
+const MONITORING_RECONFIGURE_ACTION = "reconfigure_monitoring";
 const SECURITY_EVIDENCE_ACTION = "security_evidence";
 const CAPTURE_REPORT_ACTION = "generate_capture_report";
 const SECURITY_PATCH_WARNING_KEY = "security_patch_required";
@@ -103,7 +104,7 @@ const MANAGEMENT_GROUPS = [
     { label: "설정·라이선스", actions: [...ALWAYS_AVAILABLE_ACTIONS, GLUE_CONFIG_UPDATE_ACTION] },
     { label: "보안", actions: ["run_security_patch", SECURITY_EVIDENCE_ACTION, SSH_PORT_CHANGE_ACTION] },
     { label: "업데이트", actions: [VERSION_UPDATE_ACTION] },
-    { label: "모니터링", actions: [MONITORING_CONFIG_UPDATE_ACTION] },
+    { label: "모니터링", actions: [MONITORING_CONFIG_UPDATE_ACTION, MONITORING_RECONFIGURE_ACTION] },
     { label: "시스템 관리", actions: SYSTEM_MANAGEMENT_ACTIONS },
 ];
 const MANAGEMENT_ACTIONS = new Set(MANAGEMENT_GROUPS.flatMap((group) => group.actions));
@@ -161,6 +162,16 @@ const MESSAGE_LABELS: Record<string, string> = {
     storage_vm_not_deployed: "스토리지센터 가상머신 배포가 필요합니다.",
     storage_vm_not_configured: "스토리지센터 구성이 필요합니다.",
     storage_node_join_required: "추가한 스토리지센터 VM을 기존 Glue 클러스터에 연결해 주세요.",
+    storage_vm_recovery_required: "모든 스토리지센터 VM이 미등록 상태입니다. 기존 VM 복구 또는 새 VM 배포를 선택해 주세요.",
+    storage_vm_redeploy_pending: "스토리지센터를 다시 구성하려면 현재 호스트에 새 VM을 배포해 주세요.",
+    storage_vm_inventory_unavailable: "일부 호스트의 SCVM 등록 여부를 확인하지 못했습니다.",
+    storage_vm_other_hosts_missing: "SCVM이 미등록된 호스트에서 배포를 완료해 주세요.",
+    storage_vm_waiting_for_start: "구성을 진행하려면 모든 스토리지센터 VM을 시작해 주세요.",
+    storage_vms_initializing: "스토리지센터 VM의 초기 설정이 완료되기를 기다리고 있습니다.",
+    storage_identity_changed: "기록된 Glue FSID와 현재 클러스터가 다릅니다. 기존 클러스터와 복구 대상을 확인해 주세요.",
+    cloud_identity_changed: "기록된 CCVM과 현재 CCVM의 설치 식별자가 다릅니다. 복구 대상을 확인해 주세요.",
+    infrastructure_status_unavailable: "클라우드센터 VM의 배포 상태를 확인하지 못했습니다.",
+    cloud_vm_waiting_for_start: "구성을 진행하려면 클라우드센터 VM을 시작해 주세요.",
     storage_cluster_not_configured: "스토리지 클러스터 상세 구성이 필요합니다.",
     hci_shared_file_not_configured: "RBD/GFS 구성이 필요합니다.",
     gfs_storage_not_configured: "GFS 스토리지 구성이 필요합니다.",
@@ -182,6 +193,8 @@ const ACTION_LABELS: Record<string, string> = {
     [CAPTURE_REPORT_ACTION]: "구축 결과 보고서 생성",
     prepare_cluster_config: "클러스터 구성 준비",
     deploy_storage_vm: "스토리지센터 가상머신 배포",
+    recover_storage_vm: "기존 VM 복구 또는 새 VM 배포",
+    redeploy_storage_vm: "새 VM 배포",
     configure_storage_vm: "스토리지센터 구성",
     open_storage_center: "스토리지센터",
     configure_storage_cluster: "스토리지 클러스터 상세 구성",
@@ -201,6 +214,7 @@ const ACTION_LABELS: Record<string, string> = {
     [GLUE_CONFIG_UPDATE_ACTION]: "전체 호스트 Glue 설정 업데이트",
     [SSH_PORT_CHANGE_ACTION]: "SSH 포트 변경",
     [MONITORING_CONFIG_UPDATE_ACTION]: "모니터링센터 수집 정보 업데이트",
+    [MONITORING_RECONFIGURE_ACTION]: "모니터링센터 다시 구성",
     auto_shutdown_system: "전체 시스템 자동 종료",
     remove_cube_host: "Cube 호스트 제거",
 };
@@ -404,7 +418,7 @@ function isStageDone(stage: string, status: DeployStatusData): boolean {
         return isTrueStatus(raw.clusterConfigStatus);
     case "storage_vm_deploy":
     case "storage_vm_configure":
-        return isRunningStatus(raw.storageVmStatus) || isTrueStatus(raw.storageVmBootstrapStatus);
+        return (raw.storageVmGroupReady ?? isRunningStatus(raw.storageVmStatus)) || isTrueStatus(raw.storageVmBootstrapStatus);
     case STORAGE_CENTER_CONFIGURE_STAGE:
     case STORAGE_CENTER_CONNECT_STAGE:
         return isTrueStatus(raw.storageVmBootstrapStatus);
@@ -416,9 +430,8 @@ function isStageDone(stage: string, status: DeployStatusData): boolean {
     case "local_storage_configure":
         return isTrueStatus(raw.localConfigureStatus);
     case "cloud_vm_deploy":
-        return isRunningStatus(raw.cloudVmStatus);
     case "cloud_vm_configure":
-        return isRunningStatus(raw.cloudVmStatus);
+        return isRunningStatus(raw.cloudVmStatus) || isTrueStatus(raw.cloudVmBootstrapStatus);
     case CLOUD_CENTER_CONFIGURE_STAGE:
     case CLOUD_CENTER_CONNECT_STAGE:
         return isTrueStatus(raw.cloudVmBootstrapStatus);
@@ -663,6 +676,8 @@ function managementActionsFor(status: DeployStatusData, isFlowComplete: boolean)
         ...securityPatchAction(status, isFlowComplete),
         ...(hasLicense || isFlowComplete ? [SECURITY_EVIDENCE_ACTION, VERSION_UPDATE_ACTION] : []),
         ...(hasHostCluster ? [SSH_PORT_CHANGE_ACTION, MONITORING_CONFIG_UPDATE_ACTION] : []),
+        ...(isTrueStatus(status.raw.monitoringStatus) && isRunningStatus(status.raw.cloudVmStatus)
+            ? [MONITORING_RECONFIGURE_ACTION] : []),
         ...(hasStorageCluster ? [GLUE_CONFIG_UPDATE_ACTION, ...SYSTEM_MANAGEMENT_ACTIONS] : []),
     ];
 }
@@ -688,7 +703,22 @@ function connectionActions(status: DeployStatusData): string[] {
     return actions;
 }
 
+const CENTER_RECOVERY_ACTIONS: Record<string, string[]> = {
+    storage_vm_recovery_required: ["recover_storage_vm"],
+    storage_vm_redeploy_pending: ["redeploy_storage_vm"],
+    storage_vm_inventory_unavailable: [],
+    storage_vm_other_hosts_missing: [],
+    storage_vm_waiting_for_start: [],
+    storage_vms_initializing: [],
+    storage_identity_changed: [],
+    cloud_identity_changed: [],
+    infrastructure_status_unavailable: [],
+    cloud_vm_waiting_for_start: [],
+};
+
 function visibleActions(status: DeployStatusData, currentStage: string): string[] {
+    const recoveryActions = CENTER_RECOVERY_ACTIONS[status.messageKey];
+    if (recoveryActions) return recoveryActions;
     const isLicenseActionRequired = currentStage === LICENSE_STAGE ||
         (status.raw.licenseStatus && !isTrueStatus(status.raw.licenseStatus));
     const fallbackActions: string[] = [];
@@ -764,8 +794,8 @@ function nextStageMessage(currentStage: string, currentStageLabel: string, statu
         return "제품 타입을 선택하면 제품별 설치 흐름과 다음 단계가 표시됩니다.";
     }
 
-    if (currentStage === STORAGE_CENTER_CONFIGURE_STAGE && status.messageKey === "storage_node_join_required") {
-        return MESSAGE_LABELS.storage_node_join_required;
+    if (CENTER_RECOVERY_ACTIONS[status.messageKey] || status.messageKey === "storage_node_join_required") {
+        return MESSAGE_LABELS[status.messageKey];
     }
 
     return STAGE_WAITING_MESSAGES[currentStage] ?? `다음 작업은 ${currentStageLabel}입니다.`;
@@ -1067,7 +1097,10 @@ export default function DeploymentOverview({
             <div className={`${prefix}__stage-list`}>
                 {stages.map((item, index) => {
                     const state = stepState(item, index, currentIndex, currentStage, data);
-                    const action = state === "current" ? STAGE_CLICK_ACTION[item.id] : undefined;
+                    const recoveryActions = CENTER_RECOVERY_ACTIONS[data.messageKey];
+                    const action = state === "current"
+                        ? (recoveryActions ? recoveryActions[0] : STAGE_CLICK_ACTION[item.id])
+                        : undefined;
                     const isInteractive = state === "done" || Boolean(action);
 
                     return (
@@ -1289,6 +1322,9 @@ export default function DeploymentOverview({
                                     <span>{statusError}</span>
                                 </div>
                             )}
+                            {data.warnings.filter(({key}) => key === "storage_vm_inventory").map(({message}, index) => (
+                                <div className="ct-deploy-ribbon__error" key={index}>{message}</div>
+                            ))}
 
                             {!isFlowComplete && connectionLinks}
                         </div>

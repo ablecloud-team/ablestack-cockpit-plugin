@@ -224,5 +224,10 @@ systemctl enable --now mold-usage.service
 
 # Delete bootstrap script file
 rm -rf /root/bootstrap.sh
+if [ -s /etc/ablestack/ccvm-deployment-id ]; then
+  if ! install -m 0644 /etc/ablestack/ccvm-deployment-id /etc/ablestack/ccvm-configured-id; then
+    progress 'CCVM 설치 식별자를 기록하지 못했습니다.'
+  fi
+fi
 progress '클라우드센터 구성이 완료되었습니다.'
 

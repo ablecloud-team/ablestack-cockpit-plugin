@@ -99,6 +99,7 @@ interface ClusterHostRow {
 interface StorageVmDeployWizardModalProps {
   isOpen: boolean;
   missingOnly?: boolean;
+  joinExistingCluster?: boolean;
   restoreUnavailable?: boolean;
   onClose: () => void;
 }
@@ -133,6 +134,7 @@ const requireIpv4OrCidr = (value: string, label: string) => {
 export default function StorageVmDeployWizardModal({
   isOpen,
   missingOnly = false,
+  joinExistingCluster = false,
   restoreUnavailable = false,
   onClose,
 }: StorageVmDeployWizardModalProps) {
@@ -687,7 +689,7 @@ export default function StorageVmDeployWizardModal({
 			mode: "partial",
 			only: ["scvm_prepare"],
 			target_hostnames: [hostKey],
-			join_existing_scvm_cluster: isAdditionalHost || missingOnly,
+			join_existing_scvm_cluster: isAdditionalHost || joinExistingCluster,
 			update_system_profile: !isAdditionalHost && !missingOnly,
 			...(missingOnly ? { scvm_missing_only: true } : {}),
 			scvm_by_host: { [hostKey]: xmlRequest },
@@ -1454,6 +1456,9 @@ export default function StorageVmDeployWizardModal({
                     <Content component="li">스토리지 디바이스 및 스토리지 풀 생성</Content>
                   </Content>
                 </>
+              )}
+              {joinExistingCluster && !isAdditionalHost && (
+                <Content component="p">스토리지센터 대시보드에서 새 SCVM을 기존 Glue 클러스터에 연결해 주세요.</Content>
               )}
               {(!missingOnly || isAdditionalHost) && (
                 <>

@@ -6,6 +6,8 @@ export interface DeployStatusRaw {
   licenseStatus: string;
   clusterConfigStatus: string;
   storageVmStatus: string;
+  storageVmGroupReady?: boolean;
+  storageVmRedeployPending?: boolean;
   storageVmBootstrapStatus: string;
   storageClusterStatus: string;
   cloudClusterStatus: string;
@@ -69,6 +71,8 @@ interface DeployStatusRawResponse {
   license_status?: string;
   ccfg_status?: string;
   scvm_status?: string;
+  scvm_group_ready?: boolean;
+  scvm_redeploy_pending?: boolean;
   scvm_bootstrap_status?: string;
   sc_status?: string;
   cc_status?: string;
@@ -273,6 +277,8 @@ function mapRawStatus(raw: DeployStatusRawResponse | undefined): DeployStatusRaw
         licenseStatus: normalizeString(raw?.license_status),
         clusterConfigStatus: normalizeString(raw?.ccfg_status),
         storageVmStatus: normalizeString(raw?.scvm_status),
+        storageVmGroupReady: raw?.scvm_group_ready,
+        storageVmRedeployPending: raw?.scvm_redeploy_pending,
         storageVmBootstrapStatus: normalizeString(raw?.scvm_bootstrap_status),
         storageClusterStatus: normalizeString(raw?.sc_status),
         cloudClusterStatus: normalizeString(raw?.cc_status),

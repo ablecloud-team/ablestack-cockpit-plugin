@@ -20,6 +20,8 @@ TASK_LOG = None
 
 from processes import run as run_local
 from scvm_recovery import saved_scvm_xml
+from center_state import (GLUE_TYPES, MISSING, QUERY_ERRORS, UNKNOWN, ccvm_evidence, fresh_ccvm, fresh_scvms,
+                          local_vm, ready_scvms, vm_inventory, vm_query)
 
 
 def parse_output(output):
@@ -106,12 +108,12 @@ def license_status():
     return tool('license/register_license.py', ['--status'])
 
 
-def vm_state(name):
+def vm_state(name, target=None):
     # A failed libvirt connection is a query error, not evidence that a VM was deleted.
-    names = command(['virsh', 'list', '--all', '--name'], timeout=10).splitlines()
+    names = command(['virsh', 'list', '--all', '--name'], target=target, timeout=10, record=False).splitlines()
     if name not in names:
-        return 'not deployed'
-    return command(['virsh', 'domstate', name], timeout=10).strip()
+        return MISSING
+    return command(['virsh', 'domstate', name], target=target, timeout=10, record=False).strip()
 
 
 def deployment_status():
@@ -126,7 +128,11 @@ def deployment_status():
                 isinstance(licensed, dict) and licensed.get('status') == 'active')
     prepared = configuration_prepared(config)
     has_storage = kind in ('ablestack-hci', 'ablestack-hci-filesystem', 'powerflex')
-    scvm = vm_state('scvm') if has_storage and prepared else ''
+    storage_vms = vm_inventory(sys.modules[__name__], config, 'scvm') if has_storage and prepared else {}
+    storage_states = set(storage_vms.values())
+    scvm = local_vm(storage_vms) if storage_vms else ''
+    all_storage_missing = storage_states == {MISSING}
+    all_storage_running = storage_states == {'running'}
     warnings = []
     try:
         infrastructure = pcs_status() if prepared and kind != 'ablestack-standalone' else {}
@@ -137,10 +143,24 @@ def deployment_status():
         infrastructure = {}
         warnings.append({'key': 'infrastructure_status',
                          'message': '인프라 클러스터 상태를 조회하지 못했습니다. 연결 상태를 확인한 후 새로고침해 주세요.'})
-    ccvm = ('running' if infrastructure.get('ccvm_running_node') else vm_state('ccvm')) if prepared else ''
+    ccvm = ''
+    if prepared:
+        if infrastructure.get('ccvm_role') == 'Stopped':
+            ccvm = 'shut off'
+        elif infrastructure.get('ccvm_running_node'):
+            ccvm = 'running'
+        else:
+            ccvm = vm_query(sys.modules[__name__], 'ccvm')
+            if ccvm == MISSING and kind != 'ablestack-standalone' and not warnings:
+                states = set(vm_inventory(sys.modules[__name__], config, 'ccvm').values())
+                ccvm = next(iter(sorted(states - {MISSING, UNKNOWN})), UNKNOWN if UNKNOWN in states else MISSING)
+            if ccvm == MISSING and warnings:
+                ccvm = UNKNOWN
+    identity = settings.get('deployment_identity', {})
     raw = {
         'license_status': str(licensed).lower(), 'ccfg_status': str(prepared).lower(),
-        'scvm_status': scvm, 'scvm_bootstrap_status': str(boot.get('scvm', 'false')).lower(),
+        'scvm_status': scvm, 'scvm_group_ready': all_storage_running,
+        'scvm_bootstrap_status': str(boot.get('scvm', 'false')).lower(),
         'sc_status': '', 'cc_status': {'ok': 'HEALTH_OK', 'warn': 'HEALTH_WARN', 'err': 'HEALTH_ERR'}.get(infrastructure.get('health'), ''),
         'ccvm_status': ccvm,
         'ccvm_bootstrap_status': str(boot.get('ccvm', 'false')).lower(),
@@ -149,25 +169,76 @@ def deployment_status():
         'local_configure': str(boot.get('local_configure', 'false')).lower(),
         'security_patch': str(settings.get('security_patch', {}).get('status', 'false')).lower(),
     }
-    if has_storage and raw['scvm_bootstrap_status'] == 'true':
+    storage_configured = raw['scvm_bootstrap_status'] == 'true'
+    storage_redeploy = identity.get('scvm_redeploy') is True
+    raw['scvm_redeploy_pending'] = storage_redeploy
+    storage_initializing = storage_redeploy and all_storage_running and not ready_scvms(sys.modules[__name__], config, storage_vms)
+    if storage_initializing:
+        raw['scvm_group_ready'] = False
+    storage_recovery = all_storage_missing and (storage_configured or storage_redeploy)
+    storage_replaced = False
+    storage_changed = False
+    fsid = ''
+    if storage_configured and not all_storage_missing and has_storage:
         try:
             if kind == 'powerflex':
                 storage = tool('powerflex_status/powerflex_status.py', ['status'], timeout=60)
                 raw['sc_status'] = 'HEALTH_OK' if str(storage.get('code')) == '200' else 'HEALTH_ERR'
             else:
                 storage = tool('scc_status/scc_status_detail.py', ['detail'], timeout=60)
-                raw['sc_status'] = storage.get('val', {}).get('cluster_status', '')
-        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+                detail = storage.get('val', {})
+                raw['sc_status'] = detail.get('cluster_status', '')
+                ceph = detail.get('json_raw')
+                if isinstance(ceph, dict):
+                    fsid = ceph.get('fsid') or (ceph.get('monmap') or {}).get('fsid')
+                storage_changed = bool(fsid and identity.get('scvm') and fsid != identity['scvm'])
+        except QUERY_ERRORS:
             warnings.append({'key': 'storage_status', 'message': '스토리지 클러스터 상태를 확인하지 못했습니다.'})
+        if kind in GLUE_TYPES and not fsid and raw['sc_status'] not in ('HEALTH_OK', 'HEALTH_WARN') and all_storage_running:
+            storage_replaced = fresh_scvms(sys.modules[__name__], config, storage_vms)
+    if storage_recovery or storage_replaced or storage_changed:
+        raw['scvm_bootstrap_status'] = 'false'
+    for state, label in ((MISSING, 'SCVM 미등록'), (UNKNOWN, 'SCVM 조회 불가')):
+        affected = [host for host, value in storage_vms.items() if value == state]
+        if affected and (storage_configured or storage_redeploy or state == UNKNOWN):
+            warnings.append({'key': 'storage_vm_inventory', 'message': f'{label} {len(affected)}대 ({", ".join(affected)})'})
+
+    cloud_configured = raw['ccvm_bootstrap_status'] == 'true'
+    evidence = ccvm_evidence(sys.modules[__name__]) if ccvm == 'running' and cloud_configured else {}
+    live_ccvm_id = evidence.get('identity')
+    ccvm_fresh = fresh_ccvm(evidence, identity.get('ccvm'))
+    ccvm_changed = bool(live_ccvm_id and identity.get('ccvm') and live_ccvm_id != identity['ccvm'])
+    if ccvm == MISSING or ccvm_fresh or ccvm_changed:
+        raw['ccvm_bootstrap_status'] = 'false'
+    if raw['ccvm_bootstrap_status'] != 'true' and prepared:
+        raw['wall_monitoring_status'] = 'false'
     actions = ['manage_license', 'download_config_file', 'ablestack_update', 'security_evidence']
     stage, message, order = 'license_register', 'license_required', 0
     if licensed:
         if not prepared:
             stage, message, order = 'cluster_config_prepare', 'cluster_config_required', 1
             actions.append('prepare_cluster_config')
-        elif has_storage and scvm != 'running' and raw['scvm_bootstrap_status'] != 'true':
+        elif storage_recovery and not storage_redeploy:
+            stage, message, order = 'storage_vm_deploy', 'storage_vm_recovery_required', 2
+            actions.append('recover_storage_vm')
+        elif storage_changed:
+            stage, message, order = 'status_unavailable', 'storage_identity_changed', 3
+        elif storage_initializing:
+            stage, message, order = 'storage_vm_deploy', 'storage_vms_initializing', 2
+        elif has_storage and not all_storage_running and raw['scvm_bootstrap_status'] != 'true':
             stage, message, order = 'storage_vm_deploy', 'storage_vm_not_deployed', 2
-            actions.append('deploy_storage_vm')
+            if scvm == MISSING and UNKNOWN not in storage_states:
+                if storage_redeploy:
+                    message = 'storage_vm_redeploy_pending'
+                    actions.append('redeploy_storage_vm')
+                else:
+                    actions.append('deploy_storage_vm')
+            elif scvm == UNKNOWN or UNKNOWN in storage_states:
+                stage, message = 'status_unavailable', 'storage_vm_inventory_unavailable'
+            elif MISSING in storage_states:
+                message = 'storage_vm_other_hosts_missing'
+            else:
+                message = 'storage_vm_waiting_for_start'
         elif has_storage and raw['scvm_bootstrap_status'] != 'true':
             stage, message, order = 'storage_cluster_configure', 'storage_vm_not_configured', 3
             if config.get('addedHost') == socket.gethostname().split('.')[0]:
@@ -180,19 +251,25 @@ def deployment_status():
         elif kind == 'ablestack-standalone' and raw['local_configure'] != 'true':
             stage, message, order = 'local_storage_configure', 'local_storage_not_configured', 4
             actions.append('configure_local_storage')
-        elif ccvm != 'running':
-            if warnings:
+        elif ccvm == MISSING:
+            if any(warning['key'] == 'infrastructure_status' for warning in warnings):
                 stage, message, order = 'status_unavailable', 'infrastructure_status_unavailable', 5
             else:
                 stage, message, order = 'cloud_vm_deploy', 'cloud_vm_not_deployed', 5
                 actions.append('deploy_cloud_vm')
-        elif raw['ccvm_bootstrap_status'] != 'true':
+        elif ccvm == UNKNOWN:
+            stage, message, order = 'status_unavailable', 'infrastructure_status_unavailable', 5
+        elif ccvm_changed and not ccvm_fresh:
+            stage, message, order = 'status_unavailable', 'cloud_identity_changed', 6
+        elif ccvm == 'running' and raw['ccvm_bootstrap_status'] != 'true':
             stage, message, order = 'cloud_center_configure', 'cloud_vm_not_configured', 6
             actions.append('configure_cloud_vm')
+        elif raw['ccvm_bootstrap_status'] != 'true':
+            stage, message, order = 'cloud_vm_deploy', 'cloud_vm_waiting_for_start', 5
         else:
             stage, message, order = 'ready', 'ready', 9
             actions.extend(['open_cloud_center', 'configure_cloud_resource'])
-            if raw['wall_monitoring_status'] != 'true':
+            if raw['wall_monitoring_status'] != 'true' and ccvm == 'running':
                 actions.append('configure_monitoring')
         if has_storage and raw['scvm_bootstrap_status'] == 'true':
             actions.append('open_storage_center')

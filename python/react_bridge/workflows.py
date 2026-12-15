@@ -10,6 +10,8 @@ import time
 import xml.etree.ElementTree as ET
 
 from guest_ssh import scvm_id, sync_known_hosts
+from center_state import (GLUE_TYPES, MISSING, QUERY_ERRORS, UNKNOWN, ccvm_evidence, fresh_ccvm, fresh_scvms,
+                          ready_scvms, vm_inventory, vm_query)
 from operations import atom, checked, choice, configure_local_storage, flag, host_list, hosts, number, storage_action
 from progress import emit, report_scvm_placement, run
 from scvm_bonding import passthrough_bonds
@@ -132,6 +134,20 @@ def scvm_reconfigure_status(a):
         timeout=900))
 
 
+def update_center_progress(a, operation):
+    targets = [None] if a.cluster()['type'] == 'ablestack-standalone' else hosts(a)
+    if not targets:
+        raise ValueError('클러스터에 등록된 호스트가 없습니다.')
+    failures = []
+    for target in targets:
+        try:
+            checked(a, 'common/center_progress.py', [operation], target=target, timeout=30)
+        except QUERY_ERRORS as error:
+            failures.append(f'{target or socket.gethostname()} · {error}')
+    if failures:
+        raise RuntimeError('센터 상태를 저장하지 못했습니다. ' + '; '.join(failures))
+
+
 def bootstrap(a, kind, reconfigure_fsid=None):
     if kind == 'scvm' and a.cluster().get('addedHost') == socket.gethostname().split('.')[0]:
         raise ValueError('추가 호스트의 SCVM을 기존 Glue 클러스터에 연결해 주세요.')
@@ -142,6 +158,24 @@ def bootstrap(a, kind, reconfigure_fsid=None):
     info = checked(a, 'license/register_license.py', ['--status']).get('val', {})
     if info.get('status') != 'active':
         raise ValueError('유효한 라이선스 등록이 필요합니다.')
+    settings = a.props()
+    if str(settings.get('bootstrap', {}).get(kind, 'false')).lower() == 'true':
+        if kind == 'scvm':
+            profile = a.cluster()
+            if profile['type'] not in GLUE_TYPES or not fresh_scvms(a, profile, vm_inventory(a, profile, 'scvm')):
+                raise ValueError('기존 Glue 구성이 남아 있거나 전체 SCVM의 초기 설치 상태를 확인하지 못했습니다.')
+            update_center_progress(a, 'scvm-redeploy')
+        elif fresh_ccvm(ccvm_evidence(a), settings.get('deployment_identity', {}).get('ccvm')):
+            update_center_progress(a, 'ccvm-redeploy')
+        else:
+            raise ValueError('기존 클라우드센터 구성이 저장되어 있습니다. CCVM의 설치 상태를 먼저 확인해 주세요.')
+    if kind == 'scvm' and settings.get('deployment_identity', {}).get('scvm_redeploy') is True:
+        profile = a.cluster()
+        inventory = vm_inventory(a, profile, 'scvm')
+        if not ready_scvms(a, profile, inventory):
+            raise ValueError('모든 호스트에 SCVM을 배포하고 시작한 뒤 스토리지센터를 구성해 주세요.')
+        if profile['type'] in GLUE_TYPES and reconfigure_fsid is None and not fresh_scvms(a, profile, inventory):
+            raise ValueError('기존 Glue 구성이 남아 있습니다. 다시 구성에서 FSID와 정리 대상을 확인해 주세요.')
     command = ['python3', '-u', str(a.ROOT / 'python/bootstrap/center_bootstrap.py'), kind, info.get('oem') or 'ablestack']
     if reconfigure_fsid is not None:
         command.extend(['--reconfigure-fsid', reconfigure_fsid])
@@ -181,12 +215,21 @@ def ccvm_create(a, definition):
 def ccvm_lifecycle(a, action):
     kind = a.cluster()['type']
     if action == 'initialize':
+        targets = [None] if kind == 'ablestack-standalone' else pcs_hosts(a)
+        states = {target: vm_query(a, 'ccvm', target) for target in targets}
+        unavailable = [target or socket.gethostname() for target, state in states.items() if state == UNKNOWN]
+        if unavailable:
+            raise RuntimeError('CCVM 배포 상태를 확인하지 못했습니다. ' + ', '.join(unavailable))
+        if kind != 'ablestack-standalone':
+            infrastructure = a.pcs_status()
+            if str(infrastructure.get('code')) != '400':
+                a.success(infrastructure)
+        update_center_progress(a, 'ccvm-redeploy')
         if kind == 'ablestack-hci':
             # This existing reset removes only the CCVM RBD disk and its dedicated PCS cluster.
             return checked(a, 'vm/reset_cloud_center.py')
         # Shared/local storage is already configured before this wizard. A whole-center reset
         # would destroy that storage; remove only the VM definition and resource here.
-        targets = [None] if kind == 'ablestack-standalone' else pcs_hosts(a)
         if kind != 'ablestack-standalone':
             response = a.tool('pcs/main.py', ['remove', '--resource', 'cloudcenter_res'], target=a.pcs_target())
             if str(response.get('code')) not in ('200', '400'):
@@ -198,8 +241,6 @@ def ccvm_lifecycle(a, action):
                 if state == 'running':
                     a.command(['virsh', 'destroy', 'ccvm'], target=target)
                 a.command(['virsh', 'undefine', 'ccvm', '--keep-nvram'], target=target)
-        flag(a, 'bootstrap', 'ccvm', 'false', kind != 'ablestack-standalone')
-        flag(a, 'monitoring', 'wall', 'false', kind != 'ablestack-standalone')
         if kind == 'ablestack-standalone':
             return checked(a, 'vm/local_ccvm_manage.py', ['copy'])
         return {'code': 200}
@@ -225,6 +266,17 @@ def ccvm_lifecycle(a, action):
 
 
 def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
+    profile = a.cluster()
+    settings = a.props()
+    configured = str(settings.get('bootstrap', {}).get('scvm', 'false')).lower() == 'true'
+    rebuilding = settings.get('deployment_identity', {}).get('scvm_redeploy') is True
+    if configured or rebuilding:
+        inventory = vm_inventory(a, profile, 'scvm')
+        unavailable = [host for host, state in inventory.items() if state == UNKNOWN]
+        if unavailable:
+            raise RuntimeError('SCVM 배포 여부를 확인하지 못했습니다. ' + ', '.join(unavailable))
+        if not missing_only:
+            raise ValueError('등록되지 않은 호스트에서 새 SCVM 배포를 선택해 주세요.')
     if missing_only:
         hostname = socket.gethostname()
         if len(definitions) != 1 or next(iter(definitions)) not in (hostname, hostname.split('.', 1)[0]):
@@ -233,6 +285,7 @@ def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
             raise ValueError('스토리지센터 VM이 이미 등록되어 있습니다. 상태를 새로고침해 주세요.')
     bonds_by_host = {target: passthrough_bonds(definition) for target, definition in definitions.items()
                      if definition.get('storage_traffic_network_type') == 'nic_passthrough_bonding'}
+    reset_completion = configured and set(inventory.values()) == {MISSING}
     for target, definition in definitions.items():
         if target not in hosts(a):
             raise ValueError('클러스터에 등록되지 않은 호스트입니다.')
@@ -241,6 +294,8 @@ def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
         disk_keys = () if disk_type == 'none' else (f'{disk_type}_list',)
         if missing_only and disk_keys and not definition.get(disk_keys[0]):
             raise ValueError('배포할 스토리지 장치를 선택해 주세요.')
+        if reset_completion:
+            update_center_progress(a, 'scvm-redeploy')
         if missing_only:
             a.command(['mkdir', '-p', str(a.ROOT / 'tools/vmconfig/scvm')])
         else:
@@ -349,6 +404,9 @@ def monitoring(a, payload):
     storage = payload.get('scvm') or [row['scvmMngt'] for row in config['hosts'] if row.get('scvmMngt')]
     if storage:
         args += ['--scvm', *map(atom, storage)]
+    # Confirm that the guest can be queried before invalidating the Wall flag.
+    a.command(['true'], target='ccvm-mngt', timeout=10, record=False)
+    run(a, '모니터링센터 완료 상태 초기화', lambda: update_center_progress(a, 'wall-reconfigure'))
     services = ['--service', 'blackbox-exporter', 'node-exporter', 'grafana-server', 'process-exporter', 'prometheus', 'netdive-analyzer']
     service_script = 'start_services.py'
     for label, script, options in [
@@ -364,7 +422,7 @@ def monitoring(a, payload):
             ['python3', root + 'config_smtp.py', 'config',
              '--host', atom(smtp['host']) + ':' + number(smtp['port'], 1, 65535),
              '--user', smtp['user'], '--password', smtp['password']], target='ccvm-mngt'))))
-    flag(a, 'monitoring', 'wall', all_hosts=True)
+    run(a, '클러스터 호스트의 구성 상태 저장', lambda: update_center_progress(a, 'wall-complete'))
     emit(a, '모니터링센터 구성이 완료되었습니다.')
     return {'code': 200, 'message': '모니터링센터 구성이 완료되었습니다.'}
 
