@@ -42,7 +42,7 @@ import sh
 import os
 
 sys.path.insert(0, os.path.join(pluginpath, 'python', 'vm'))
-from scvm_bonding import bond_profiles, normalize_storage_bonds, pci_naming_rules
+from scvm_bonding import bond_profiles, normalize_storage_bonds, passthrough_profile, pci_naming_rules
 
 nmcli_cmd = sh.Command('/usr/bin/nmcli')
 ethtool = sh.Command('/usr/sbin/ethtool')
@@ -88,6 +88,7 @@ def argumentParser():
     tmp_parser.add_argument('--cn-ip', metavar='Cluster IP',    help="클러스터 네트워크 IP          ")
     tmp_parser.add_argument('--cn-prefix', metavar='Service prefix', help="클러스터 네트워크 prefix ", default=24)
     tmp_parser.add_argument('--storage-bonds', type=json.loads, help="SCVM PN·CN 본딩 설정 JSON")
+    tmp_parser.add_argument('--storage-passthrough', action='store_true', help="SCVM PN·CN 단일 PCI NIC 패스스루")
     tmp_parser.add_argument('--master', action='store_const', dest='master', const=True, metavar='SCVM Master', help="SCVM의 마스터로 지정 (scvm만)", default=False)
 
     # ccvm_parser.add_argument('--hostname', metavar='hostname', help="VM의 이름")
@@ -423,13 +424,13 @@ scvm용 네트워크설정(스토리지 네트워크 추가)하는 부분
 :return yaml 파일
 """
 def scvmGen(pn_nic=None, pn_ip=None, pn_prefix=24, cn_nic=None, cn_ip=None, cn_prefix=24, master=False,
-            storage_bonds=None):
+            storage_bonds=None, storage_passthrough=False):
     with open(f'{tmpdir}/network-config.mgmt', 'rt') as f:
         yam = yaml.safe_load(f)
 
     networks = (('pn', pn_nic, f'{pn_ip}/{pn_prefix}'), ('cn', cn_nic, f'{cn_ip}/{cn_prefix}'))
     bonds = normalize_storage_bonds(storage_bonds) if storage_bonds is not None else None
-    if bonds is None:
+    if bonds is None and not storage_passthrough:
         for _, nic, address in networks:
             yam['network']['config'].append({'mtu': 9000, 'name': nic,
                                              'subnets': [{'address': address, 'type': 'static'}],
@@ -517,6 +518,18 @@ def scvmGen(pn_nic=None, pn_ip=None, pn_prefix=24, cn_nic=None, cn_ip=None, cn_p
                                     'path': '/etc/udev/rules.d/71-ablestack-scvm-nics.rules',
                                     'content': base64.b64encode(pci_naming_rules().encode()).decode('ascii')})
         yam2['power_state'] = {'mode': 'reboot'}
+    elif storage_passthrough:
+        # Match the same guest PCI slots that libvirt assigned to the selected PN and CN devices.
+        profile_paths = []
+        activations = []
+        for role, _, address in networks:
+            profile_name, profile = passthrough_profile(role, address)
+            path = f'/etc/NetworkManager/system-connections/{profile_name}.nmconnection'
+            yam2['write_files'].append({'owner': 'root:root', 'permissions': '0600', 'encoding': 'b64',
+                                        'path': path, 'content': base64.b64encode(profile.encode()).decode('ascii')})
+            profile_paths.append(path)
+            activations.append(['/usr/bin/nmcli', '--wait', '0', 'connection', 'up', 'id', profile_name])
+        yam2['runcmd'][:0] = [['/usr/bin/nmcli', 'connection', 'load', *profile_paths], *activations]
 
     with open(f'{tmpdir}/user-data', 'wt') as f:
         f.write('#cloud-config\n')
@@ -684,7 +697,8 @@ def main(args):
                       deployment_id=deployment_id)
     elif args.type == 'scvm':
         ret = scvmGen(pn_nic=args.pn_nic, pn_ip=args.pn_ip, pn_prefix=args.pn_prefix, cn_nic=args.cn_nic,
-                      cn_ip=args.cn_ip, cn_prefix=args.cn_prefix, master=args.master, storage_bonds=args.storage_bonds)
+                      cn_ip=args.cn_ip, cn_prefix=args.cn_prefix, master=args.master, storage_bonds=args.storage_bonds,
+                      storage_passthrough=args.storage_passthrough)
     elif args.type == 'gwvm':
         ret = gwvmGen(sn_nic=args.sn_nic, sn_ip=args.sn_ip, sn_prefix=args.sn_prefix)
     elif args.type == 'pfmp':

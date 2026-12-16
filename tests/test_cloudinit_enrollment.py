@@ -23,7 +23,7 @@ import config
 import cluster_enrollment
 import node_setup
 import provision
-from scvm_bonding import GUEST_NICS, bond_profiles, normalize_storage_bonds, pci_naming_rules
+from scvm_bonding import GUEST_NICS, bond_profiles, normalize_storage_bonds, passthrough_profile, pci_naming_rules
 
 
 class CloudInitEnrollmentTests(unittest.TestCase):
@@ -113,7 +113,7 @@ class CloudInitEnrollmentTests(unittest.TestCase):
         self.assertTrue(entries)
         self.assertTrue(all(item["permissions"] == "0600" for item in entries))
 
-    def role_seed(self, vm, cluster_type="ablestack-hci", storage_bonds=None):
+    def role_seed(self, vm, cluster_type="ablestack-hci", storage_bonds=None, storage_passthrough=False):
         (self.root / "network-config.mgmt").write_text(yaml.safe_dump({"network": {"version": 1, "config": [
             {"type": "physical", "name": "enp0s20", "subnets": [{"type": "static", "address": "192.0.2.21/24"}]}
         ]}}))
@@ -123,7 +123,7 @@ class CloudInitEnrollmentTests(unittest.TestCase):
         namespace = {"json": json, "yaml": yaml, "base64": base64, "tmpdir": str(self.root),
                      "pluginpath": str(REPO), "os_type": cluster_type, "createReturn": lambda **kwargs: json.dumps(kwargs),
                      "bond_profiles": bond_profiles, "normalize_storage_bonds": normalize_storage_bonds,
-                     "pci_naming_rules": pci_naming_rules}
+                     "passthrough_profile": passthrough_profile, "pci_naming_rules": pci_naming_rules}
         exec(compile(ast.Module(body=functions, type_ignores=[]), "gencloudinit.py", "exec"), namespace)
         files = [self.root / filename for filename in ("public-key", "private-key", "hosts")]
         for path in files:
@@ -134,7 +134,7 @@ class CloudInitEnrollmentTests(unittest.TestCase):
         self.data.write_text(yaml.safe_dump(data))
         if vm == "scvm":
             namespace["scvmGen"](pn_nic="enp0s21", pn_ip="198.51.100.11", cn_nic="enp0s22", cn_ip="203.0.113.11",
-                                 storage_bonds=storage_bonds)
+                                 storage_bonds=storage_bonds, storage_passthrough=storage_passthrough)
             hostname, address, bundle = "scvm1", "192.0.2.21", self.bundle
         else:
             deployment_id = "7275a4d8-f200-11f1-af7c-0024816b756c"
@@ -150,7 +150,7 @@ class CloudInitEnrollmentTests(unittest.TestCase):
             self.attach(hostname, address, "enp0s20")
         return yaml.safe_load(self.data.read_text())
 
-    def test_non_bonded_scvm_enables_cockpit_without_seeding_a_nic_rename(self):
+    def test_bridged_scvm_enables_cockpit_without_seeding_a_nic_rename(self):
         for cluster_type in ("ablestack-hci", "ablestack-hci-filesystem", "powerflex"):
             with self.subTest(cluster_type=cluster_type):
                 seed = self.role_seed("scvm", cluster_type)
@@ -189,6 +189,31 @@ class CloudInitEnrollmentTests(unittest.TestCase):
                 network = yaml.safe_load((self.root / "network-config").read_text())["network"]["config"]
                 self.assertEqual([nic["name"] for nic in network], ["enp0s20", "enp0s21", "enp0s22"])
                 self.assertEqual([nic["mtu"] for nic in network[1:]], [9000, 9000])
+
+    def test_scvm_single_passthrough_applies_static_profiles_by_guest_pci_path(self):
+        seed = self.role_seed("scvm", storage_passthrough=True)
+        network = yaml.safe_load((self.root / "network-config").read_text())["network"]["config"]
+        self.assertEqual([nic["name"] for nic in network], ["enp0s20"])
+        self.assertNotIn("power_state", seed)
+        self.assertFalse(any("udev/rules.d" in file["path"] for file in seed["write_files"]))
+        profiles = {Path(file["path"]).stem: file for file in seed["write_files"] if file["path"].endswith(".nmconnection")}
+        self.assertEqual(set(profiles), {"ablestack-storage-pn", "ablestack-storage-cn"})
+        self.assertIn(["/usr/bin/nmcli", "connection", "load", *[file["path"] for file in profiles.values()]], seed["runcmd"])
+        for role, path, ip in (("pn", "pci-0000:00:15.0;", "198.51.100.11/24"),
+                               ("cn", "pci-0000:00:16.0;", "203.0.113.11/24")):
+            name = f"ablestack-storage-{role}"
+            self.assertEqual(profiles[name]["permissions"], "0600")
+            profile = ConfigParser()
+            profile.read_string(base64.b64decode(profiles[name]["content"]).decode())
+            self.assertEqual(profile["connection"]["id"], name)
+            self.assertNotIn("interface-name", profile["connection"])
+            self.assertTrue(profile["connection"].getboolean("autoconnect"))
+            self.assertEqual(profile["match"]["path"], path)
+            self.assertEqual(profile["ethernet"].getint("mtu"), 9000)
+            self.assertEqual(profile["ipv4"]["address1"], ip)
+            self.assertEqual(profile["ipv4"]["method"], "manual")
+            self.assertTrue(profile["ipv4"].getboolean("never-default"))
+            self.assertIn(["/usr/bin/nmcli", "--wait", "0", "connection", "up", "id", name], seed["runcmd"])
 
     def test_ccvm_enrolls_agent_but_disables_cockpit_and_stops_its_web_service(self):
         seed = self.role_seed("ccvm")

@@ -1,4 +1,4 @@
-"""Validate SCVM storage bonds and render their NetworkManager profiles."""
+"""Validate SCVM storage bonds and render storage NetworkManager profiles."""
 from ipaddress import IPv4Address, IPv4Interface
 import re
 
@@ -140,9 +140,22 @@ def bond_profiles(role, bond, address):
                                       master=name, **{'slave-type': 'bond'})
 
 
-def connection_profile(name, kind, sections, **connection_options):
-    connection = {'id': name, 'type': kind, 'interface-name': name, 'autoconnect': 'true',
-                  'autoconnect-priority': 120, **connection_options}
+def passthrough_profile(role, address):
+    name = f'ablestack-storage-{role}'
+    slot = GUEST_SLOTS[role][0]
+    return name, connection_profile(name, 'ethernet', {
+        'match': {'path': f'pci-0000:00:{slot:02x}.0;'},
+        'ethernet': {'mtu': DEFAULT_MTU},
+        'ipv4': {'method': 'manual', 'address1': IPv4Interface(address), 'never-default': 'true'},
+        'ipv6': {'method': 'disabled'},
+    }, bind_interface=False)
+
+
+def connection_profile(name, kind, sections, *, bind_interface=True, **connection_options):
+    connection = {'id': name, 'type': kind, 'autoconnect': 'true', 'autoconnect-priority': 120}
+    if bind_interface:
+        connection['interface-name'] = name
+    connection.update(connection_options)
     return '\n'.join(f'[{section}]\n' + ''.join(f'{key}={value}\n' for key, value in options.items())
                      for section, options in {'connection': connection, **sections}.items())
 

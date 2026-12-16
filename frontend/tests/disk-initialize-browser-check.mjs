@@ -60,7 +60,14 @@ const dialog=page.getByRole('dialog',{name:'스토리지센터 가상머신 배�
 const next=dialog.getByRole('button',{name:'다음',exact:true});
 const start=async()=>{
 await page.goto('about:blank');await page.goto(pathToFileURL(path.join(output,'index.html')).href);
-await dialog.waitFor();await next.click();await next.click();
+await dialog.waitFor();await next.click();
+const cpu=dialog.locator('#storage-vm-cpu');
+const memory=dialog.locator('#storage-vm-memory');
+assert.deepEqual(await cpu.locator('option').allTextContents(),['8 vCore','16 vCore','32 vCore']);
+assert.deepEqual(await memory.locator('option').allTextContents(),['16 GiB','32 GiB','64 GiB']);
+await cpu.selectOption('32');
+await memory.selectOption('64');
+await next.click();
 await dialog.getByRole('checkbox',{name:'/dev/sdb · 894.3G',exact:true}).waitFor();
 };
 const openConfirmation=async()=>{
@@ -150,6 +157,8 @@ await next.click();
 await dialog.getByRole('button',{name:'구성',exact:true}).click();
 await page.getByRole('dialog',{name:'스토리지센터 가상머신 배포 진행 확인',exact:true}).getByRole('button',{name:'실행',exact:true}).click();
 await page.waitForFunction(()=>window.__deployJob!==null);
+const scvmDefinition=await page.evaluate(()=>window.__requests.find(request=>request.path==='/api/v1/cube/deploy/run').body.scvm_by_host.ablecube1);
+assert.deepEqual([scvmDefinition.cpu,scvmDefinition.memory],[32,64]);
 const statusRows=dialog.locator('.ct-wizard-status-row');
 for(const [index,phase] of ['initialize','cloudinit','configure','deploy'].entries()){
   await page.evaluate(phase=>{window.__deployJob.steps[0].phase=phase;},phase);

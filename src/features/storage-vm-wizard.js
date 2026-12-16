@@ -726,6 +726,9 @@ function deployStorageCenterVM() {
           ,"--cn-ip",cn_ip
           ,"--cn-prefix",cn_prefix
         ];
+        if(xml_create_cmd.includes('nic_passthrough')){
+          create_scvm_cloudinit_cmd.push('--storage-passthrough');
+        }
         if(mgmt_gw != ""){
           create_scvm_cloudinit_cmd.push('--mgmt-gw',mgmt_gw);
         }

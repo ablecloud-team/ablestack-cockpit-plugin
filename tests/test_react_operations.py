@@ -484,6 +484,26 @@ class OperationTests(unittest.TestCase):
         self.assertTrue(all(call.args[0] == 'common/center_progress.py' for call in a.tool.call_args_list))
         a.command.assert_not_called()
 
+    def test_scvm_single_passthrough_uses_pci_bound_cloudinit_profiles_and_selected_pci_devices(self):
+        definition = {'cpu': 8, 'memory': 16, 'disk_type': 'disk_passthrough',
+                      'disk_passthrough_list': ['/dev/disk/by-id/fixture'], 'management_network_bridge': 'bridge0',
+                      'storage_traffic_network_type': 'nic_passthrough',
+                      'server_nic_passthrough': '0000:b1:00.0', 'replication_nic_passthrough': '0000:b1:00.1'}
+        for missing_only in (False, True):
+            with self.subTest(missing_only=missing_only):
+                a = adapter()
+                a.vm_state.return_value = 'not deployed'
+                a.command.return_value = 'fixture /etc/hosts'
+                with patch.object(workflows.socket, 'gethostname', return_value='cube1'), \
+                     patch.object(Path, 'read_text', side_effect=('fixture private key', 'fixture public key')):
+                    workflows.scvm_prepare(a, {'cube1': definition}, missing_only=missing_only)
+                calls = {call.args[0]: call.args[1] for call in a.tool.call_args_list}
+                self.assertIn('--storage-passthrough', calls['vm/create_scvm_cloudinit.py'])
+                xml = calls['vm/create_scvm_xml.py']
+                for role in ('server', 'replication'):
+                    offset = xml.index(f'--{role}-nic-passthrough') + 1
+                    self.assertEqual(xml[offset], definition[f'{role}_nic_passthrough'])
+
     def test_scvm_bonds_are_forwarded_to_cloudinit_and_all_four_pci_devices_go_to_libvirt(self):
         definition = {'cpu': 8, 'memory': 16, 'disk_type': 'disk_passthrough',
                       'disk_passthrough_list': ['/dev/disk/by-id/fixture'], 'management_network_bridge': 'bridge0',

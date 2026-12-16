@@ -52,6 +52,12 @@ for(const {kind,failure} of scenarios){
   const next=dialog.getByRole('button',{name:'다음',exact:true});
   await dialog.waitFor();await next.click();
   if(kind==='ablestack-vm')await next.click();
+  const cpu=dialog.locator('#cloud-vm-cpu');
+  const memory=dialog.locator('#cloud-vm-memory');
+  assert.deepEqual(await cpu.locator('option').allTextContents(),['8 vCore','16 vCore','32 vCore']);
+  assert.deepEqual(await memory.locator('option').allTextContents(),['16 GiB','32 GiB','64 GiB']);
+  await cpu.selectOption('32');
+  await memory.selectOption('64');
   await next.click();
   await dialog.locator('#cloud-vm-mgmt-bridge').click();
   await dialog.getByRole('option',{name:/^bridge0 \(/}).click();
@@ -59,6 +65,8 @@ for(const {kind,failure} of scenarios){
   await dialog.getByRole('button',{name:'구성',exact:true}).click();
   await page.getByRole('dialog',{name:'클라우드센터 가상머신 배포 진행 확인',exact:true}).getByRole('button',{name:'실행',exact:true}).click();
   await page.waitForFunction(()=>window.__active==='a'.repeat(32));
+  const ccvmDefinition=await page.evaluate(()=>window.__requests.find(request=>request.path==='/api/v1/cube/ccvm/create').body);
+  assert.deepEqual([ccvmDefinition.cpu,ccvmDefinition.memory],[32,64]);
   const setup=dialog.locator('.ct-wizard-status-row').filter({hasText:'OS 이미지 적재 및 가상머신 시작'});
   const license=dialog.locator('.ct-wizard-status-row').filter({hasText:'가상머신 초기 설정 확인 및 라이선스 등록'});
   await setup.getByText('진행 중',{exact:true}).waitFor();

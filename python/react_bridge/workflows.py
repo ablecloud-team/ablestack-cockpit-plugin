@@ -32,7 +32,7 @@ def cidr(value, prefix):
     return str(interface.ip), str(interface.network.prefixlen)
 
 
-def cloudinit(a, kind, options, target=None, *, storage_bonds=None):
+def cloudinit(a, kind, options, target=None, *, storage_bonds=None, storage_passthrough=False):
     config = a.cluster()
     row = local_row(a, target)
     manage = config.get('mngtNic', {})
@@ -55,6 +55,8 @@ def cloudinit(a, kind, options, target=None, *, storage_bonds=None):
             args += ['--' + field + '-ip', address, '--' + field + '-prefix', bits]
         if storage_bonds is not None:
             args += ['--storage-bonds', json.dumps(storage_bonds)]
+        if storage_passthrough:
+            args.append('--storage-passthrough')
     else:
         args += ['--mgmt-nic', 'enp0s20', '--host-names', ' '.join(map(atom, pcs_hosts(a)))]
         if options.get('sn_ip'):
@@ -321,6 +323,8 @@ def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False, rep
         report_phase('cloudinit')
         if target in bonds_by_host:
             cloudinit(a, 'scvm', options, target, storage_bonds=bonds_by_host[target])
+        elif definition['storage_traffic_network_type'] == 'nic_passthrough':
+            cloudinit(a, 'scvm', options, target, storage_passthrough=True)
         else:
             cloudinit(a, 'scvm', options, target)
         report_phase('configure')

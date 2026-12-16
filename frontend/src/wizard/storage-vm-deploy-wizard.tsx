@@ -36,6 +36,7 @@ import { fetchClusterConfigProfile } from "../services/api/cluster-config";
 import { fetchNicInventory, fetchStorageVmDiskInventory, managementBridgeSelection, type InventorySelectOption } from "../services/api/inventory";
 import { fetchCurrentHostname } from "../services/host";
 import { selectionPrompt } from "../utils/selection";
+import { VM_CPU_OPTIONS, VM_MEMORY_OPTIONS } from "./vm-compute-options";
 import StorageBondSettingsModal, {
   BOND_MODE_LABELS, STORAGE_NETWORK_LABELS, defaultStorageBond, storageBondRequest, type StorageBondRole,
 } from "./storage-vm-bond-settings";
@@ -933,8 +934,9 @@ export default function StorageVmDeployWizardModal({
                       value={cpu}
                       onChange={(_event, value) => setCpu(String(value))}
                     >
-                      <FormSelectOption value="8" label="8 vCore" />
-                      <FormSelectOption value="16" label="16 vCore" />
+                      {VM_CPU_OPTIONS.map(({ value, label }) => (
+                        <FormSelectOption key={value} value={value} label={label} />
+                      ))}
                     </FormSelect>
                   </FormGroup>
                   <FormGroup label="Memory" isRequired fieldId="storage-vm-memory">
@@ -943,10 +945,9 @@ export default function StorageVmDeployWizardModal({
                       value={memory}
                       onChange={(_event, value) => setMemory(String(value))}
                     >
-                      <FormSelectOption value="16" label="16 GiB" />
-                      <FormSelectOption value="32" label="32 GiB" />
-                      <FormSelectOption value="48" label="48 GiB" />
-                      <FormSelectOption value="64" label="64 GiB" />
+                      {VM_MEMORY_OPTIONS.map(({ value, label }) => (
+                        <FormSelectOption key={value} value={value} label={label} />
+                      ))}
                     </FormSelect>
                   </FormGroup>
                   <FormGroup label="ROOT Disk" fieldId="storage-vm-root-disk">
@@ -965,7 +966,7 @@ export default function StorageVmDeployWizardModal({
                     디스크의 수 및 가용량에 따라 적정하게 선택해야 합니다.
                   </Content>
                   <Content component="p">
-                    가상머신이 컨트롤 할 호스트의 디스크가 10개 이내이면 8 vCore를, 그 이상이면 16 vCore를 선택하십시오.
+                    가상머신이 컨트롤 할 호스트의 디스크가 10개 이내이면 8 vCore를, 그 이상이면 16 vCore 이상을 선택하십시오.
                     메모리는 컨트롤할 호스트의 디스크 용량이 10TB 이내이면 16GiB를, 10 ~ 30 TB이면 32GiB를,
                     30TB를 초과하면 64GiB를 선택해야 합니다.
                   </Content>

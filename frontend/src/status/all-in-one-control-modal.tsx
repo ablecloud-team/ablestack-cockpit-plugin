@@ -36,6 +36,7 @@ import { fetchDiskInventory, fetchNicInventory, managementBridgeSelection, type 
 import { useUiFeatures } from "../hooks/useUiFeatures";
 import { isClusterTypeVisible } from "../services/api/system-config";
 import ClusterManagementNetworkHelp from "../components/common/ClusterManagementNetworkHelp";
+import { VM_CPU_OPTIONS, VM_MEMORY_OPTIONS } from "../wizard/vm-compute-options";
 
 interface AllInOneControlModalProps {
   isOpen: boolean;
@@ -1218,8 +1219,9 @@ export default function AllInOneControlModal({
               fieldId="all-in-one-scvm-cpu"
             >
                 <FormSelect id="all-in-one-scvm-cpu" value={scvmCpu} onChange={(_event, value) => setScvmCpu(value)}>
-                    <FormSelectOption value="8" label="8 vCore" />
-                    <FormSelectOption value="16" label="16 vCore" />
+                    {VM_CPU_OPTIONS.map(({ value, label }) => (
+                        <FormSelectOption key={value} value={value} label={label} />
+                    ))}
                 </FormSelect>
             </FormGroup>
             <FormGroup
@@ -1227,9 +1229,9 @@ export default function AllInOneControlModal({
               fieldId="all-in-one-scvm-memory"
             >
                 <FormSelect id="all-in-one-scvm-memory" value={scvmMemory} onChange={(_event, value) => setScvmMemory(value)}>
-                    <FormSelectOption value="16" label="16 GiB" />
-                    <FormSelectOption value="32" label="32 GiB" />
-                    <FormSelectOption value="64" label="64 GiB" />
+                    {VM_MEMORY_OPTIONS.map(({ value, label }) => (
+                        <FormSelectOption key={value} value={value} label={label} />
+                    ))}
                 </FormSelect>
             </FormGroup>
             <FormGroup
@@ -1597,8 +1599,9 @@ export default function AllInOneControlModal({
               fieldId="all-in-one-ccvm-cpu"
             >
                 <FormSelect id="all-in-one-ccvm-cpu" value={ccvmCpu} onChange={(_event, value) => setCcvmCpu(value)}>
-                    <FormSelectOption value="8" label="8 vCore" />
-                    <FormSelectOption value="16" label="16 vCore" />
+                    {VM_CPU_OPTIONS.map(({ value, label }) => (
+                        <FormSelectOption key={value} value={value} label={label} />
+                    ))}
                 </FormSelect>
             </FormGroup>
             <FormGroup
@@ -1606,9 +1609,9 @@ export default function AllInOneControlModal({
               fieldId="all-in-one-ccvm-memory"
             >
                 <FormSelect id="all-in-one-ccvm-memory" value={ccvmMemory} onChange={(_event, value) => setCcvmMemory(value)}>
-                    <FormSelectOption value="16" label="16 GiB" />
-                    <FormSelectOption value="32" label="32 GiB" />
-                    <FormSelectOption value="64" label="64 GiB" />
+                    {VM_MEMORY_OPTIONS.map(({ value, label }) => (
+                        <FormSelectOption key={value} value={value} label={label} />
+                    ))}
                 </FormSelect>
             </FormGroup>
             <FormGroup

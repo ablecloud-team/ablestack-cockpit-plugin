@@ -40,6 +40,7 @@ import {
 import { fetchNicInventory, managementBridgeSelection, type InventorySelectOption } from "../services/api/inventory";
 import { fetchCurrentHostname } from "../services/host";
 import { selectionPrompt } from "../utils/selection";
+import { VM_CPU_OPTIONS, VM_MEMORY_OPTIONS } from "./vm-compute-options";
 import "./cloud-vm-deploy-wizard.scss";
 import {
   duplicateMessage,
@@ -101,17 +102,6 @@ const DEFAULT_HOSTS: ClusterHostRow[] = [
 ];
 
 const ROOT_DISK = "650 GiB (THIN Provisioning)";
-
-const CPU_OPTIONS: SelectOption[] = [
-  { value: "8", label: "8 vCore" },
-  { value: "16", label: "16 vCore" },
-];
-
-const MEMORY_OPTIONS: SelectOption[] = [
-  { value: "16", label: "16 GiB" },
-  { value: "32", label: "32 GiB" },
-  { value: "64", label: "64 GiB" },
-];
 
 const EMPTY_BRIDGE_OPTIONS: InventorySelectOption[] = [
   { value: "", label: selectionPrompt("Bridge") },
@@ -741,7 +731,7 @@ export default function CloudVmDeployWizardModal({
                   <Form className="ct-cloud-vm-wizard__section ct-cloud-vm-wizard__form-horizontal" isHorizontal>
                     <FormGroup label="CPU" isRequired fieldId="cloud-vm-cpu">
                       <FormSelect id="cloud-vm-cpu" value={cpu} onChange={(_event, value) => setCpu(String(value))}>
-                        {CPU_OPTIONS.map((option) => (
+                        {VM_CPU_OPTIONS.map((option) => (
                           <FormSelectOption key={option.value} value={option.value} label={option.label} />
                         ))}
                       </FormSelect>
@@ -752,7 +742,7 @@ export default function CloudVmDeployWizardModal({
                         value={memory}
                         onChange={(_event, value) => setMemory(String(value))}
                       >
-                        {MEMORY_OPTIONS.map((option) => (
+                        {VM_MEMORY_OPTIONS.map((option) => (
                           <FormSelectOption key={option.value} value={option.value} label={option.label} />
                         ))}
                       </FormSelect>
@@ -772,7 +762,7 @@ export default function CloudVmDeployWizardModal({
                       클라우드센터 VM의 Compute 자원은 클라우드센터가 관리해야 할 호스트의 수에 따라 탄력적으로 선택합니다.
                     </Content>
                     <Content component="p">
-                      가상머신이 컨트롤 할 호스트의 수가 10개 미만이면 8 vCore를, 그 이상이면 16 vCore를 선택하십시오.
+                      가상머신이 컨트롤 할 호스트의 수가 10개 미만이면 8 vCore를, 그 이상이면 16 vCore 이상을 선택하십시오.
                       메모리는 컨트롤할 호스트의 수가 10개 미만이면 16 GiB를, 10 ~ 20개 이면 32 GiB를, 21개 이상이면 64 GiB를 선택해야 합니다.
                     </Content>
                     <Content component="p">
@@ -1058,11 +1048,11 @@ export default function CloudVmDeployWizardModal({
                         )}
                         <DescriptionListGroup>
                           <DescriptionListTerm>CPU</DescriptionListTerm>
-                          <DescriptionListDescription>{selectedResourceLabel(CPU_OPTIONS, cpu)}</DescriptionListDescription>
+                          <DescriptionListDescription>{selectedResourceLabel(VM_CPU_OPTIONS, cpu)}</DescriptionListDescription>
                         </DescriptionListGroup>
                         <DescriptionListGroup>
                           <DescriptionListTerm>Memory</DescriptionListTerm>
-                          <DescriptionListDescription>{selectedResourceLabel(MEMORY_OPTIONS, memory)}</DescriptionListDescription>
+                          <DescriptionListDescription>{selectedResourceLabel(VM_MEMORY_OPTIONS, memory)}</DescriptionListDescription>
                         </DescriptionListGroup>
                         <DescriptionListGroup>
                           <DescriptionListTerm>ROOT Disk Size</DescriptionListTerm>
