@@ -376,7 +376,10 @@ class OperationTests(unittest.TestCase):
                       'server_network_bridge': 'storage0', 'replication_network_bridge': 'replica0'}
         with patch.object(workflows.socket, 'gethostname', return_value='cube1.example'), \
              patch.object(workflows, 'cloudinit') as cloudinit:
-            workflows.scvm_prepare(a, {'cube1': definition}, {'cube1': {'hostname': 'scvm2'}}, missing_only=True)
+            phases = Mock()
+            workflows.scvm_prepare(a, {'cube1': definition}, {'cube1': {'hostname': 'scvm2'}}, missing_only=True,
+                                   report_phase=phases)
+            self.assertEqual([call.args[0] for call in phases.call_args_list], ['initialize', 'cloudinit', 'configure', 'deploy'])
             cloudinit.assert_called_once_with(a, 'scvm', {}, 'cube1')
             a.vm_state.assert_called_once_with('scvm')
             xml, setup = a.tool.call_args_list
@@ -718,6 +721,21 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(snapshot['status'], 'failed')
         self.assertEqual(snapshot['steps'][0]['status'], 'failed')
         self.assertFalse((self.directory / state['job_id'] / 'request.json').exists())
+
+    def test_failed_deployment_keeps_the_phase_that_was_running(self):
+        state, _ = self.start(request('deploy/run', {'only': ['scvm_prepare'], 'scvm_by_host': {'cube1': {}}}))
+
+        def deploy(*_args, report_phase, **_kwargs):
+            report_phase('initialize')
+            report_phase('cloudinit')
+            running = tasks.snapshot(state['job_id'])['steps'][0]
+            self.assertEqual((running['phase'], running['status']), ('cloudinit', 'running'))
+            raise RuntimeError('Cloud-init ISO 생성 실패')
+
+        with patch.object(workflows, 'scvm_prepare', side_effect=deploy):
+            tasks.worker(state['job_id'], adapter())
+        failed = tasks.snapshot(state['job_id'])['steps'][0]
+        self.assertEqual((failed['phase'], failed['status']), ('cloudinit', 'failed'))
 
     def test_progress_is_readable_while_running_and_completion_is_recorded(self):
         state, _ = self.start()

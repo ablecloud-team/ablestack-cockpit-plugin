@@ -109,6 +109,7 @@ interface DeployStatusResponse {
 export interface DeployRunStepResult {
   name: string;
   status: string;
+    phase?: string;
   message: string;
   startedAt: string;
   finishedAt: string;
@@ -132,6 +133,7 @@ export interface DeployRunJob {
 interface DeployRunStepResultResponse {
   name?: string;
   status?: string;
+    phase?: string;
   message?: string;
   started_at?: string;
   finished_at?: string;
@@ -341,6 +343,7 @@ function mapDeployRunStep(step: DeployRunStepResultResponse): DeployRunStepResul
     return {
         name: normalizeString(step.name),
         status: normalizeString(step.status),
+        ...(step.phase ? { phase: normalizeString(step.phase) } : {}),
         message: normalizeString(step.message),
         startedAt: normalizeString(step.started_at),
         finishedAt: normalizeString(step.finished_at),

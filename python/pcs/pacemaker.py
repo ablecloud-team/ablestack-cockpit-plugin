@@ -16,6 +16,7 @@ import json
 import lxml
 
 from ablestack import *
+from sh import ErrorReturnCode, TimeoutException
 from sh import pcs
 from sh import systemctl
 from bs4 import BeautifulSoup
@@ -30,9 +31,10 @@ def parseArgs():
     parser = argparse.ArgumentParser(description='Pacemaker cluster for Cloud Center VM',
                                      epilog='copyrightⓒ 2021 All rights reserved by ABLECLOUD™')
 
-    parser.add_argument('action', choices=['config', 'create', 'enable', 'disable', 'move', 'cleanup', 'status', 'remove', 'destroy', 'stop','sync','ccvm-status'], help='choose one of the actions')
+    parser.add_argument('action', choices=['auth', 'config', 'create', 'enable', 'disable', 'move', 'cleanup', 'status', 'remove', 'destroy', 'stop','sync','ccvm-status'], help='choose one of the actions')
     parser.add_argument('--cluster', metavar='name', type=str, help='The name of the cluster to be created')
     parser.add_argument('--hosts', metavar='name', type=str, nargs='*', help='Hostnames to form a cluster')
+    parser.add_argument('--preauthenticated', action='store_true', help='Use the PCS host authentication established before cluster setup')
     parser.add_argument('--resource', metavar='name', type=str, help='The name of the resource to be created')
     parser.add_argument('--xml', metavar='name', type=str, help='Cloud Center VM\'s xml file PATH')
     parser.add_argument('--target', metavar='name', type=str, help='Target hostname to migrate Cloud Center VM')
@@ -54,14 +56,40 @@ class Pacemaker:
         self.target_host = None
         self.time = None
 
+    def authenticateHosts(self, *hostnames):
+        if not hostnames:
+            return 'PCS 인증을 확인할 호스트가 없습니다.'
+        for host in hostnames:
+            try:
+                pcs('host', 'auth', '-u', 'hacluster', '-p', 'password', host, _timeout=30)
+            except TimeoutException:
+                return f'{host} 호스트의 PCS 인증 요청 시간이 초과되었습니다.'
+            except ErrorReturnCode as error:
+                # Classify command output without exposing the command or its arguments.
+                detail = (error.stderr + error.stdout).decode('utf-8', 'replace').lower()
+                if any(message in detail for message in ('unable to authenticate', 'invalid credentials', 'access denied')):
+                    reason = 'hacluster 계정으로 인증하지 못했습니다.'
+                elif any(message in detail for message in ('unable to communicate', 'unable to connect', 'connection refused')):
+                    reason = 'pcsd 연결에 실패했습니다. TCP 2224 연결을 확인해 주세요.'
+                else:
+                    reason = 'PCS 인증 명령이 실패했습니다. 대상 호스트의 pcsd 로그를 확인해 주세요.'
+                return f'{host} 호스트의 {reason}'
+            except OSError:
+                return f'{host} 호스트의 PCS 인증 명령을 실행할 수 없습니다.'
+        return None
+
     # 함수명 : configCluster
     # 주요 기능 : pcs cluster 구성
-    def configCluster(self, cluster_name, *hostnames):
+    def configCluster(self, cluster_name, *hostnames, preauthenticated=False):
         self.cluster_name = cluster_name
         self.hostnames = hostnames
 
-        #pcs cluster 구성 command
-        pcs('host', 'auth', '-u', 'hacluster', '-p', 'password', *self.hostnames)
+        if not preauthenticated:
+            error = self.authenticateHosts(*self.hostnames)
+            if error:
+                ret = createReturn(code=500, val=error)
+                print(ret)
+                return ret
         pcs('cluster', 'setup', self.cluster_name, *self.hostnames)
         pcs('cluster', 'start', '--all')
         systemctl('enable', '--now', 'corosync.service')

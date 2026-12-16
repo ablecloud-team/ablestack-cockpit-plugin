@@ -229,6 +229,10 @@ class Reporter:
         self.state.update(values)
         save(self.folder / 'state.json', self.state)
 
+    def phase(self, name):
+        self.state['steps'][-1]['phase'] = name
+        self.update()
+
     def step(self, name, message, function):
         self.update(current_step=name, message=message)
         write_progress(self.folder / 'execution.log', message)

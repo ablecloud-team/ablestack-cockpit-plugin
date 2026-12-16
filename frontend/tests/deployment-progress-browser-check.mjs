@@ -40,7 +40,12 @@ const page=await browser.newPage({viewport:{width:1440,height:1100}});
 page.setDefaultTimeout(15000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 try {
-for(const kind of ['ablestack-hci','ablestack-vm','ablestack-standalone']){
+const scenarios=[
+  {kind:'ablestack-hci',failure:'cube2 호스트의 pcsd 서비스가 실행 중이 아닙니다 (inactive).'},
+  {kind:'ablestack-hci',failure:'cube3 호스트의 pcsd 연결에 실패했습니다. TCP 2224 연결을 확인해 주세요.'},
+  ...['ablestack-hci','ablestack-vm','ablestack-standalone'].map(kind=>({kind})),
+];
+for(const {kind,failure} of scenarios){
   await page.goto('about:blank');
   await page.goto(pathToFileURL(path.join(output,'index.html')).href+'?kind='+kind);
   const dialog=page.getByRole('dialog',{name:'클라우드센터 가상머신 배포 마법사',exact:true});
@@ -59,6 +64,18 @@ for(const kind of ['ablestack-hci','ablestack-vm','ablestack-standalone']){
   await setup.getByText('진행 중',{exact:true}).waitFor();
   await license.getByText('대기',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>window.__requests.some(request=>request.path==='/api/v1/cube/license/apply')),false,'guest registration waits for image transfer');
+  if(failure){
+    await page.evaluate(message=>{
+      const job=window.__jobs[window.__active];
+      Object.assign(job,{status:'failed',message,logs:['클라우드센터 고가용성 호스트를 확인합니다.']});
+    },failure);
+    await setup.getByText('실패',{exact:true}).waitFor();
+    await dialog.getByText('클라우드센터 가상머신 배포에 실패했습니다: '+failure).waitFor();
+    assert.equal(await license.getByText('대기',{exact:true}).count(),1);
+    assert.equal(await dialog.getByRole('progressbar',{name:'CCVM 이미지를 RBD로 변환'}).count(),0);
+    assert.equal(await page.evaluate(()=>window.__requests.some(request=>request.path==='/api/v1/cube/license/apply')),false);
+    continue;
+  }
   const storage=kind==='ablestack-hci'?'RBD':kind==='ablestack-vm'?'GFS2':'로컬 볼륨';
   await dialog.getByText(new RegExp('OS 이미지를 '+storage)).waitFor();
   const imageLabel={
@@ -123,6 +140,7 @@ for(const kind of ['ablestack-hci','ablestack-vm','ablestack-standalone']){
   console.log(kind+': image transfer, guest registration and license-only retry passed');
 }
 assert.deepEqual(errors,[]);
+console.log('HCI preflight failures show the affected host and reason without starting guest registration.');
 console.log('Screenshots: '+output);
 }catch(error){await page.screenshot({path:path.join(output,'failed.png'),fullPage:true}).catch(()=>{});console.error((await page.locator('body').innerText()).slice(-3500));console.error('Screenshots: '+output);throw error;
 }finally{await browser.close();}

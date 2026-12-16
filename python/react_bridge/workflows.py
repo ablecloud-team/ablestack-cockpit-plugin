@@ -265,7 +265,9 @@ def ccvm_lifecycle(a, action):
     return checked(a, 'pcs/main.py', [verb, '--resource', 'cloudcenter_res'], target=a.pcs_target())
 
 
-def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
+def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False, report_phase=None):
+    report_phase = report_phase or (lambda _name: None)
+    report_phase('initialize')
     profile = a.cluster()
     settings = a.props()
     configured = str(settings.get('bootstrap', {}).get('scvm', 'false')).lower() == 'true'
@@ -286,7 +288,9 @@ def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
     bonds_by_host = {target: passthrough_bonds(definition) for target, definition in definitions.items()
                      if definition.get('storage_traffic_network_type') == 'nic_passthrough_bonding'}
     reset_completion = configured and set(inventory.values()) == {MISSING}
-    for target, definition in definitions.items():
+    for index, (target, definition) in enumerate(definitions.items()):
+        if index:
+            report_phase('initialize')
         if target not in hosts(a):
             raise ValueError('클러스터에 등록되지 않은 호스트입니다.')
         disk_types = ('raid_passthrough', 'disk_passthrough', 'lun_passthrough')
@@ -314,12 +318,15 @@ def scvm_prepare(a, definitions, cloudinit_options=None, missing_only=False):
                 values = definition[key] if isinstance(definition[key], list) else [definition[key]]
                 args += ['--' + key.replace('_', '-'), *map(atom, values)]
         options = {} if missing_only else (cloudinit_options or {}).get(target, {})
+        report_phase('cloudinit')
         if target in bonds_by_host:
             cloudinit(a, 'scvm', options, target, storage_bonds=bonds_by_host[target])
         else:
             cloudinit(a, 'scvm', options, target)
+        report_phase('configure')
         result = checked(a, 'vm/create_scvm_xml.py', args, target)
         report_scvm_placement(a, result, target)
+        report_phase('deploy')
         if missing_only:
             checked(a, 'vm/setup_storage_vm.py', ['--missing-only'])
         else:
@@ -445,7 +452,7 @@ def deploy(a, payload, reporter):
             if name == 'scvm_prepare':
                 definitions = payload['scvm_by_host']
                 result = scvm_prepare(a, definitions, payload.get('scvm_cloudinit_by_host'),
-                                      missing_only=missing_only)
+                                      missing_only=missing_only, report_phase=reporter.phase)
                 guests = tuple(scvm_id(local_row(a, target)) for target in definitions)
                 for guest in guests:
                     wait_ready(a, guest)

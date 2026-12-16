@@ -749,8 +749,27 @@ export default function StorageVmDeployWizardModal({
 		};
 	}, [deployError, deployJobId, isDeployFinished]);
 
-	const deployStepStatus = (name: string) => deployJob?.steps.find((step) => step.name === name)?.status
-		|| (deployError ? "failed" : isDeployStarted ? "running" : "pending");
+  const deployPhases = [
+    { id: "initialize", label: missingOnly ? "현재 호스트의 VM 등록 여부 확인" : "스토리지센터 가상머신 초기화 작업" },
+    { id: "cloudinit", label: "Cloud-init ISO 파일 생성" },
+    { id: "configure", label: "스토리지센터 가상머신 구성" },
+    { id: "deploy", label: "스토리지센터 가상머신 배포" },
+  ];
+  const deployStep = deployJob?.steps.find((step) => step.name === "scvm_prepare");
+  const activeDeployPhase = Math.max(0, deployPhases.findIndex(({ id }) => id === deployStep?.phase));
+  const deployPhaseStatus = (index: number) => {
+    if (isDeployFinished || deployStep?.status === "succeeded" || index < activeDeployPhase) return "succeeded";
+    if (index > activeDeployPhase) return "pending";
+    if (deployError || deployStep?.status === "failed" || deployStep?.status === "cancelled") return "failed";
+    return deployStep?.status === "running" ? "running" : "pending";
+  };
+  const deploySummary = isDeployFinished || deployStep?.status === "succeeded"
+    ? "스토리지센터 가상머신 배포를 완료했습니다."
+    : deployError || deployStep?.status === "failed" || deployStep?.status === "cancelled"
+      ? `스토리지센터 가상머신 배포가 ${activeDeployPhase + 1}단계에서 중단되었습니다.`
+      : deployStep?.status === "running"
+        ? `스토리지센터 가상머신을 배포 중입니다. 전체 ${deployPhases.length}단계 중 ${activeDeployPhase + 1}단계 진행 중입니다.`
+        : "스토리지센터 가상머신 배포를 준비하고 있습니다.";
 
   const wizardFooter = (
     activeStep: any,
@@ -1409,31 +1428,17 @@ export default function StorageVmDeployWizardModal({
           <div className="ct-storage-vm-wizard__content">
             <TaskProgress />
             <Content>
-              <Content component="p">
-                스토리지센터 가상머신을 배포 중입니다. 전체 4단계 중 4단계 진행 중입니다.
-              </Content>
+              <Content component="p">{deploySummary}</Content>
             </Content>
-	            <div className="ct-storage-vm-wizard__status-list">
-			  <div className={wizardStatusRowClass(deployStepStatus("scvm_prepare"))}>
-				<WizardStepStatusLabel status={deployStepStatus("scvm_prepare")} />
-				<span className="ct-wizard-status-row__text">{missingOnly ? "현재 호스트의 VM 등록 여부 확인" : "스토리지센터 가상머신 초기화 작업"}</span>
-              </div>
-			  <div className={wizardStatusRowClass(deployStepStatus("scvm_prepare"))}>
-				<WizardStepStatusLabel status={deployStepStatus("scvm_prepare")} />
-                <span className="ct-wizard-status-row__text">cloudinit iso 파일 생성</span>
-              </div>
-			  <div className={wizardStatusRowClass(deployStepStatus("scvm_prepare"))}>
-				<WizardStepStatusLabel status={deployStepStatus("scvm_prepare")} />
-                <span className="ct-wizard-status-row__text">스토리지센터 가상머신 구성</span>
-			  </div>
-			  <div className={wizardStatusRowClass(deployStepStatus("scvm_prepare"))}>
-				<WizardStepStatusLabel
-				  status={deployStepStatus("scvm_prepare")}
-				  ariaLabel="스토리지센터 가상머신 배포 진행 중"
-				/>
-				<span className="ct-wizard-status-row__text">스토리지센터 가상머신 배포</span>
-			  </div>
-			</div>
+            <div className="ct-storage-vm-wizard__status-list">
+              {deployPhases.map(({ id, label }, index) => {
+                const status = deployPhaseStatus(index);
+                return <div key={id} className={wizardStatusRowClass(status)}>
+                  <WizardStepStatusLabel status={status} ariaLabel={`${label} 진행 중`} />
+                  <span className="ct-wizard-status-row__text">{label}</span>
+                </div>;
+              })}
+            </div>
 			{deployError && <Alert isInline variant="danger" title="SCVM 배포 실패">{deployError}</Alert>}
           </div>
         </WizardStep>
