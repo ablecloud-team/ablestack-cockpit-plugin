@@ -1650,6 +1650,14 @@
   border-radius: 7px;
 }
 
+.ct-status-card__host-table--scrollable {
+  box-sizing: border-box;
+  max-block-size: var(--ct-host-node-table-height);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+
 .ct-status-card__host-roles {
   display: flex;
   flex-wrap: wrap;

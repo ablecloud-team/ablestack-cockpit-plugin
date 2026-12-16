@@ -53,6 +53,7 @@ let browser;
 try {
   console.log('Launching Chrome for the local React page');
   browser = await chromium.launch({ headless: true,
+    ignoreDefaultArgs: ['--hide-scrollbars'],
     timeout: 20000,
     executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' });
   for (const [product, expectedCards] of [['hci', 4], ['filesystem', 6], ['ablestack-vm', 4], ['standalone', 1], ['scvm', 1]]) {
@@ -341,6 +342,88 @@ try {
           assert.equal(await hostDetails.getByRole('table', {name: '호스트 펜싱 장치', exact: true}).count(), 0);
         }
         await detailsToggle.click();
+
+        if (product === 'hci') {
+          const endpoint = '/api/v1/cube/infrastructure/status';
+          const initial = responses[endpoint];
+          const fixtureNodes = Array.from({length: 10}, (_, index) => ({
+            name: `ablecube${index + 1}`, hostname: `ablecube${index + 1}`,
+            ip: `100.100.12.${index + 1}`, online: true,
+          }));
+          const setNodeCount = async (count) => {
+            const selected = fixtureNodes.slice(0, count);
+            const val = {...initial.val, nodes: selected, online_nodes: selected.map(({name}) => name)};
+            await page.evaluate(({endpoint, val}) => { window.__responses[endpoint] = {code: 200, val}; }, {endpoint, val});
+            await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+            await hostSummary.getByText(`${count} / ${count}`, {exact: true}).waitFor();
+          };
+          const viewport = page.viewportSize();
+          await page.setViewportSize({width: 2234, height: 1050});
+          const nodeTableContainer = nodes.locator('..');
+          const waitForBottom = () => page.waitForFunction(() => {
+            const element = document.querySelector('.ct-status-card__host-table--scrollable');
+            return element.scrollHeight - element.clientHeight - element.scrollTop <= 1;
+          });
+          const readWindow = () => nodeTableContainer.evaluate(element => {
+            const table = element.querySelector('table');
+            const header = table.tHead.getBoundingClientRect();
+            const bottom = element.getBoundingClientRect().top + element.clientTop + element.clientHeight;
+            const fullyVisibleRows = Array.from(table.tBodies[0].rows).filter(row => {
+              const rect = row.getBoundingClientRect();
+              return rect.top >= header.bottom - 1 && rect.bottom <= bottom + 1;
+            });
+            const card = element.closest('.ct-status-card');
+            return {
+              visible: fullyVisibleRows.map(row => row.cells[0].textContent),
+              scroll: element.scrollHeight - element.clientHeight,
+              header: header.top,
+              details: card.querySelector('.ct-status-card__host-details').getBoundingClientRect().top,
+              footer: card.querySelector('.ct-status-card__footer').getBoundingClientRect().top,
+            };
+          });
+
+          await setNodeCount(5);
+          const fiveNodes = await readWindow();
+          assert.equal(fiveNodes.visible.length, 5);
+          assert.equal(fiveNodes.scroll, 0);
+          for (const count of [6, 10]) {
+            await setNodeCount(count);
+            await nodeTableContainer.hover();
+            const top = await readWindow();
+            assert.deepEqual(top.visible, fixtureNodes.slice(0, 5).map(({name}) => name));
+            assert.ok(top.scroll > 0);
+            await page.mouse.wheel(0, 1000);
+            await waitForBottom();
+            const end = await readWindow();
+            assert.equal(end.visible.at(-1), `ablecube${count}`);
+            assert.ok(Math.abs(end.header - top.header) <= 1);
+            assert.equal(end.details, top.details);
+            assert.equal(end.footer, top.footer);
+          }
+
+          await page.setViewportSize({width: 430, height: 900});
+          await nodeTableContainer.evaluate(element => { element.scrollTop = 0; });
+          await nodes.getByRole('columnheader', {name: '호스트명'}).waitFor();
+          await nodeTableContainer.focus();
+          await page.keyboard.press('End');
+          await waitForBottom();
+          assert.equal((await readWindow()).visible.at(-1), 'ablecube10');
+
+          await page.setViewportSize({width: 2234, height: 1050});
+          await detailsToggle.click();
+          await page.evaluate(() => document.documentElement.classList.add('pf-v6-theme-dark'));
+          await nodeTableContainer.evaluate(element => { element.scrollTop = 0; });
+          await hostCard.screenshot({path: path.join(captures, 'host-nodes-scroll-top.png')});
+          await nodeTableContainer.evaluate(element => { element.scrollTop = element.scrollHeight; });
+          await hostCard.screenshot({path: path.join(captures, 'host-nodes-scroll-bottom.png')});
+          await page.evaluate(() => document.documentElement.classList.remove('pf-v6-theme-dark'));
+
+          await page.evaluate(({endpoint, initial}) => { window.__responses[endpoint] = initial; }, {endpoint, initial});
+          await page.setViewportSize(viewport);
+          await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+          await hostSummary.getByText('3 / 3', {exact: true}).waitFor();
+          await ensureOverviewOpen();
+        }
 
         await hostCard.getByRole('button', {name: '카드 메뉴 열기'}).click();
         const hostMenu = page.locator('.ct-status-card__dropdown').filter({hasText: '클라우드센터 클러스터 클린업'});

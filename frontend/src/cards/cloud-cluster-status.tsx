@@ -33,6 +33,8 @@ import {
 } from "./status-card-layout";
 import "./status-card.scss";
 
+const VISIBLE_NODE_ROWS = 5;
+
 type CloudClusterConfirmAction =
   | "start"
   | "stop"
@@ -115,6 +117,29 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
   const migrationNodes = data.onlineNodes.filter((node) => node !== data.executionNode);
   const currentConfirmAction = confirmAction ? CLOUD_CLUSTER_ACTIONS[confirmAction] : null;
   const hostnames = new Map(data.nodes.map(node => [node.name, node.hostname]));
+  const nodeTableContainer = React.useRef<HTMLDivElement>(null);
+  const scrollableNodes = data.nodes.length > VISIBLE_NODE_ROWS;
+
+  React.useLayoutEffect(() => {
+    const container = nodeTableContainer.current;
+    if (!scrollableNodes || !container) return;
+
+    const table = container.querySelector("table");
+    if (!table?.tHead) return;
+    const header = table.tHead;
+    const rows = Array.from(table.tBodies[0].rows).slice(0, VISIBLE_NODE_ROWS);
+    const updateHeight = () => {
+      const rowsHeight = rows.reduce((height, row) => height + row.getBoundingClientRect().height, 0);
+      const containerEdges = container.offsetHeight - container.clientHeight;
+      const height = Math.ceil(header.getBoundingClientRect().height + rowsHeight + containerEdges);
+      container.style.setProperty("--ct-host-node-table-height", `${height}px`);
+    };
+
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    [header, ...rows].forEach(element => observer.observe(element));
+    return () => observer.disconnect();
+  }, [data.nodes, scrollableNodes]);
 
   React.useEffect(() => {
     onReadyChange?.(isClusterReady);
@@ -287,11 +312,23 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
           </InfoItem>
         </InfoGrid>
 
-        <section aria-labelledby="ct-host-cluster-nodes-heading">
+        <section aria-labelledby={scrollableNodes ? undefined : "ct-host-cluster-nodes-heading"}>
           <h3 id="ct-host-cluster-nodes-heading" className="ct-status-card__host-subheading">노드 구성</h3>
           {data.nodes.length ? (
-            <div className="ct-status-card__host-table">
-              <Table role="table" aria-labelledby="ct-host-cluster-nodes-heading" variant="compact">
+            <div
+              ref={nodeTableContainer}
+              className={scrollableNodes ? "ct-status-card__host-table ct-status-card__host-table--scrollable" : "ct-status-card__host-table"}
+              tabIndex={scrollableNodes ? 0 : undefined}
+              role={scrollableNodes ? "region" : undefined}
+              aria-labelledby={scrollableNodes ? "ct-host-cluster-nodes-heading" : undefined}
+            >
+              <Table
+                role="table"
+                aria-labelledby="ct-host-cluster-nodes-heading"
+                variant="compact"
+                isStickyHeader={scrollableNodes}
+                gridBreakPoint={scrollableNodes ? "" : undefined}
+              >
                 <Thead>
                   <Tr><Th>호스트명</Th><Th>클러스터 IP</Th><Th>상태</Th><Th>역할</Th></Tr>
                 </Thead>
