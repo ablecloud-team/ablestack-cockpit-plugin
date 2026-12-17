@@ -57,7 +57,7 @@ export interface StorageVmDiskInventory {
 }
 
 type RecordValue = Record<string, unknown>;
-type DiskInventoryAction = "list" | "gfs" | "rbd" | "detail";
+type DiskInventoryAction = "list" | "gfs" | "rbd" | "detail" | "external-gfs";
 
 function isRecord(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -244,11 +244,11 @@ export async function fetchDiskInventory(action: DiskInventoryAction = "list"): 
   const inventory = unwrapApiValue(raw);
   const record = isRecord(inventory) ? inventory : {};
   const rawDevices = readRecordArray(record, "blockdevices");
-  const sourceDevices = action === "gfs" || action === "detail"
+  const sourceDevices = action === "gfs" || action === "detail" || action === "external-gfs"
     ? rawDevices
     : flattenDisks(rawDevices);
   const devices = sourceDevices
-    .map((device) => diskOption(device, action === "gfs"))
+    .map((device) => diskOption(device, action === "gfs" || action === "external-gfs"))
     .filter((disk) => disk.value);
   const seen = new Set<string>();
 

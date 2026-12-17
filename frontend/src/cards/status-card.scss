@@ -439,6 +439,66 @@
   grid-column: 1 / -1;
 }
 
+.ct-storage-status-option {
+  position: relative;
+
+  .ct-storage-status-option__button {
+    inline-size: 100%;
+    block-size: 100%;
+    padding-inline-end: 2rem;
+  }
+
+  .ct-health-detail-button {
+    position: absolute;
+    inset-inline-end: 6px;
+    inset-block-end: 7px;
+  }
+}
+
+.ct-storage-status-option__button {
+  text-align: start;
+  cursor: pointer;
+
+  &[aria-pressed="true"] {
+    box-shadow: inset 0 0 0 1px var(--pf-t--global--border--color--brand--default);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--pf-t--global--border--color--brand--default);
+    outline-offset: 1px;
+  }
+}
+
+.ct-storage-status-panels {
+  position: relative;
+  flex: 1;
+}
+
+.ct-storage-status-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+
+  &[aria-hidden="true"] {
+    visibility: hidden;
+  }
+}
+
+.ct-storage-status-panel--gfs {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+
+  &[hidden] {
+    display: none;
+  }
+
+  > * {
+    flex-shrink: 0;
+  }
+}
+
 .ct-status-card__info-label {
   color: #94a3b8;
   font-size: .8125rem;

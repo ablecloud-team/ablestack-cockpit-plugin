@@ -200,21 +200,29 @@ def verify_fences(root, names, config):
     return failures
 
 
-def configure_fencing(a, nodes, devices):
+def configure_fencing(a, nodes, devices, prepare_lvm=None):
     devices = fence_inputs(nodes, devices)
     _, names = wait_for_cluster(a, nodes)
     config = cib(a)
     resources = {item.get('id'): item for item in config.findall('./resources//primitive')}
+    if prepare_lvm is not None:
+        # Validate every BMC before enabling fencing in a running HCI cluster.
+        for name in names:
+            emit(a, f'{name} 호스트의 IPMI 전원 상태를 조회합니다.')
+            for peer in (other for other in nodes if other != name):
+                verify_ipmi(a, name, peer, *devices[name])
     for name, node in names.items():
         ip, port, login, password = devices[name]
         peer = next((other for other in nodes if other != name), name)
-        emit(a, f'{name} 호스트의 IPMI 전원 상태를 조회합니다.')
-        verify_ipmi(a, name, peer, ip, port, login, password)
+        if prepare_lvm is None:
+            emit(a, f'{name} 호스트의 IPMI 전원 상태를 조회합니다.')
+            verify_ipmi(a, name, peer, ip, port, login, password)
 
         fence = 'fence-' + name
         values = {'ip': ip, 'ipport': port, 'username': login, 'password': password, 'lanplus': '1',
-                  'method': 'onoff', 'delay': '10', 'pcmk_host_list': node,
-                  'pcmk_off_action': 'off', 'pcmk_reboot_action': 'off'}
+                  'method': 'onoff', 'delay': '10', 'pcmk_host_list': node}
+        if prepare_lvm is None:
+            values.update(pcmk_off_action='off', pcmk_reboot_action='off')
         fields = [f'{key}={value}' for key, value in values.items()]
         resource = resources.get(fence)
         if resource is None:
@@ -232,11 +240,23 @@ def configure_fencing(a, nodes, devices):
             run_checked(a, ['pcs', 'constraint', 'location', 'add', fence + '-avoid-self', fence, node, '-INFINITY'],
                         f'{name} 호스트의 펜싱 실행 노드 제약을 설정하지 못했습니다.', timeout=30)
 
-    run_checked(a, ['pcs', 'property', 'set', 'stonith-enabled=true', 'stonith-action=off', 'no-quorum-policy=freeze'],
+    policy = ['stonith-enabled=true']
+    if prepare_lvm is None:
+        policy.append('stonith-action=off')
+    policy.append('no-quorum-policy=freeze')
+    run_checked(a, ['pcs', 'property', 'set', *policy],
                 'Pacemaker 펜싱 및 GFS2 쿼럼 정책을 적용하지 못했습니다.', timeout=30)
     config = cib(a)
     wait_for_storage(a, nodes, config)
-    checked(a, 'gfs/gfs_manage.py', ['--modify-lvm-conf', '--list-ip', ' '.join(nodes)])
+    if prepare_lvm is None:
+        checked(a, 'gfs/gfs_manage.py', ['--modify-lvm-conf', '--list-ip', ' '.join(nodes)])
+    else:
+        prepare_lvm()
+    ensure_locking(a, config)
+    return {'code': 200}
+
+
+def ensure_locking(a, config):
     locking = config.find("./resources/clone[@id='glue-locking-clone']")
     group = config.find(".//group[@id='glue-locking']")
     existing = {item.get('id') for item in group.findall('./primitive')} if group is not None else set()
@@ -248,7 +268,6 @@ def configure_fencing(a, nodes, devices):
     if locking is None:
         run_checked(a, ['pcs', 'resource', 'clone', 'glue-locking', 'interleave=true'],
                     '공유 스토리지 잠금 복제 리소스를 생성하지 못했습니다.', timeout=30)
-    return {'code': 200}
 
 
 def wait_for_storage(a, nodes, config, *, check_locking=False, seconds=75):

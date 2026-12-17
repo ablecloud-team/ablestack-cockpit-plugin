@@ -29,6 +29,7 @@ import ValidationErrorModal from "../components/common/ValidationErrorModal";
 import WizardStepStatusLabel, { wizardStatusRowClass } from "../components/common/WizardStepStatus";
 import { fetchClusterConfigProfile } from "../services/api/cluster-config";
 import {
+  addHciGfsStorage,
   configureGfsStonith,
   createGfsStorage,
   initGfsPcsCluster,
@@ -63,7 +64,7 @@ interface MonitoringHostIpmi {
 }
 
 interface GfsStorageConfigureWizardModalProps {
-  diskInventoryAction?: 'gfs' | 'rbd';
+  diskInventoryAction?: 'gfs' | 'rbd' | 'external-gfs';
   isOpen: boolean;
   onClose: () => void;
   onCompleted?: () => void;
@@ -75,6 +76,7 @@ export default function GfsStorageConfigureWizardModal({
   onClose,
   onCompleted,
 }: GfsStorageConfigureWizardModalProps) {
+  const hciAddon = diskInventoryAction === "external-gfs";
   const [externalSyncMode, setExternalSyncMode] = React.useState<ExternalSyncMode>("duplication");
   const [selectedDisks, setSelectedDisks] = React.useState<string[]>([]);
   const [ipmiMode, setIpmiMode] = React.useState<IpmiMode>("common");
@@ -102,6 +104,7 @@ export default function GfsStorageConfigureWizardModal({
   const [externalSyncResult, setExternalSyncResult] = React.useState<MultipathSyncResult | null>(null);
   const [deployPhase, setDeployPhase] = React.useState<DeployPhase>("idle");
   const [deployMessage, setDeployMessage] = React.useState("");
+  const [mountPoint, setMountPoint] = React.useState("");
   const [deploySteps, setDeploySteps] = React.useState<Record<DeployStepId, DeployStepStatus>>({
     pcs: "pending",
     stonith: "pending",
@@ -135,6 +138,7 @@ export default function GfsStorageConfigureWizardModal({
     setExternalSyncResult(null);
     setDeployPhase("idle");
     setDeployMessage("");
+    setMountPoint("");
     setDeploySteps({ pcs: "pending", stonith: "pending", gfs: "pending", alert: "pending", profile: "pending" });
     setDisableNav(false);
   }, []);
@@ -145,6 +149,7 @@ export default function GfsStorageConfigureWizardModal({
   };
 
   const requestClose = () => {
+    if (hciAddon && deployPhase === "running") return;
     if (deployPhase === "done") {
       handleClose();
       return;
@@ -316,9 +321,16 @@ export default function GfsStorageConfigureWizardModal({
     setExternalSyncResult(null);
 
     try {
-      const result = await runMultipathSync(externalSyncAction);
+      const result = await runMultipathSync(externalSyncAction, hciAddon);
 
       setExternalSyncResult(result);
+      if (hciAddon) {
+        const options = await fetchDiskInventory(diskInventoryAction);
+        setGfsDiskOptions(options);
+        setSelectedDisks((current) => current.filter((id) => options.some((disk) => disk.value === id && !disk.inUse)));
+        setDiskLoadState("success");
+        setDiskLoadError("");
+      }
       setExternalSyncCompleted(true);
       setExternalSyncPhase("success");
       setExternalSyncMessage(`${actionLabel}이 완료되었습니다. 다음 단계로 진행할 수 있습니다.`);
@@ -350,10 +362,21 @@ export default function GfsStorageConfigureWizardModal({
   }));
 
   const executeDeploy = async () => {
-    setDeployMessage(isVmCluster ? "Pacemaker 클러스터를 준비하고 있습니다." : "GFS PCS 초기화를 시작하고 있습니다.");
+    setDeployMessage(hciAddon ? "기존 Pacemaker에 외부 GFS2 스토리지를 추가하고 있습니다."
+      : isVmCluster ? "Pacemaker 클러스터를 준비하고 있습니다." : "GFS PCS 초기화를 시작하고 있습니다.");
     setDeploySteps({ pcs: "running", stonith: "pending", gfs: "pending", alert: "pending", profile: "pending" });
 
     try {
+      if (hciAddon) {
+        const result = await addHciGfsStorage(selectedDisks, stonithDevices());
+        const storage = result.val as { mount_point?: string } | undefined;
+        setMountPoint(storage?.mount_point ?? "");
+        setDeployPhase("done");
+        setDisableNav(false);
+        setDeployMessage("외부 GFS2 스토리지를 모든 호스트에 마운트했습니다.");
+        onCompleted?.();
+        return;
+      }
       await initGfsPcsCluster(selectedDisks);
       setDeployStep("pcs", "succeeded");
       setDeployStep("stonith", "running");
@@ -496,7 +519,7 @@ export default function GfsStorageConfigureWizardModal({
         isOpen={isOpen}
         // onClose={handleClose}
         variant="large"
-        aria-label="GFS 스토리지 구성 마법사"
+        aria-label={hciAddon ? "외부 GFS2 스토리지 추가 마법사" : "GFS 스토리지 구성 마법사"}
         className="ct-gfs-storage-wizard__modal"
       >
         <Wizard
@@ -524,7 +547,7 @@ export default function GfsStorageConfigureWizardModal({
             <div className="ct-gfs-storage-wizard__header">
               <div>
                 <Title headingLevel="h1" size="2xl" className="ct-gfs-storage-wizard__title">
-                  GFS 스토리지 구성 마법사
+                  {hciAddon ? "외부 GFS2 스토리지 추가 마법사" : "GFS 스토리지 구성 마법사"}
                 </Title>
                 <Content className="ct-gfs-storage-wizard__subtitle">
                   <Content component="p">
@@ -546,6 +569,7 @@ export default function GfsStorageConfigureWizardModal({
           <WizardStep name="개요" id="gfs-overview">
             <div className="ct-gfs-storage-wizard__content">
               <Content>
+                {hciAddon && <Content component="p">기존 HCI 호스트 클러스터에 공유 LUN을 GFS2로 추가합니다.</Content>}
                 <Content component="p">
                   GFS 스토리지 구성 마법사는 클러스터 환경에서 GFS 스토리지를 모든 호스트에 일관되게 구성하고, 운영에 필요한
                   설정을 자동으로 적용하는 도구입니다. GFS 스토리지를 배포하기 위해서는 다음의 정보가 필요합니다.
@@ -1018,11 +1042,11 @@ export default function GfsStorageConfigureWizardModal({
             <div className="ct-gfs-storage-wizard__content">
             <TaskProgress />
               <Content component="p" className="ct-gfs-storage-wizard__deploy-title">
-                {isVmCluster
+                {hciAddon ? "기존 Pacemaker와 IPMI 펜싱을 확인하고, 선택한 공유 LUN에 GFS2를 구성합니다." : isVmCluster
                   ? "Pacemaker 클러스터와 호스트별 IPMI 펜싱 상태를 확인한 뒤 GFS2를 구성합니다."
                   : "모든 호스트를 대상으로 PCS 클러스터를 초기화하고, IPMI 기반 STONITH와 GFS 디스크 리소스를 구성합니다."}
               </Content>
-              <div className="ct-gfs-storage-wizard__status-list">
+              {!hciAddon && <div className="ct-gfs-storage-wizard__status-list">
                 <div className={wizardStatusRowClass(deploySteps.pcs)}>
                   <WizardStepStatusLabel status={deploySteps.pcs} ariaLabel="PCS 클러스터 초기화 진행 중" />
                   <span className="ct-wizard-status-row__text">
@@ -1047,7 +1071,7 @@ export default function GfsStorageConfigureWizardModal({
                   <WizardStepStatusLabel status={deploySteps.profile} ariaLabel="전체 호스트 GFS 설정 적용 진행 중" />
                   <span className="ct-wizard-status-row__text">전체 호스트 GFS 설정 적용</span>
                 </div>
-              </div>
+              </div>}
               {deployMessage && (
                 <Alert
                   isInline
@@ -1076,8 +1100,8 @@ export default function GfsStorageConfigureWizardModal({
                 확인 명령어: <code>pcs status</code>
               </Content>
               <Content component="p" className="ct-gfs-storage-wizard__section">
-                확인 결과 이상이 없다면, 클라우드센터 VM 배포를 진행해 주세요. 마법사를 종료하려면 화면 상단의 닫기 버튼을
-                클릭하십시오.
+                {hciAddon ? <>GFS2 마운트 경로 <code>{mountPoint}</code></>
+                  : "확인 결과 이상이 없다면, 클라우드센터 VM 배포를 진행해 주세요. 마법사를 종료하려면 닫기 버튼을 클릭하십시오."}
               </Content>
             </div>
           </WizardStep>
@@ -1092,7 +1116,9 @@ export default function GfsStorageConfigureWizardModal({
       >
         <ModalHeader title="GFS 스토리지 구성 진행" />
         <ModalBody>
-          <Content component="p">GFS 스토리지 구성을 진행하시겠습니까?</Content>
+          <Content component="p">{hciAddon
+            ? "기존 호스트 클러스터에 필요한 IPMI 펜싱을 설정하고, 선택한 공유 LUN을 초기화해 GFS2를 추가합니다."
+            : "GFS 스토리지 구성을 진행하시겠습니까?"}</Content>
         </ModalBody>
         <ModalFooter>
           <Button variant="primary" onClick={startDeploy}>

@@ -288,6 +288,10 @@ def dispatch(a, request, reporter=None):
         return result
     if path == 'disk':
         source = query.get('action', ['list'])[0]
+        if source == 'external-gfs':
+            from hci_gfs import LUN_TOOL, members
+            members(a)
+            return checked(a, LUN_TOOL, ['inventory'], timeout=90)
         return a.tool('disk/disk_action.py', [{'gfs': 'gfs-list', 'detail': 'gfs-list', 'rbd': 'hci-shared-file-list'}.get(source, 'list')])
     if path == 'disk/initialize':
         if method == 'GET':
@@ -432,9 +436,15 @@ def dispatch(a, request, reporter=None):
                 args += ['--' + key.replace('_', '-'), atom(body[key])]
         return checked(a, 'rbd/rbd_manage.py', args)
     if path == 'multipath/sync':
-        run(a, '외부 스토리지 연결 정보 동기화' if action == 'sync' else '외부 스토리지 디스크 재검색',
-            lambda: a.command(['bash', str(a.ROOT / 'shell/host/multipath_sync.sh'),
-                               choice(action, ('sync', 'rescan'))], timeout=900))
+        mode = choice(action, ('sync', 'rescan'))
+        if body.get('hci_gfs') is True:
+            from hci_gfs import LUN_TOOL, members
+            for host in members(a):
+                run(a, f'{host} 외부 스토리지 디스크 검색',
+                    lambda: checked(a, LUN_TOOL, [mode], target=host, timeout=90))
+        else:
+            run(a, '외부 스토리지 연결 정보 동기화' if action == 'sync' else '외부 스토리지 디스크 재검색',
+                lambda: a.command(['bash', str(a.ROOT / 'shell/host/multipath_sync.sh'), mode], timeout=900))
         return {'code': 200, 'action': action, 'message': '외부 스토리지 작업이 완료되었습니다.', 'results': []}
     if path == 'auto-shutdown':
         return checked(a, 'host/auto-shutdown.py', [choice(action, ('check_mount', 'stop_scvms', 'shutdown_hosts'))])
@@ -526,6 +536,9 @@ def dispatch(a, request, reporter=None):
 
 def storage_action(a, path, body):
     action = body.get('action', 'list-hba-wwn' if path == 'hba/manage' else '')
+    if path == 'gfs/manage' and action == 'add-hci-gfs':
+        from hci_gfs import add
+        return run(a, 'HCI 외부 GFS2 스토리지 추가', lambda: add(a, body))
     gfs_actions = {'init-pcs-cluster', 'create-gfs', 'configure-stonith', 'check-ipmi', 'set-alert',
                    'check-host', 'check-stonith', 'remove-host', 'create-ccvm-cluster'}
     clvm_actions = {'list-hba-wwn', 'list-clvm', 'create-clvm', 'delete-clvm', 'delete-gfs', 'extend', 'add-extend', 'rescan', 'scan', 'list-gfs'}

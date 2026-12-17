@@ -188,6 +188,57 @@ try {
       const items = [...card.querySelectorAll('.ct-status-card__info-grid > .ct-status-card__info-item')];
       return items.length > 0 && items.every((item) => getComputedStyle(item).borderTopWidth === '1px');
     })), 'each status card groups information into bordered boxes');
+    if (product === 'hci') {
+      const overview = page.locator('.ct-deploy-details');
+      if (!await overview.evaluate(node => node.open)) await overview.locator('summary').click();
+      await overview.getByRole('button',{name:'관리 도구',exact:true}).click();
+      await page.getByRole('menuitem',{name:'외부 GFS2 스토리지 추가',exact:true}).click();
+      await page.getByRole('dialog',{name:'외부 GFS2 스토리지 추가 마법사',exact:true}).waitFor();
+      await page.reload();
+      await page.waitForFunction(count => document.querySelectorAll('.ct-status-card').length === count, expectedCards);
+
+      const storageCard = page.locator('.ct-status-card').filter({hasText:'스토리지센터 클러스터 상태'});
+      await storageCard.getByText('풀별 용량', {exact:true}).waitFor();
+      const singleHeight = (await storageCard.boundingBox()).height;
+      await page.evaluate(() => {
+        const responses = window.__responses;
+        responses['/api/v1/cube/deploy/status'].data.raw.gfs_configure = 'true';
+        const gfs = responses['/api/v1/cube/gfs/resource/status'].val;
+        gfs.nodes_info = ['ablecube1','ablecube2','ablecube3'].map(name => ({name, online:'true'}));
+        gfs.resources.gfs_mount_resources = gfs.resources.gfs_mount_resources.filter(row => row.node_name !== 'ablecube3');
+        const disks = responses['/api/v1/cube/gfs/disk/status'].val.blockdevices;
+        disks.push(...Array.from({length:8}, (_,index) => ({...disks[0], mountpoint:`/mnt/fixture-gfs-${index + 3}`})));
+      });
+      await page.getByRole('button',{name:'상태 새로고침',exact:true}).click();
+      const hci = storageCard.getByRole('button',{name:/HCI 스토리지.*정상/});
+      const gfs = storageCard.getByRole('button',{name:/VM 스토리지.*경고/});
+      await hci.waitFor();
+      await gfs.waitFor();
+      if (!await overview.evaluate(node => node.open)) await overview.locator('summary').click();
+      await overview.getByText('ABLESTACK-HCI + ABLESTACK-VM',{exact:true}).waitFor();
+      assert.equal(await page.locator('.ct-status-card').count(), expectedCards);
+      const hciHeight = (await storageCard.boundingBox()).height;
+      assert.ok(Math.abs(singleHeight - hciHeight) < 2, 'hybrid summary preserves the HCI card height');
+      await gfs.click();
+      const gfsRegion = storageCard.getByRole('region',{name:'VM 스토리지 상세'});
+      await gfsRegion.getByRole('button',{name:'/mnt/glue-gfs-1',exact:true}).waitFor();
+      assert.equal(await gfsRegion.locator('.ct-status-card__info-item').filter({hasText:'GFS2 마운트 장치 상태'})
+        .getByText('경고',{exact:true}).count(), 1);
+      assert.equal(await gfsRegion.getByText('10개',{exact:true}).count(),1);
+      assert.equal(await hci.getAttribute('aria-pressed'),'false');
+      assert.equal(await gfs.getAttribute('aria-pressed'),'true');
+      assert.equal(await storageCard.getByText('풀별 용량',{exact:true}).isVisible(),false);
+      assert.ok(await gfsRegion.evaluate(node => node.scrollHeight > node.clientHeight));
+      assert.equal((await storageCard.boundingBox()).height, hciHeight, 'switching views does not resize the card');
+      await gfsRegion.getByRole('button',{name:'/mnt/glue-gfs-1',exact:true}).click();
+      await page.getByRole('dialog',{name:'GFS 디스크 정보',exact:true}).waitFor();
+      await page.keyboard.press('Escape');
+      await hci.click();
+      await storageCard.getByText('풀별 용량',{exact:true}).waitFor();
+      console.log('hci: hybrid product type and independent Glue/GFS2 health with fixed card size passed');
+      await page.reload();
+      await page.waitForFunction(count => document.querySelectorAll('.ct-status-card').length === count, expectedCards);
+    }
     if (supportsExistingCenter) {
       const url = 'https://mold.example.test:18443';
       await page.evaluate((vm) => {
@@ -322,7 +373,9 @@ try {
       const shutdown = managementMenu.getByRole('menuitem', {name: '전체 시스템 자동 종료', exact: true});
       const removeHost = managementMenu.getByRole('menuitem', {name: 'Cube 호스트 제거', exact: true});
       assert.deepEqual(await managementMenu.getByRole('heading').allTextContents(), [
-        '설정·라이선스', '보안', '업데이트', '모니터링',
+        '설정·라이선스', '보안', '업데이트',
+        ...(product === 'hci' ? ['스토리지'] : []),
+        '모니터링',
         ...(hasSystemManagement ? ['시스템 관리'] : []),
       ]);
       assert.equal(await glueUpdate.count(), hasSystemManagement ? 1 : 0);

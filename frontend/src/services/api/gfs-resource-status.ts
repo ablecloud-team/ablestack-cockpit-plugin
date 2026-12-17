@@ -1,6 +1,7 @@
 import { requestCubeApi } from "./client";
 
 export interface GfsResourceStatusData {
+  clusterStatus: string;
   fenceDeviceStatus: string;
   fenceDeviceDetail: string;
   lockDeviceStatus: string;
@@ -25,6 +26,7 @@ interface GfsResourceItem {
 interface GfsResourceStatusResponse {
   code?: number;
   val?: {
+    nodes_info?: Array<{ name?: string; online?: string }>;
     resources?: {
       fence_resources?: GfsResourceItem[];
       glue_locking_resources?: GfsResourceItem[];
@@ -36,6 +38,7 @@ interface GfsResourceStatusResponse {
 }
 
 export const GFS_RESOURCE_STATUS_FALLBACK: GfsResourceStatusData = {
+  clusterStatus: "",
   fenceDeviceStatus: "HEALTH_ERR",
   fenceDeviceDetail: "N/A",
   lockDeviceStatus: "HEALTH_ERR",
@@ -137,17 +140,31 @@ function mapGfsResourceStatus(
   const gfsResources = val.resources?.gfs_mount_resources
     ?? val.resources?.glue_gfs_resources
     ?? [];
-  const statuses = [
-    resourceHealth(fenceResources),
-    resourceHealth(lockingResources),
-    resourceHealth(gfsResources),
-  ];
-  const isHealthy = hasHealthyStatus(statuses);
   const isNotConfigured = fenceResources.length === 0
     || lockingResources.length === 0
     || gfsResources.length === 0;
+  const nodes = val.nodes_info ?? [];
+  const members = new Set(nodes.map((node) => node.name));
+  const activeMounts = new Map<string, Set<string>>();
+  for (const resource of gfsResources) {
+    const id = resource.id ?? "";
+    const activeNodes = activeMounts.get(id) ?? new Set<string>();
+    if (isResourceStarted(resource) && resource.node_name) activeNodes.add(resource.node_name);
+    activeMounts.set(id, activeNodes);
+  }
+  const hasMissingMounts = nodes.some((node) => !isTrue(node.online)) ||
+    [...activeMounts.values()].some((activeNodes) => [...members].some((name) => !name || !activeNodes.has(name)));
+  const mountHealth = resourceHealth(gfsResources);
+  const statuses = [
+    resourceHealth(fenceResources),
+    resourceHealth(lockingResources),
+    hasMissingMounts && mountHealth === "HEALTH_OK" ? "HEALTH_WARN" : mountHealth,
+  ];
+  const isHealthy = hasHealthyStatus(statuses);
+  const hasError = hasErrorStatus(statuses);
 
   return {
+    clusterStatus: hasError ? "HEALTH_ERR" : isHealthy ? "HEALTH_OK" : "HEALTH_WARN",
     fenceDeviceStatus: statuses[0],
     fenceDeviceDetail: roleSummary(fenceResources),
     lockDeviceStatus: statuses[1],
@@ -158,10 +175,10 @@ function mapGfsResourceStatus(
       ? "GFS 리소스가 구성되지 않았습니다."
       : isHealthy
       ? "GFS 리소스가 구성되었습니다."
-      : hasErrorStatus(statuses)
+      : hasError
         ? "GFS 리소스에 오류가 있습니다."
         : "GFS 리소스 상태를 확인해 주세요.",
-    footerColor: `var(--pf-t--global--text--color--status--${isHealthy ? 'success' : hasErrorStatus(statuses) ? 'danger' : 'warning'}--default)`,
+    footerColor: `var(--pf-t--global--text--color--status--${isHealthy ? 'success' : hasError ? 'danger' : 'warning'}--default)`,
   };
 }
 

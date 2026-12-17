@@ -19,6 +19,7 @@ import { bootstrapCCVM } from "../services/api/cloud-vm-deploy.ts";
 import {
     DEPLOY_STATUS_FALLBACK,
     fetchDeployUrl,
+    hasExternalGfsStorage,
     supportsExistingCloudCenter,
     type DeployStatusData,
     type DeployUrlOption,
@@ -85,7 +86,7 @@ export default function StatusPage() {
     const [backupOpen, setBackupOpen] = React.useState(false);
     const [sharedOpen, setSharedOpen] = React.useState(false);
     const [localStorageOpen, setLocalStorageOpen] = React.useState(false);
-    const [gfsInventory, setGfsInventory] = React.useState<'gfs' | 'rbd'>('gfs');
+    const [gfsInventory, setGfsInventory] = React.useState<'gfs' | 'rbd' | 'external-gfs'>('gfs');
     const [hostname, setHostname] = React.useState("");
     const [centerKind, setCenterKind] = React.useState<'scvm' | 'ccvm'>('ccvm');
     React.useEffect(() => { fetchCurrentHostname().then(setHostname).catch(() => undefined); }, []);
@@ -276,6 +277,10 @@ export default function StatusPage() {
             setGfsInventory('gfs');
             setIsGfsWizardOpen(true);
             break;
+        case "add_hci_gfs_storage":
+            setGfsInventory('external-gfs');
+            setIsGfsWizardOpen(true);
+            break;
         case "configure_storage_cluster":
         case "open_storage_center":
             openCenterUrl("storageCenter", "스토리지센터 연결");
@@ -328,7 +333,6 @@ export default function StatusPage() {
 
     const renderDashboardCards = () => {
         const osType = deployStatus.osType;
-        const usesGfs = osType === "ablestack-hci-filesystem" || osType === "ablestack-vm";
         const isKnownProduct = [
             "ablestack-hci",
             "ablestack-hci-filesystem",
@@ -353,17 +357,6 @@ export default function StatusPage() {
             ? <ExternalCenterCard key="cloud-vm" kind="vm" owner={owner} />
             : <CloudVmStatus key="cloud-vm" pollingEnabled={deployStatus.polling.cloudVm.enabled}
                 onVmStatusChange={setObservedCloudVmStatus} />;
-
-        const addGfsCards = () => {
-            if (!usesGfs) return;
-            cards.push(
-                <GfsResourceStatus
-                  key="gfs-resource"
-                  pollingEnabled={deployStatus.polling.gfsResource.enabled}
-                />
-            );
-            cards.push(<GfsDiskStatus key="gfs-disk" pollingEnabled={deployStatus.polling.gfsDisk.enabled} />);
-        };
 
         if (osType === "ablestack-vm") {
             cards.push(
@@ -398,13 +391,18 @@ export default function StatusPage() {
                 />
             );
             cards.push(cloudVmCard);
-            addGfsCards();
+            cards.push(<GfsResourceStatus key="gfs-resource" pollingEnabled={deployStatus.polling.gfsResource.enabled} />);
+            cards.push(<GfsDiskStatus key="gfs-disk" pollingEnabled={deployStatus.polling.gfsDisk.enabled} />);
         } else {
             cards.push(
                 osType === 'powerflex' ? <PowerflexStatus key="powerflex" /> : <StorageClusterStatus
                   key="storage-cluster"
                   pollingEnabled={deployStatus.polling.storageCluster.enabled}
                   onMaintenanceChange={setStorageMaintenanceActive}
+                  externalGfs={hasExternalGfsStorage(deployStatus) ? {
+                      resourcePolling: deployStatus.polling.gfsResource.enabled,
+                      diskPolling: deployStatus.polling.gfsDisk.enabled,
+                  } : undefined}
                 />
             );
             cards.push(cloudClusterCard);

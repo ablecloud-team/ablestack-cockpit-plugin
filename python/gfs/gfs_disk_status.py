@@ -121,6 +121,24 @@ def filter_gfs2_mounted_devices(blockdevices, gfs2_mounts):
     """
     filtered_devices = []
 
+    if os_type == 'ablestack-hci':
+        mounts = {os.path.realpath(device): folder for device, folder in gfs2_mounts}
+        for disk in blockdevices:
+            pending = [(disk, '')]
+            while pending:
+                entry, mpath = pending.pop()
+                if entry.get('type') == 'mpath':
+                    mpath = entry['path']
+                pending.extend((child, mpath) for child in entry.get('children') or [])
+                if entry.get('type') != 'lvm' or not entry.get('path'):
+                    continue
+                mount = mounts.get(os.path.realpath(entry['path']))
+                if mount:
+                    filtered_devices.append({'lvm': entry['path'], 'multipath': mpath or disk['path'],
+                                             'device': disk['path'], 'mountpoint': mount, 'size': entry['size'],
+                                             'disk_id': mpath or disk['path']})
+        return filtered_devices
+
     multipath_check = os.popen("multipath -l -v 1").read().strip()
 
     if multipath_check != "":

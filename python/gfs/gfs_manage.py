@@ -13,15 +13,11 @@ import json
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
 from deployment_progress import copy_image, progress, run_step
-from gfs_devices import validate_block_devices
+from gfs_devices import mkfs_sizes, validate_block_devices
 from ablestack import *
 
 json_file_path = pluginpath+"/tools/properties/cluster.json"
 ablestack_json_file_path = pluginpath+"/tools/properties/ablestack.json"
-
-DEFAULT_GFS_JOURNAL_SIZE_MB = 512
-DEFAULT_GFS_RESOURCE_GROUP_SIZE_MB = 1024
-
 
 def openClusterJson():
     try:
@@ -39,27 +35,11 @@ os_type = json_data["clusterConfig"]["type"]
 
 def get_gfs_mkfs_sizes():
     """Return validated GFS2 journal and resource group sizes in MB."""
-    journal_size_mb = DEFAULT_GFS_JOURNAL_SIZE_MB
-    resource_group_size_mb = DEFAULT_GFS_RESOURCE_GROUP_SIZE_MB
-
     try:
         with open(ablestack_json_file_path, 'r') as json_file:
-            gfs_config = json.load(json_file).get("gfs", {})
-
-        configured_journal_size = int(gfs_config.get("journal_size_mb", journal_size_mb))
-        if (8 <= configured_journal_size <= 1024
-                and configured_journal_size & (configured_journal_size - 1) == 0):
-            journal_size_mb = configured_journal_size
-
-        configured_resource_group_size = int(
-            gfs_config.get("resource_group_size_mb", resource_group_size_mb)
-        )
-        if 32 <= configured_resource_group_size <= 2048:
-            resource_group_size_mb = configured_resource_group_size
+            return mkfs_sizes(json.load(json_file).get('gfs', {}))
     except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
-        pass
-
-    return journal_size_mb, resource_group_size_mb
+        return mkfs_sizes({})
 
 def run_command(command, ssh_client=None, ignore_errors=False, suppress_errors=True):
     """Run a shell command and return its output. Suppress or handle errors as specified."""

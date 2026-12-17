@@ -2,8 +2,25 @@
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
+
+LUN_ID = re.compile(r'/dev/disk/by-id/(?:dm-uuid-mpath-|wwn-|scsi-)[A-Za-z0-9_.:+-]+')
+
+
+def mkfs_sizes(config):
+    journal, group = 512, 1024
+    try:
+        value = int(config.get('journal_size_mb', journal))
+        if 8 <= value <= 1024 and value & (value - 1) == 0:
+            journal = value
+        value = int(config.get('resource_group_size_mb', group))
+        if 32 <= value <= 2048:
+            group = value
+    except (TypeError, ValueError, AttributeError):
+        pass
+    return journal, group
 
 
 def output(*args, timeout=30):

@@ -21,7 +21,8 @@ await build({
     const candidate = {id:'lun-1',value:'/dev/mapper/fixture-lun-1',name:'LUN 1',device:'/dev/dm-1',size:'5 TB',pathMode:'Multipath',inUse:false};
     createRoot(document.getElementById('app')).render(location.hash === '#extend' ?
       <GfsDiskActionModal action="extend" isOpen gfsDisks={[existing]} availableDisks={[candidate]}
-        onClose={()=>{}} onConfirm={(...args)=>{window.__extension=args;}} /> : <Wizard isOpen onClose={()=>{}} />);
+        onClose={()=>{}} onConfirm={(...args)=>{window.__extension=args;}} /> :
+        <Wizard isOpen diskInventoryAction={location.hash === '#hci' ? 'external-gfs' : 'gfs'} onClose={()=>{}} />);
   `, resolveDir: frontend, loader: 'tsx'},
   bundle: true, outfile: path.join(output, 'app.js'), platform: 'browser', jsx: 'automatic',
   loader: {'.woff2':'file','.woff':'file','.ttf':'file','.svg':'file'},
@@ -35,8 +36,13 @@ window.__requests=[];
 window.__fixtureCockpit={spawn(){let resolve;const p=new Promise(done=>resolve=done);p.input=function(payload){
   const r=JSON.parse(payload);window.__requests.push(r);let result={code:200};
   if(r.path==='/api/v1/cube/_tasks')result={jobs:[]};
-  if(r.path==='/api/v1/cube/cluster/config')result={clusterConfig:{type:'ablestack-vm',hosts:[1,2,3].map(i=>({hostname:'fixture-host-'+i,ablecube:'192.0.2.'+i}))}};
-  if(r.path.startsWith('/api/v1/cube/disk?'))result={code:200,val:{blockdevices:[1,2,3].map(i=>({id:'/dev/mapper/fixture-lun-'+i,path:'/dev/mapper/fixture-lun-'+i,name:'LUN '+i,size:'40 TB',state:'running',type:'mpath',wwn:'fixture-wwn-'+i}))}};
+  if(r.path==='/api/v1/cube/cluster/config')result={clusterConfig:{type:location.hash==='#hci'?'ablestack-hci':'ablestack-vm',hosts:[1,2,3].map(i=>({hostname:'fixture-host-'+i,ablecube:'192.0.2.'+i}))}};
+  if(r.body?.action==='add-hci-gfs')result={code:200,val:{mount_point:'/mnt/glue-gfs-1'}};
+  if(r.path==='/api/v1/cube/disk?action=external-gfs')result={code:200,val:{blockdevices:[
+    {id:'/dev/disk/by-id/dm-uuid-mpath-lun1',path:'/dev/dm-1',name:'LUN 1',size:'40 TiB',type:'mpath'},
+    {id:'/dev/disk/by-id/wwn-0x6002',path:'/dev/sdb',name:'LUN 2',size:'40 TiB',type:'disk'}
+  ]}};
+  else if(r.path.startsWith('/api/v1/cube/disk?'))result={code:200,val:{blockdevices:[1,2,3].map(i=>({id:'/dev/mapper/fixture-lun-'+i,path:'/dev/mapper/fixture-lun-'+i,name:'LUN '+i,size:'40 TB',state:'running',type:'mpath',wwn:'fixture-wwn-'+i}))}};
   setTimeout(()=>resolve(JSON.stringify(result)),30);
 };return p;}};`;
 await writeFile(path.join(output,'index.html'),`<!doctype html><html lang="ko"><meta charset="utf-8"><link rel="stylesheet" href="app.css"><body><div id="app"></div><script>${fixture}</script><script src="app.js"></script></body></html>`);
@@ -75,6 +81,30 @@ try {
   assert.deepEqual(actions[2].disks, ['/dev/mapper/fixture-lun-1','/dev/mapper/fixture-lun-2']);
   assert.equal(Object.hasOwn(actions[2],'stripe_size_kib'),false);
 
+  await page.goto(pathToFileURL(path.join(output,'index.html')).href+'#hci');
+  await page.reload();
+  await page.getByRole('dialog',{name:'외부 GFS2 스토리지 추가 마법사',exact:true}).waitFor();
+  await page.getByRole('button',{name:'다음',exact:true}).click();
+  await page.getByRole('radio',{name:'단중화',exact:true}).check();
+  await page.getByRole('button',{name:'외부 스토리지 재검색 실행',exact:true}).click();
+  const next = page.getByRole('button',{name:'다음',exact:true});
+  await next.click();
+  for (const name of ['LUN 1 선택','LUN 2 선택']) await page.getByRole('checkbox',{name,exact:true}).check();
+  await next.click();
+  for(let i=0;i<3;i++)await addresses.nth(i).fill('192.0.2.'+(101+i));
+  await page.locator('#gfs-ipmi-common-user').fill('fixture-admin');
+  await page.locator('#gfs-ipmi-common-pass').fill('fixture-password');
+  await next.click();
+  await page.getByRole('button',{name:'구성',exact:true}).click();
+  await page.getByRole('dialog',{name:'GFS 스토리지 구성 진행',exact:true}).getByRole('button',{name:'실행',exact:true}).click();
+  await page.locator('.pf-v6-c-alert__title').filter({hasText:'외부 GFS2 스토리지를 모든 호스트에 마운트했습니다.'}).waitFor();
+  await page.locator('.ct-gfs-storage-wizard__footer').getByRole('button',{name:'완료',exact:true}).click();
+  await page.getByText('/mnt/glue-gfs-1',{exact:true}).waitFor();
+  const hciRequests = await page.evaluate(() => window.__requests.filter(({path})=>/\/(gfs\/manage|multipath\/sync)$/.test(path)));
+  assert.deepEqual(hciRequests.map(({body})=>body.action),['rescan','add-hci-gfs']);
+  assert.equal(hciRequests[0].body.hci_gfs,true);
+  assert.deepEqual(hciRequests[1].body.disks,['/dev/disk/by-id/dm-uuid-mpath-lun1','/dev/disk/by-id/wwn-0x6002']);
+
   await page.goto(pathToFileURL(path.join(output,'index.html')).href+'#extend');
   await page.reload();
   await page.getByRole('checkbox',{name:'test-gfs 선택',exact:true}).check();
@@ -88,7 +118,7 @@ try {
   assert.deepEqual(await page.evaluate(()=>window.__extension[2].addDisks),['/dev/mapper/fixture-lun-1']);
   assert.equal(await page.getByText(/파일시스템당 최대/).count(),0);
   assert.deepEqual(errors,[]);
-  console.log('GFS: first installation with two LUNs, existing LUN resize, and added LUN expansion passed.');
+  console.log('GFS: VM installation and expansion and HCI add-on with external LUNs passed.');
   console.log('Screenshots: '+output);
 }catch(error){
   if(page){await page.screenshot({path:path.join(output,'failed.png'),fullPage:true}).catch(()=>{});console.error((await page.locator('body').innerText()).slice(-3000));}

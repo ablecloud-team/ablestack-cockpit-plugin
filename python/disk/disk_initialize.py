@@ -52,11 +52,12 @@ def device_stamp(path):
     return dict(device=info.st_rdev, inode=info.st_ino)
 
 
-def vm_disks():
+def vm_disks(include_inactive=False):
     if not shutil.which('virsh'):
         raise RuntimeError('가상머신의 디스크 사용 현황을 확인할 수 없습니다.')
     sources = set()
-    for name in run(['virsh', '-c', 'qemu:///system', 'list', '--state-running', '--name']).splitlines():
+    state = '--all' if include_inactive else '--state-running'
+    for name in run(['virsh', '-c', 'qemu:///system', 'list', state, '--name']).splitlines():
         if name.strip():
             document = ET.fromstring(run(['virsh', '-c', 'qemu:///system', 'dumpxml', '--domain', name.strip()]))
             for source in document.findall('./devices/disk//source'):

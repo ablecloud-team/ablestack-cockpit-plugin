@@ -111,7 +111,45 @@ function toGfsDiskRows(mountDetails: GfsMountInfo[]): GfsDiskRow[] {
   }).filter((row) => row.vg && row.lv && row.mount !== "N/A");
 }
 
-export default function GfsDiskStatus({ pollingEnabled = true, readOnly = false }: { pollingEnabled?: boolean; readOnly?: boolean }) {
+export function GfsMountCapacityList({ mounts, onMountSelect }: {
+  mounts: GfsMountInfo[];
+  onMountSelect: (mount: GfsMountInfo) => void;
+}) {
+  return (
+    <div className="ct-status-card__mount-capacity-list">
+      <span className="ct-status-card__info-label">마운트별 용량</span>
+      {mounts.length > 0 ? mounts.map((mountInfo, index) => (
+        <div
+          className="ct-status-card__mount-capacity"
+          key={`${mountInfo.mountPath}-${index}`}
+        >
+          <div className="ct-status-card__mount-capacity-head">
+            <button
+              type="button"
+              className="ct-status-card__mount ct-status-card__mount-button"
+              onClick={() => onMountSelect(mountInfo)}
+            >
+              {mountInfo.mountPath}
+            </button>
+            <span className="ct-status-card__mount-capacity-meta">
+              {mountCapacityLabel(mountInfo)}
+            </span>
+          </div>
+          <div className="ct-status-card__capacity-bar ct-status-card__mount-capacity-bar">
+            <div
+              className="ct-status-card__capacity-fill"
+              style={{ inlineSize: `${parseUsagePercent(mountInfo.usagePercentage ?? "") ?? 0}%` }}
+            />
+          </div>
+        </div>
+      )) : (
+        <span className="ct-status-card__info-value">N/A</span>
+      )}
+    </div>
+  );
+}
+
+export default function GfsDiskStatus({ pollingEnabled = true }: { pollingEnabled?: boolean }) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [gfsDiskAction, setGfsDiskAction] = React.useState<GfsDiskAction | null>(null);
   const [clvmDiskAction, setClvmDiskAction] = React.useState<ClvmDiskAction | null>(null);
@@ -283,7 +321,7 @@ export default function GfsDiskStatus({ pollingEnabled = true, readOnly = false 
       <CardHeader
         className="ct-status-card__header"
         actions={{
-          actions: !readOnly && (
+          actions: (
             <Dropdown
               className="ct-status-card__dropdown"
               isOpen={isOpen}
@@ -357,36 +395,7 @@ export default function GfsDiskStatus({ pollingEnabled = true, readOnly = false 
             {mountDetails.length > 0 ? `${mountDetails.length}개` : "N/A"}
           </InfoItem>
         </InfoGrid>
-        <div className="ct-status-card__mount-capacity-list">
-          <span className="ct-status-card__info-label">마운트별 용량</span>
-          {mountDetails.length > 0 ? mountDetails.map((mountInfo, index) => (
-            <div
-              className="ct-status-card__mount-capacity"
-              key={`${mountInfo.mountPath}-${index}`}
-            >
-              <div className="ct-status-card__mount-capacity-head">
-                <button
-                  type="button"
-                  className="ct-status-card__mount ct-status-card__mount-button"
-                  onClick={() => openMountInfoModal(mountInfo)}
-                >
-                  {mountInfo.mountPath}
-                </button>
-                <span className="ct-status-card__mount-capacity-meta">
-                  {mountCapacityLabel(mountInfo)}
-                </span>
-              </div>
-              <div className="ct-status-card__capacity-bar ct-status-card__mount-capacity-bar">
-                <div
-                  className="ct-status-card__capacity-fill"
-                  style={{ inlineSize: `${parseUsagePercent(mountInfo.usagePercentage ?? "") ?? 0}%` }}
-                />
-              </div>
-            </div>
-          )) : (
-            <span className="ct-status-card__info-value">N/A</span>
-          )}
-        </div>
+        <GfsMountCapacityList mounts={mountDetails} onMountSelect={openMountInfoModal} />
       </CardBody>
 
       <CardFooter

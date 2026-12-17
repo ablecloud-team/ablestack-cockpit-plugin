@@ -2,6 +2,7 @@ import { requestCubeApi } from "./client.ts";
 
 export type GfsManageAction =
   | "init-pcs-cluster"
+  | "add-hci-gfs"
   | "create-gfs"
   | "configure-stonith"
   | "check-ipmi"
@@ -122,7 +123,8 @@ function resultMessage(result: GfsManageResult, fallback: string): string {
 async function runGfsManage(
     action: GfsManageAction,
     body: Record<string, unknown>,
-    fallbackMessage: string
+    fallbackMessage: string,
+    maxTimeSeconds = 900
 ): Promise<GfsManageResult> {
     const parsed = await requestCubeApi<GfsManageResponse>(
         "/api/v1/cube/gfs/manage",
@@ -132,7 +134,7 @@ async function runGfsManage(
                 action,
                 ...body,
             },
-            maxTimeSeconds: 900,
+            maxTimeSeconds,
         }
     );
     const result = normalizeResponse(parsed);
@@ -158,6 +160,10 @@ export function initGfsPcsCluster(disks: string[]): Promise<GfsManageResult> {
         },
         "GFS PCS 클러스터 초기화에 실패했습니다."
     );
+}
+
+export function addHciGfsStorage(disks: string[], stonith: GfsManageStonithDevice[]): Promise<GfsManageResult> {
+    return runGfsManage("add-hci-gfs", { disks, stonith }, "외부 GFS2 스토리지 추가에 실패했습니다.", 1800);
 }
 
 export function configureGfsStonith(stonith: GfsManageStonithDevice[]): Promise<GfsManageResult> {

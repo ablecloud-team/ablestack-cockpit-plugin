@@ -64,6 +64,10 @@ export interface DeployStatusData {
   checkedAt: string;
 }
 
+export function hasExternalGfsStorage(status: DeployStatusData): boolean {
+    return status.osType === "ablestack-hci" && status.raw.gfsConfigureStatus.toLowerCase() === "true";
+}
+
 interface DeployPollingTargetResponse {
   enabled?: boolean;
   reason?: string;

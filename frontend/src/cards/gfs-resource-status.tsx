@@ -22,6 +22,7 @@ import { useStatusPolling } from "../hooks/useStatusPolling";
 import {
   fetchGfsResourceStatus,
   GFS_RESOURCE_STATUS_FALLBACK,
+  type GfsResourceStatusData,
 } from "../services/api/gfs-resource-status";
 import {
   formatMultipathSyncAction,
@@ -44,7 +45,54 @@ import {
 } from "./status-card-layout";
 import "./status-card.scss";
 
-export default function GfsResourceStatus({ pollingEnabled = true, readOnly = false }: { pollingEnabled?: boolean; readOnly?: boolean }) {
+export function GfsResourceDetails({ data, isCollecting }: { data: GfsResourceStatusData; isCollecting: boolean }) {
+  const fenceStatus = clusterStatusMeta(data.fenceDeviceStatus, isCollecting);
+  const lockStatus = clusterStatusMeta(data.lockDeviceStatus, isCollecting);
+  const gfsStatus = clusterStatusMeta(data.gfsDeviceStatus, isCollecting);
+
+  return (
+    <InfoGrid className="ct-status-card__info-grid--gfs-resource">
+      <InfoItem label="펜스 장치 상태">
+        <DotStatus tone={fenceStatus.color}>
+          {fenceStatus.label}
+        </DotStatus>
+      </InfoItem>
+      <InfoItem label="잠금 장치 상태">
+        <DotStatus tone={lockStatus.color}>
+          {lockStatus.label}
+        </DotStatus>
+      </InfoItem>
+      <InfoItem label="GFS2 마운트 장치 상태">
+        <DotStatus tone={gfsStatus.color}>
+          {gfsStatus.label}
+        </DotStatus>
+      </InfoItem>
+      <InfoItem label="펜스 장치 상세" full mono>
+        {data.fenceDeviceDetail || "N/A"}
+      </InfoItem>
+      <InfoItem label="잠금 장치 상세" full mono>
+        <span className="ct-status-card__line-stack">
+          {data.lockDeviceDetails.length > 0
+            ? data.lockDeviceDetails.map((line, index) => (
+                <span key={`${line}-${index}`}>{line}</span>
+              ))
+            : <span>N/A</span>}
+        </span>
+      </InfoItem>
+      <InfoItem label="GFS2 마운트 장치 상세" full mono>
+        <span className="ct-status-card__line-stack">
+          {data.gfsDeviceDetails.length > 0
+            ? data.gfsDeviceDetails.map((line, index) => (
+                <span key={`${line}-${index}`}>{line}</span>
+              ))
+            : <span>N/A</span>}
+        </span>
+      </InfoItem>
+    </InfoGrid>
+  );
+}
+
+export default function GfsResourceStatus({ pollingEnabled = true }: { pollingEnabled?: boolean }) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [isExternalStorageSyncModalOpen, setIsExternalStorageSyncModalOpen] = React.useState(false);
   const [isExternalStorageRescanModalOpen, setIsExternalStorageRescanModalOpen] = React.useState(false);
@@ -198,16 +246,13 @@ export default function GfsResourceStatus({ pollingEnabled = true, readOnly = fa
     }
   };
 
-  const fenceStatus = clusterStatusMeta(data.fenceDeviceStatus, isCollecting);
-  const lockStatus = clusterStatusMeta(data.lockDeviceStatus, isCollecting);
-  const gfsStatus = clusterStatusMeta(data.gfsDeviceStatus, isCollecting);
 
   return (
     <Card className="ct-status-card">
       <CardHeader
         className="ct-status-card__header"
         actions={{
-          actions: !readOnly && (
+          actions: (
             <Dropdown
               className="ct-status-card__dropdown"
               isOpen={isOpen}
@@ -264,44 +309,7 @@ export default function GfsResourceStatus({ pollingEnabled = true, readOnly = fa
       </CardHeader>
 
       <CardBody>
-        <InfoGrid className="ct-status-card__info-grid--gfs-resource">
-          <InfoItem label="펜스 장치 상태">
-            <DotStatus tone={fenceStatus.color}>
-              {fenceStatus.label}
-            </DotStatus>
-          </InfoItem>
-          <InfoItem label="잠금 장치 상태">
-            <DotStatus tone={lockStatus.color}>
-              {lockStatus.label}
-            </DotStatus>
-          </InfoItem>
-          <InfoItem label="GFS2 마운트 장치 상태">
-            <DotStatus tone={gfsStatus.color}>
-              {gfsStatus.label}
-            </DotStatus>
-          </InfoItem>
-          <InfoItem label="펜스 장치 상세" full mono>
-            {data.fenceDeviceDetail || "N/A"}
-          </InfoItem>
-          <InfoItem label="잠금 장치 상세" full mono>
-            <span className="ct-status-card__line-stack">
-              {data.lockDeviceDetails.length > 0
-                ? data.lockDeviceDetails.map((line, index) => (
-                    <span key={`${line}-${index}`}>{line}</span>
-                  ))
-                : <span>N/A</span>}
-            </span>
-          </InfoItem>
-          <InfoItem label="GFS2 마운트 장치 상세" full mono>
-            <span className="ct-status-card__line-stack">
-              {data.gfsDeviceDetails.length > 0
-                ? data.gfsDeviceDetails.map((line, index) => (
-                    <span key={`${line}-${index}`}>{line}</span>
-                  ))
-                : <span>N/A</span>}
-            </span>
-          </InfoItem>
-        </InfoGrid>
+        <GfsResourceDetails data={data} isCollecting={isCollecting} />
       </CardBody>
 
       <CardFooter

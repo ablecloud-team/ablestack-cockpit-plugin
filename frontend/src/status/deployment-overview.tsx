@@ -31,6 +31,7 @@ import {
     DEPLOY_STATUS_FALLBACK,
     fetchDeployRunJobs,
     fetchDeployStatus,
+    hasExternalGfsStorage,
     supportsExistingCloudCenter,
     type DeployRunJob,
     type DeployRunStepResult,
@@ -67,6 +68,7 @@ const CLOUD_CENTER_CONFIGURE_STAGE = "cloud_center_configure";
 const CLOUD_CENTER_CONNECT_STAGE = "cloud_center_connect";
 const EXTERNAL_CLOUD_CENTER_STAGE = "external_cloud_center_register";
 const EXTERNAL_CLOUD_CENTER_SETTINGS = "configure_external_cloud_center";
+const HCI_EXTERNAL_GFS_ACTION = "add_hci_gfs_storage";
 const MONITORING_CENTER_CONFIGURE_STAGE = "monitoring_center_configure";
 const MONITORING_CENTER_CONNECT_STAGE = "monitoring_center_connect";
 const SECURITY_PATCH_STAGE = "security_patch";
@@ -108,6 +110,7 @@ const MANAGEMENT_GROUPS = [
     { label: "설정·라이선스", actions: [...ALWAYS_AVAILABLE_ACTIONS, GLUE_CONFIG_UPDATE_ACTION, EXTERNAL_CLOUD_CENTER_SETTINGS] },
     { label: "보안", actions: ["run_security_patch", SECURITY_EVIDENCE_ACTION, SSH_PORT_CHANGE_ACTION] },
     { label: "업데이트", actions: [VERSION_UPDATE_ACTION] },
+    { label: "스토리지", actions: [HCI_EXTERNAL_GFS_ACTION] },
     { label: "모니터링", actions: [MONITORING_CONFIG_UPDATE_ACTION, MONITORING_RECONFIGURE_ACTION] },
     { label: "시스템 관리", actions: SYSTEM_MANAGEMENT_ACTIONS },
 ];
@@ -206,6 +209,7 @@ const ACTION_LABELS: Record<string, string> = {
     configure_storage_cluster: "스토리지 클러스터 상세 구성",
     configure_hci_shared_file: "RBD/GFS 구성",
     configure_gfs_storage: "GFS 스토리지 구성",
+    [HCI_EXTERNAL_GFS_ACTION]: "외부 GFS2 스토리지 추가",
     configure_local_storage: "로컬 스토리지 구성",
     deploy_cloud_vm: "클라우드센터 가상머신 배포",
     configure_cloud_vm: "클라우드센터 구성",
@@ -699,6 +703,8 @@ function managementActionsFor(status: DeployStatusData, isFlowComplete: boolean)
         ...(hasLicense || isFlowComplete ? [SECURITY_EVIDENCE_ACTION, VERSION_UPDATE_ACTION] : []),
         ...(hasHostCluster ? [SSH_PORT_CHANGE_ACTION, ...(!externalCenter ? [MONITORING_CONFIG_UPDATE_ACTION] : [])] : []),
         ...(isClusterPrepared && supportsExistingCloudCenter(status.osType) ? [EXTERNAL_CLOUD_CENTER_SETTINGS] : []),
+        ...(isClusterPrepared && status.osType === "ablestack-hci" && !externalCenter &&
+            isTrueStatus(status.raw.cloudVmBootstrapStatus) ? [HCI_EXTERNAL_GFS_ACTION] : []),
         ...(isTrueStatus(status.raw.monitoringStatus) && isRunningStatus(status.raw.cloudVmStatus)
             ? [MONITORING_RECONFIGURE_ACTION] : []),
         ...(hasStorageCluster ? [GLUE_CONFIG_UPDATE_ACTION, ...SYSTEM_MANAGEMENT_ACTIONS] : []),
@@ -1092,9 +1098,12 @@ export default function DeploymentOverview({
         : isFlowComplete
             ? (MESSAGE_LABELS[data.messageKey] ?? data.messageKey)
             : summaryMessage;
+    const productTypeLabel = hasExternalGfsStorage(data)
+        ? `${PRODUCT_LABELS["ablestack-hci"]} + ${PRODUCT_LABELS["ablestack-vm"]}`
+        : PRODUCT_LABELS[data.osType] ?? (data.osType || "클러스터 타입 미정");
     const productLabel = useStatusPlaceholder
         ? "확인 중"
-        : PRODUCT_LABELS[data.osType] ?? (data.osType || "클러스터 타입 미정");
+        : productTypeLabel;
     const actions = useStatusPlaceholder
         ? ALWAYS_AVAILABLE_ACTIONS
         : Array.from(new Set([

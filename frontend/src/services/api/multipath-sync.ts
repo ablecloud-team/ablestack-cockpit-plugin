@@ -195,12 +195,12 @@ export function formatMultipathSyncCompletedMessage(action: MultipathSyncAction)
     : "외부 스토리지 재검색이 완료되었습니다.";
 }
 
-export async function runMultipathSync(action: MultipathSyncAction): Promise<MultipathSyncResult> {
+export async function runMultipathSync(action: MultipathSyncAction, hciGfs = false): Promise<MultipathSyncResult> {
   const parsed = await requestCubeApi<MultipathSyncResponse>(
     "/api/v1/cube/multipath/sync",
     {
       method: "POST",
-      body: { action },
+      body: { action, ...(hciGfs ? { hci_gfs: true } : {}) },
       maxTimeSeconds: 360,
     }
   );
