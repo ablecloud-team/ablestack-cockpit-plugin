@@ -40,6 +40,18 @@ def request(path, body=None, method='POST'):
 
 
 class OperationTests(unittest.TestCase):
+    def test_existing_wall_shortcut_uses_the_mold_hostname_and_wall_port(self):
+        a = adapter()
+        for url, expected in (
+            ('https://192.0.2.10:18443/client', 'https://192.0.2.10:18081'),
+            ('https://[2001:db8::10]:18443/client', 'https://[2001:db8::10]:18081'),
+        ):
+            with self.subTest(url=url):
+                a.props.return_value = {'cloud_center': {'mode': 'external', 'url': url}}
+                result = operations.dispatch(a, request('url?option=wallCenter', method='GET'))
+                self.assertEqual(result['val']['wallCenter'], expected)
+        a.tool.assert_not_called()
+
     def test_external_center_config_is_synced_and_registration_requires_explicit_confirmation(self):
         a = adapter()
         a.cluster.return_value['hosts'].extend([{'hostname': 'cube2'}, {'hostname': 'cube3'}])

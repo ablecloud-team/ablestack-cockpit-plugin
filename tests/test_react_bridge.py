@@ -262,7 +262,10 @@ class ReactBridgeTests(unittest.TestCase):
                 self.assertEqual('register_external_cloud_center' in response['available_actions'], not registered)
                 self.assertFalse({'deploy_cloud_vm', 'configure_cloud_vm', 'configure_monitoring'}.intersection(response['available_actions']))
                 self.assertIn('open_cloud_center', response['available_actions'])
+                self.assertIn('open_monitoring_center', response['available_actions'])
                 self.assertEqual(self.request('/api/v1/cube/url?option=cloudCenter')['val']['cloudCenter'], url)
+                self.assertEqual(self.request('/api/v1/cube/url?option=wallCenter')['val']['wallCenter'],
+                                 'https://mold.example.test:18081')
                 self.assertEqual(self.request('/api/v1/cube/ccvm/status')['data']['State'], 'external')
                 self.assertTrue(self.request('/api/v1/cube/infrastructure/status')['val']['external'])
                 inventory.assert_called_once_with(bridge, config, 'scvm')
@@ -290,6 +293,7 @@ class ReactBridgeTests(unittest.TestCase):
                     self.assertTrue(response['polling'][name]['enabled'])
                 self.assertFalse(response['polling']['cloud_vm']['enabled'])
                 self.assertFalse({'deploy_cloud_vm', 'configure_cloud_vm', 'configure_monitoring'} & set(response['available_actions']))
+                self.assertIn('open_monitoring_center', response['available_actions'])
                 self.assertEqual(self.request('/api/v1/cube/url?option=cloudCenter')['val']['cloudCenter'], url)
                 self.assertEqual(self.request('/api/v1/cube/infrastructure/status'), infrastructure)
                 self.assertTrue(all(call.kwargs == {'storage_only': True} for call in pcs.call_args_list))

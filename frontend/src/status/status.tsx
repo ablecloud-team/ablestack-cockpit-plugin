@@ -62,7 +62,7 @@ interface StorageReconfigurePlan {
     targets: string[];
 }
 
-function ExternalCenterCard({ kind, owner, registered }: { kind: "cluster" | "vm"; owner: string; registered: boolean }) {
+function ExternalCenterCard({ kind, owner }: { kind: "cluster" | "vm"; owner: string }) {
     const vm = kind === "vm";
     return <Card className="ct-status-card">
         <CardHeader className="ct-status-card__header">
@@ -74,9 +74,8 @@ function ExternalCenterCard({ kind, owner, registered }: { kind: "cluster" | "vm
         </CardHeader>
         <CardBody>
             <InfoGrid>
-                <InfoItem label="관리 방식" full>기존 클라우드센터 연결</InfoItem>
                 <InfoItem label="운영 클러스터" full>{owner}</InfoItem>
-                <InfoItem label="Mold 등록" full>{registered ? "운영자가 등록을 확인했습니다." : "등록 확인 대기"}</InfoItem>
+                <InfoItem label="관리 안내" full>이 항목의 상태 조회와 제어는 운영 클러스터에서 진행합니다.</InfoItem>
             </InfoGrid>
         </CardBody>
     </Card>;
@@ -346,12 +345,12 @@ export default function StatusPage() {
         }
         const owner = externalCenter?.name || externalCenter?.url || "기존 Mold";
         const cloudClusterCard = externalCenter && osType !== "ablestack-vm"
-            ? <ExternalCenterCard key="cloud-cluster" kind="cluster" owner={owner} registered={externalCenter.registered} />
+            ? <ExternalCenterCard key="cloud-cluster" kind="cluster" owner={owner} />
             : <CloudClusterStatus key="cloud-cluster" pollingEnabled={deployStatus.polling.cloudCluster.enabled}
                 readOnly={Boolean(externalCenter)} existingCenterOwner={externalCenter ? owner : undefined}
                 onReadyChange={setIsHostClusterReady} />;
         const cloudVmCard = externalCenter
-            ? <ExternalCenterCard key="cloud-vm" kind="vm" owner={owner} registered={externalCenter.registered} />
+            ? <ExternalCenterCard key="cloud-vm" kind="vm" owner={owner} />
             : <CloudVmStatus key="cloud-vm" pollingEnabled={deployStatus.polling.cloudVm.enabled}
                 onVmStatusChange={setObservedCloudVmStatus} />;
 

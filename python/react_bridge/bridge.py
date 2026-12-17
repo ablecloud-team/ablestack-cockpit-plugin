@@ -293,7 +293,7 @@ def deployment_status():
         if stage == 'ready' and raw['wall_monitoring_status'] == 'true':
             actions.append('run_security_patch')
         if external_center and prepared and center['url']:
-            actions.append('open_cloud_center')
+            actions.extend(['open_cloud_center', 'open_monitoring_center'])
     polling = {name: {'enabled': licensed and prepared, 'reason': ''} for name in
                ('storage_vm', 'storage_cluster', 'gfs_resource', 'gfs_disk', 'cloud_vm', 'cloud_cluster', 'mold')}
     if external_center:

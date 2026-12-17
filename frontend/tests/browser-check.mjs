@@ -146,13 +146,15 @@ try {
               if (request.body.action === 'set-external') {
                 status.cloud_center = {mode:'external', url:request.body.url, name:request.body.name, registered:false};
                 Object.assign(status, {stage:'external_cloud_center_register', message_key:'external_cloud_center_registration_required',
-                  available_actions:['register_external_cloud_center','open_cloud_center']});
+                  available_actions:['register_external_cloud_center','open_cloud_center','open_monitoring_center']});
                 for (const name of ['cloud_vm','mold']) status.polling[name].enabled = false;
                 if (status.os_type === 'ablestack-hci') status.polling.cloud_cluster.enabled = false;
                 window.__responses['/api/v1/cube/url?option=cloudCenter'] = {code:200,val:{cloudCenter:status.cloud_center.url}};
+                window.__responses['/api/v1/cube/url?option=wallCenter'] = {
+                  code:200,val:{wallCenter:'https://' + new URL(status.cloud_center.url).hostname + ':18081'}};
               } else if (request.body.action === 'confirm-registration') {
                 status.cloud_center.registered = request.body.confirmed;
-                Object.assign(status, {stage:'ready',message_key:'ready',available_actions:['open_cloud_center']});
+                Object.assign(status, {stage:'ready',message_key:'ready',available_actions:['open_cloud_center','open_monitoring_center']});
               }
               response = {code:200,val:status.cloud_center};
             }
@@ -210,6 +212,8 @@ try {
       await cards.nth(1).waitFor();
       assert.equal(await cards.count(),2);
       assert.equal(await cards.locator('.ct-status-card__dropdown').count(),0);
+      assert.equal(await cards.getByText('이 항목의 상태 조회와 제어는 운영 클러스터에서 진행합니다.',{exact:true}).count(),
+        product === 'hci' ? 2 : 1);
       if (product === 'ablestack-vm') {
         const host = cards.filter({hasText: '호스트 클러스터 상태'});
         await host.getByText('노드 구성', {exact:true}).waitFor();
@@ -229,8 +233,14 @@ try {
       await registration.getByRole('checkbox',{name:'기존 Mold에서 이 클러스터의 등록을 확인했습니다.'}).check();
       await confirm.click();
       await registration.waitFor({state:'hidden'});
-      await cards.getByText('운영자가 등록을 확인했습니다.',{exact:true}).first().waitFor();
-      assert.equal(await page.locator('.ct-deploy-ribbon__actions--primary').getByRole('button',{name:'기존 Mold에 클러스터 등록',exact:true}).count(),0);
+      const summary = page.getByText('ABLESTACK 클러스터 요약',{exact:true});
+      await summary.waitFor();
+      const monitoring = page.locator('.ct-deploy-ribbon__actions--connection').getByRole('button',{name:'모니터링센터',exact:true});
+      if (!await monitoring.isVisible()) await summary.click();
+      await monitoring.click();
+      await page.waitForFunction(() => window.__centerPopupUrls.includes('https://mold.example.test:18081/'));
+      assert.equal(await cards.getByText('Mold 등록',{exact:true}).count(),0);
+      assert.equal(await cards.getByText('운영자가 등록을 확인했습니다.',{exact:true}).count(),0);
       assert.equal(await page.evaluate(() => window.__requests.some(({request})=>request.method==='POST' &&
         (request.path.includes('/ccvm/') || request.path.startsWith('/api/v1/mold/')))),false);
       assert.deepEqual(errors, [], 'external Mold has no runtime exceptions');

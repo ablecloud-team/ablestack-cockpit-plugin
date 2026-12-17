@@ -715,7 +715,12 @@ function connectionActions(status: DeployStatusData): string[] {
         actions.push("open_storage_center");
     }
 
-    if (status.cloudCenter?.mode === "external" ? Boolean(status.cloudCenter.url) : isStageDone(CLOUD_CENTER_CONFIGURE_STAGE, status)) {
+    if (status.cloudCenter?.mode === "external") {
+        if (status.cloudCenter.url) actions.push("open_cloud_center", "open_monitoring_center");
+        return actions;
+    }
+
+    if (isStageDone(CLOUD_CENTER_CONFIGURE_STAGE, status)) {
         actions.push("open_cloud_center");
     }
 

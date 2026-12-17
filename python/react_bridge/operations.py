@@ -403,11 +403,17 @@ def dispatch(a, request, reporter=None):
         if option in ('cloudCenter', 'cloudCenterVm', 'wallCenter'):
             center = cloud_center(a.props(), a.cluster().get('type'))
             if center['mode'] == 'external':
-                if option == 'cloudCenter' and center['url']:
-                    return {'code': 200, 'val': {option: center['url']}}
-                if option == 'cloudCenter':
+                if option == 'cloudCenterVm':
+                    raise ValueError('연결한 클라우드센터는 운영 클러스터에서 관리합니다.')
+                address = center['url']
+                if not address:
                     raise ValueError('기존 클라우드센터의 HTTPS 주소를 설정해 주세요.')
-                raise ValueError('연결한 클라우드센터는 운영 클러스터에서 관리합니다.')
+                if option == 'wallCenter':
+                    host = urlsplit(address).hostname
+                    if ':' in host:
+                        host = f'[{host}]'
+                    address = f'https://{host}:18081'
+                return {'code': 200, 'val': {option: address}}
         result = checked(a, 'url/create_address.py', [option])
         value = result.get('val')
         if isinstance(value, str):
