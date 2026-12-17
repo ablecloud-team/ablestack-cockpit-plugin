@@ -10,6 +10,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from guest_ssh import scvm_id, sync_known_hosts
+from cloud_center import EXISTING_CENTER_TYPES, cloud_center, external_configuration, require_local_center
 from center_state import (GLUE_TYPES, MISSING, QUERY_ERRORS, UNKNOWN, ccvm_evidence, fresh_ccvm, fresh_scvms,
                           ready_scvms, vm_inventory, vm_query)
 from operations import atom, checked, choice, configure_local_storage, flag, host_list, hosts, number, storage_action
@@ -99,6 +100,8 @@ def wait_ready(a, target, timeout=1200):
 
 
 def apply_license(a, roles):
+    if 'ccvm' in roles:
+        require_local_center(a)
     info = checked(a, 'license/register_license.py', ['--status']).get('val', {})
     if info.get('status') != 'active':
         raise ValueError('등록된 라이선스가 유효하지 않습니다.')
@@ -136,14 +139,19 @@ def scvm_reconfigure_status(a):
         timeout=900))
 
 
-def update_center_progress(a, operation):
+def update_center_progress(a, operation, *args, local_last=False):
     targets = [None] if a.cluster()['type'] == 'ablestack-standalone' else hosts(a)
     if not targets:
         raise ValueError('클러스터에 등록된 호스트가 없습니다.')
+    if local_last:
+        hostname = socket.gethostname().split('.')[0].lower()
+        targets = sorted(targets, key=lambda target: target is None or target.split('.', 1)[0].lower() == hostname)
     failures = []
     for target in targets:
+        if local_last and failures and (target is None or target.split('.', 1)[0].lower() == hostname):
+            break
         try:
-            checked(a, 'common/center_progress.py', [operation], target=target, timeout=30)
+            checked(a, 'common/center_progress.py', [operation, *args], target=target, timeout=30)
         except QUERY_ERRORS as error:
             failures.append(f'{target or socket.gethostname()} · {error}')
     if failures:
@@ -200,6 +208,7 @@ def check_health(a, option):
     if 'scvm' in groups:
         addresses += [row['scvmMngt'] for row in config.get('hosts', [])]
     if 'ccvm' in groups:
+        require_local_center(a)
         addresses.append(config['ccvm']['ip'])
     return checked(a, 'vm/host_ping_test.py', ['--host-names', *map(atom, addresses)])
 
@@ -355,9 +364,16 @@ def cluster_apply(a, payload):
         from host_add import add_host
         result = add_host(a, payload)
     else:
+        selected = payload['cluster'].get('cloud_center')
+        center = external_configuration(selected) if kind in EXISTING_CENTER_TYPES and selected else None
         pcs = definition.get('pcs_cluster_list', [])
-        profile = {'clusterConfig': {'type': kind, 'hosts': rows, 'ccvm': definition.get('ccvm', a.cluster().get('ccvm')),
+        if center:
+            pcs = [row['ablecube'] for row in rows] if kind == 'ablestack-vm' else []
+        ccvm = {'ip': ''} if center else definition.get('ccvm', a.cluster().get('ccvm'))
+        profile = {'clusterConfig': {'type': kind, 'hosts': rows, 'ccvm': ccvm,
                                     'pcsCluster': {'hostname' + str(i + 1): atom(host) for i, host in enumerate(pcs)}}}
+        if center:
+            profile['clusterConfig']['cloud_center'] = center
         enrollment = payload.get('enrollment', {})
         source = enrollment.get('source', 'existing')
         run(a, '호스트 통신 등록 및 연결 설정 적용', lambda: a.command(
@@ -366,9 +382,10 @@ def cluster_apply(a, payload):
             stdin=json.dumps({'cluster': profile, 'registration': enrollment.get('registration')}).encode()))
         args = ['insert', '--type', kind, '--json-string', json.dumps(rows),
                 '--iscsi-storage', str(definition.get('storage_network', 'false')).lower()]
-        for key, option in [('ccvm', '--ccvm-mngt-ip')]:
-            if definition.get(key, {}).get('ip'):
-                args += [option, str(ipaddress.ip_address(definition[key]['ip']))]
+        if center:
+            args += ['--existing-cloud-center', json.dumps(center)]
+        elif ccvm and ccvm.get('ip'):
+            args += ['--ccvm-mngt-ip', str(ipaddress.ip_address(ccvm['ip']))]
         manage = definition.get('mngtNic', {})
         for key, option in [('cidr', '--mngt-nic-cidr'), ('gw', '--mngt-nic-gw'), ('dns', '--mngt-nic-dns')]:
             if manage.get(key) != '' and manage.get(key) is not None:
@@ -378,6 +395,10 @@ def cluster_apply(a, payload):
         if definition.get('external_timeserver'):
             args += ['--extenal-timeserver', atom(definition['external_timeserver'])]
         result = checked(a, 'cluster/cluster_config.py', args)
+        if center:
+            current = cloud_center(a.props(), kind)
+            if current['mode'] != 'external':
+                checked(a, 'common/center_progress.py', ['cloud-center-config', json.dumps(center)])
     times = payload.get('time_servers') or [definition.get('external_timeserver')]
     times = [atom(value) for value in times if value]
     if times or payload.get('time_role'):
@@ -444,6 +465,11 @@ def deploy(a, payload, reporter):
                'local_prepare', 'ccvm_prepare', 'ccvm_bootstrap', 'monitoring_prepare', 'system_profile'}
     if not steps or any(step not in allowed for step in steps) or len(steps) != len(set(steps)):
         raise ValueError('배포 단계 목록을 확인해 주세요.')
+    if {'ccvm_prepare', 'ccvm_bootstrap', 'monitoring_prepare'}.intersection(steps):
+        require_local_center(a)
+        requested = payload.get('cluster', {})
+        if 'cluster_apply' in steps and requested.get('type') in EXISTING_CENTER_TYPES and requested.get('cloud_center'):
+            raise ValueError('기존 클라우드센터 연결과 로컬 CCVM 배포를 함께 실행할 수 없습니다.')
     missing_only = payload.get('scvm_missing_only') is True
     if missing_only and steps != ['scvm_prepare']:
         raise ValueError('새 스토리지센터 VM 배포만 요청할 수 있습니다.')

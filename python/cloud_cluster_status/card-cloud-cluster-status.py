@@ -31,6 +31,7 @@ def parseArgs():
     parser.add_argument('action', choices=['pcsDetail', 'infrastructureDetail', 'pcsStart', 'pcsStop', 'pcsCleanup', 'pcsMigration', 'pcsDestroy'])
     parser.add_argument('--purge', type=str,  help='Purge Cloud Center VM')
     parser.add_argument('--target', metavar='name', type=str, help='Target hostname to migrate Cloud Center VM')
+    parser.add_argument('--storage-only', action='store_true', help='Report the local storage cluster independently of the CCVM')
 
     return parser.parse_args()
 
@@ -112,7 +113,7 @@ def fencing_detail(root):
             'devices': devices}
 
 
-def infrastructureDetail():
+def infrastructureDetail(storage_only=False):
     """Return Pacemaker infrastructure health from ``pcs status xml``."""
     try:
         status_result = subprocess.run(
@@ -136,7 +137,7 @@ def infrastructureDetail():
         current_dc = root.find('./summary/current_dc')
         pacemaker_running = stack is not None and stack.get('pacemakerd-state') == 'running'
         corosync_running = stack is not None and stack.get('type') == 'corosync'
-        resource = root.find(".//resource[@id='cloudcenter_res']")
+        resource = None if storage_only else root.find(".//resource[@id='cloudcenter_res']")
         ccvm_role = resource.get('role', '') if resource is not None else ''
         resource_started = ccvm_role == 'Started'
         resource_node = resource.find('./node') if resource is not None else None
@@ -167,7 +168,7 @@ def infrastructureDetail():
         elif not pacemaker_running or not corosync_running:
             health = 'err'
             message = 'Pacemaker 또는 Corosync 서비스가 비정상입니다.'
-        elif not resource_started:
+        elif not storage_only and not resource_started:
             health = 'warn'
             message = 'cloudcenter_res가 Started 상태가 아닙니다.'
         else:
@@ -265,7 +266,7 @@ if __name__ == '__main__':
         ret = pcsDetail()
         print(ret)
     elif args.action == 'infrastructureDetail':
-        ret = infrastructureDetail()
+        ret = infrastructureDetail(storage_only=args.storage_only)
         print(ret)
     elif args.action == 'pcsStart':
         ret = pcsStart()

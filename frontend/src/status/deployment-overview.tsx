@@ -31,6 +31,7 @@ import {
     DEPLOY_STATUS_FALLBACK,
     fetchDeployRunJobs,
     fetchDeployStatus,
+    supportsExistingCloudCenter,
     type DeployRunJob,
     type DeployRunStepResult,
     type DeployStatusData,
@@ -64,6 +65,8 @@ const STORAGE_CLUSTER_CONFIGURE_STAGE = "storage_cluster_configure";
 const HCI_SHARED_FILE_CONFIGURE_STAGE = "hci_shared_file_configure";
 const CLOUD_CENTER_CONFIGURE_STAGE = "cloud_center_configure";
 const CLOUD_CENTER_CONNECT_STAGE = "cloud_center_connect";
+const EXTERNAL_CLOUD_CENTER_STAGE = "external_cloud_center_register";
+const EXTERNAL_CLOUD_CENTER_SETTINGS = "configure_external_cloud_center";
 const MONITORING_CENTER_CONFIGURE_STAGE = "monitoring_center_configure";
 const MONITORING_CENTER_CONNECT_STAGE = "monitoring_center_connect";
 const SECURITY_PATCH_STAGE = "security_patch";
@@ -87,6 +90,7 @@ const CONFIGURATION_COMPLETION_STAGES = new Set([
     "gfs_storage_configure",
     "local_storage_configure",
     CLOUD_CENTER_CONFIGURE_STAGE,
+    EXTERNAL_CLOUD_CENTER_STAGE,
     MONITORING_CENTER_CONFIGURE_STAGE,
 ]);
 const CONNECTION_ACTIONS = new Set([
@@ -101,7 +105,7 @@ const ALWAYS_AVAILABLE_ACTIONS = [
 ];
 const SYSTEM_MANAGEMENT_ACTIONS = ["auto_shutdown_system", "remove_cube_host"];
 const MANAGEMENT_GROUPS = [
-    { label: "설정·라이선스", actions: [...ALWAYS_AVAILABLE_ACTIONS, GLUE_CONFIG_UPDATE_ACTION] },
+    { label: "설정·라이선스", actions: [...ALWAYS_AVAILABLE_ACTIONS, GLUE_CONFIG_UPDATE_ACTION, EXTERNAL_CLOUD_CENTER_SETTINGS] },
     { label: "보안", actions: ["run_security_patch", SECURITY_EVIDENCE_ACTION, SSH_PORT_CHANGE_ACTION] },
     { label: "업데이트", actions: [VERSION_UPDATE_ACTION] },
     { label: "모니터링", actions: [MONITORING_CONFIG_UPDATE_ACTION, MONITORING_RECONFIGURE_ACTION] },
@@ -131,6 +135,7 @@ const STAGE_LABELS: Record<string, string> = {
     cloud_vm_deploy: "클라우드센터 가상머신 배포",
     cloud_vm_configure: "클라우드센터 가상머신 배포",
     [CLOUD_CENTER_CONFIGURE_STAGE]: "클라우드센터 구성",
+    [EXTERNAL_CLOUD_CENTER_STAGE]: "기존 Mold에 클러스터 등록",
     [CLOUD_CENTER_CONNECT_STAGE]: "클라우드센터 연결",
     cloud_cluster_configure: "클라우드 PCS 구성",
     cloud_resource_configure: "클라우드 리소스 구성",
@@ -154,6 +159,7 @@ const STAGE_WAITING_MESSAGES: Record<string, string> = {
     local_storage_configure: "로컬 스토리지 구성을 기다리는 중입니다.",
     cloud_vm_configure: "클라우드센터 가상머신 배포를 기다리는 중입니다.",
     [CLOUD_CENTER_CONFIGURE_STAGE]: "클라우드센터 구성을 기다리는 중입니다.",
+    [EXTERNAL_CLOUD_CENTER_STAGE]: "기존 Mold에서 이 클러스터를 등록하고 완료를 확인하세요.",
     [MONITORING_CENTER_CONFIGURE_STAGE]: "모니터링센터 구성을 기다리는 중입니다.",
 };
 
@@ -203,6 +209,8 @@ const ACTION_LABELS: Record<string, string> = {
     configure_local_storage: "로컬 스토리지 구성",
     deploy_cloud_vm: "클라우드센터 가상머신 배포",
     configure_cloud_vm: "클라우드센터 구성",
+    [EXTERNAL_CLOUD_CENTER_SETTINGS]: "기존 클라우드센터 연결",
+    register_external_cloud_center: "기존 Mold에 클러스터 등록",
     configure_cloud_cluster: "클라우드 PCS 구성",
     configure_cloud_resource: "클라우드 리소스 구성",
     configure_monitoring: "모니터링센터 구성",
@@ -232,6 +240,7 @@ const ACTION_STAGE: Record<string, string> = {
     configure_local_storage: "local_storage_configure",
     deploy_cloud_vm: "cloud_vm_configure",
     configure_cloud_vm: CLOUD_CENTER_CONFIGURE_STAGE,
+    register_external_cloud_center: EXTERNAL_CLOUD_CENTER_STAGE,
     configure_cloud_cluster: CLOUD_CENTER_CONFIGURE_STAGE,
     configure_cloud_resource: CLOUD_CENTER_CONFIGURE_STAGE,
     configure_monitoring: MONITORING_CENTER_CONFIGURE_STAGE,
@@ -269,6 +278,7 @@ const FLOW_STAGE_PRIMARY_ACTIONS: Record<string, string[]> = {
     local_storage_configure: ["configure_local_storage"],
     cloud_vm_configure: ["deploy_cloud_vm"],
     [CLOUD_CENTER_CONFIGURE_STAGE]: ["configure_cloud_vm"],
+    [EXTERNAL_CLOUD_CENTER_STAGE]: ["register_external_cloud_center"],
     [MONITORING_CENTER_CONFIGURE_STAGE]: ["configure_monitoring"],
     [SECURITY_PATCH_STAGE]: ["run_security_patch"],
 };
@@ -285,6 +295,7 @@ const STAGE_CLICK_ACTION: Record<string, string> = {
     local_storage_configure: "configure_local_storage",
     cloud_vm_configure: "deploy_cloud_vm",
     [CLOUD_CENTER_CONFIGURE_STAGE]: "configure_cloud_vm",
+    [EXTERNAL_CLOUD_CENTER_STAGE]: "register_external_cloud_center",
     [CLOUD_CENTER_CONNECT_STAGE]: "open_cloud_center",
     [MONITORING_CENTER_CONFIGURE_STAGE]: "configure_monitoring",
     [MONITORING_CENTER_CONNECT_STAGE]: "open_monitoring_center",
@@ -314,6 +325,7 @@ const STAGE_DESCRIPTIONS: Record<string, string> = {
     local_storage_configure: "스토리지용 디스크를 선택해 로컬 스토리지를 구성합니다.",
     cloud_vm_configure: "가상머신의 자원과 네트워크를 설정하고 클라우드센터 가상머신(CCVM)을 배포합니다.",
     [CLOUD_CENTER_CONFIGURE_STAGE]: "클라우드센터 구성 스크립트를 실행해 배포된 가상머신에 초기 설정을 적용합니다.",
+    [EXTERNAL_CLOUD_CENTER_STAGE]: "기존 Mold의 Zone에 이 클러스터와 호스트를 등록합니다.",
     [CLOUD_CENTER_CONNECT_STAGE]: "API가 반환한 Cloud Center URL로 접속합니다.",
     [MONITORING_CENTER_CONFIGURE_STAGE]: "Wall Center URL에서 모니터링 구성을 완료하고 bootstrap.wall을 반영합니다.",
     [MONITORING_CENTER_CONNECT_STAGE]: "API가 반환한 Monitoring Center URL로 접속합니다.",
@@ -374,7 +386,11 @@ const STANDALONE_STAGES: StageItem[] = [
     { id: MONITORING_CENTER_CONFIGURE_STAGE, label: STAGE_LABELS[MONITORING_CENTER_CONFIGURE_STAGE] },
 ];
 
-export function stageItemsFor(osType: string): StageItem[] {
+export function stageItemsFor(osType: string, externalCenter = false): StageItem[] {
+    if (externalCenter && supportsExistingCloudCenter(osType)) {
+        const localStages = osType === "ablestack-vm" ? VM_STAGES : HCI_STAGES;
+        return [...localStages.slice(0, -3), { id: EXTERNAL_CLOUD_CENTER_STAGE, label: STAGE_LABELS[EXTERNAL_CLOUD_CENTER_STAGE] }];
+    }
     switch (osType) {
     case "powerflex":
     case "ablestack-hci":
@@ -435,6 +451,8 @@ function isStageDone(stage: string, status: DeployStatusData): boolean {
     case CLOUD_CENTER_CONFIGURE_STAGE:
     case CLOUD_CENTER_CONNECT_STAGE:
         return isTrueStatus(raw.cloudVmBootstrapStatus);
+    case EXTERNAL_CLOUD_CENTER_STAGE:
+        return status.cloudCenter?.registered === true;
     case "cloud_cluster_configure":
     case "cloud_resource_configure":
         return raw.cloudClusterStatus.toUpperCase() === "HEALTH_OK";
@@ -454,12 +472,13 @@ function isStageDone(stage: string, status: DeployStatusData): boolean {
 }
 
 export function isDeploymentComplete(status: DeployStatusData): boolean {
-    const requiredStages = stageItemsFor(status.osType).filter(({ id }) => CONFIGURATION_COMPLETION_STAGES.has(id));
+    const requiredStages = stageItemsFor(status.osType, status.cloudCenter?.mode === "external")
+        .filter(({ id }) => CONFIGURATION_COMPLETION_STAGES.has(id));
     return requiredStages.length > 0 && requiredStages.every(({ id }) => isStageDone(id, status));
 }
 
 export function effectiveCurrentStage(status: DeployStatusData): string {
-    const stages = stageItemsFor(status.osType);
+    const stages = stageItemsFor(status.osType, status.cloudCenter?.mode === "external");
     const firstIncomplete = stages.find((item) => !isStageDone(item.id, status));
 
     if (firstIncomplete) {
@@ -637,10 +656,12 @@ function rawStatusRows(status: DeployStatusData, storageMaintenanceActive: boole
           meta: storageClusterStatusMeta(raw.storageClusterStatus, storageMaintenanceActive) },
         { label: "GFS 구성", value: raw.gfsConfigureStatus },
         { label: "로컬 스토리지", value: raw.localConfigureStatus },
-        { label: "클라우드센터 가상머신", value: cloudVmStatus, meta: vmStatusMeta(cloudVmStatus) },
-        { label: "클라우드센터 구성", value: raw.cloudVmBootstrapStatus },
-        { label: "클라우드 PCS", value: raw.cloudClusterStatus },
-        { label: "모니터링", value: raw.monitoringStatus },
+        ...(status.cloudCenter?.mode === "external"
+            ? [{ label: "기존 Mold에 클러스터 등록", value: status.cloudCenter.registered ? "등록 확인" : "등록 확인 대기" }]
+            : [{ label: "클라우드센터 가상머신", value: cloudVmStatus, meta: vmStatusMeta(cloudVmStatus) },
+               { label: "클라우드센터 구성", value: raw.cloudVmBootstrapStatus },
+               { label: "클라우드 PCS", value: raw.cloudClusterStatus },
+               { label: "모니터링", value: raw.monitoringStatus }]),
         { label: "취약점 조치", value: raw.securityPatchStatus },
     ].filter((row) => row.value !== "");
 }
@@ -670,12 +691,14 @@ function managementActionsFor(status: DeployStatusData, isFlowComplete: boolean)
     const isClusterPrepared = hasLicense && isTrueStatus(status.raw.clusterConfigStatus);
     const hasHostCluster = isClusterPrepared && (STORAGE_CENTER_PRODUCT_TYPES.has(status.osType) || status.osType === "ablestack-vm");
     const hasStorageCluster = hasHostCluster && (status.osType === "ablestack-hci" || status.osType === "ablestack-hci-filesystem");
+    const externalCenter = status.cloudCenter?.mode === "external";
 
     return [
         ...ALWAYS_AVAILABLE_ACTIONS,
-        ...securityPatchAction(status, isFlowComplete),
+        ...(!externalCenter ? securityPatchAction(status, isFlowComplete) : []),
         ...(hasLicense || isFlowComplete ? [SECURITY_EVIDENCE_ACTION, VERSION_UPDATE_ACTION] : []),
-        ...(hasHostCluster ? [SSH_PORT_CHANGE_ACTION, MONITORING_CONFIG_UPDATE_ACTION] : []),
+        ...(hasHostCluster ? [SSH_PORT_CHANGE_ACTION, ...(!externalCenter ? [MONITORING_CONFIG_UPDATE_ACTION] : [])] : []),
+        ...(isClusterPrepared && supportsExistingCloudCenter(status.osType) ? [EXTERNAL_CLOUD_CENTER_SETTINGS] : []),
         ...(isTrueStatus(status.raw.monitoringStatus) && isRunningStatus(status.raw.cloudVmStatus)
             ? [MONITORING_RECONFIGURE_ACTION] : []),
         ...(hasStorageCluster ? [GLUE_CONFIG_UPDATE_ACTION, ...SYSTEM_MANAGEMENT_ACTIONS] : []),
@@ -692,7 +715,7 @@ function connectionActions(status: DeployStatusData): string[] {
         actions.push("open_storage_center");
     }
 
-    if (isStageDone(CLOUD_CENTER_CONFIGURE_STAGE, status)) {
+    if (status.cloudCenter?.mode === "external" ? Boolean(status.cloudCenter.url) : isStageDone(CLOUD_CENTER_CONFIGURE_STAGE, status)) {
         actions.push("open_cloud_center");
     }
 
@@ -808,12 +831,15 @@ function ClusterStatusSummary({ status, storageMaintenanceActive, cloudVmStatus 
 }) {
     const { raw, osType } = status;
     const hasStorageCenter = STORAGE_CENTER_PRODUCT_TYPES.has(osType);
+    const externalCenter = status.cloudCenter?.mode === "external";
+    const centerMeta = { color: "grey", label: "기존 클라우드센터 연결" };
     const rows = [
         ...(hasStorageCenter ? [{ title: "스토리지 클러스터 상태",
             ...storageClusterStatusMeta(raw.storageClusterStatus, storageMaintenanceActive) }] : []),
-        ...(osType !== "ablestack-standalone" ? [{ title: "호스트 클러스터 상태", ...clusterStatusMeta(raw.cloudClusterStatus) }] : []),
+        ...(osType !== "ablestack-standalone" ? [{ title: "호스트 클러스터 상태",
+            ...(externalCenter && osType !== "ablestack-vm" ? centerMeta : clusterStatusMeta(raw.cloudClusterStatus)) }] : []),
         ...(hasStorageCenter ? [{ title: "스토리지센터 가상머신 상태", ...vmStatusMeta(raw.storageVmStatus) }] : []),
-        { title: "클라우드센터 가상머신 상태", ...vmStatusMeta(cloudVmStatus) },
+        { title: "클라우드센터 가상머신 상태", ...(externalCenter ? centerMeta : vmStatusMeta(cloudVmStatus)) },
     ];
 
     return (
@@ -1040,7 +1066,7 @@ export default function DeploymentOverview({
         !data.checkedAt &&
         !data.osType;
     const useStatusPlaceholder = isInitialStatusLoading || isStatusUnavailable;
-    const stages = useStatusPlaceholder ? [] : stageItemsFor(data.osType);
+    const stages = useStatusPlaceholder ? [] : stageItemsFor(data.osType, data.cloudCenter?.mode === "external");
     const currentStage = useStatusPlaceholder ? "" : effectiveCurrentStage(data);
     const currentIndex = stages.findIndex((item) => item.id === currentStage);
     const currentStageLabel = useStatusPlaceholder
@@ -1311,8 +1337,10 @@ export default function DeploymentOverview({
                                     </div>
                                 </div>
                                 <div>
-                                    <span>Mold 버전</span>
-                                    <strong title={moldVersionError || undefined}>{moldVersion}</strong>
+                                    <span>{data.cloudCenter?.mode === "external" ? "Mold 운영 클러스터" : "Mold 버전"}</span>
+                                    <strong title={data.cloudCenter?.mode === "external" ? undefined : moldVersionError || undefined}>
+                                        {data.cloudCenter?.mode === "external" ? data.cloudCenter.name || "기존 클라우드센터" : moldVersion}
+                                    </strong>
                                 </div>
                             </div>
 

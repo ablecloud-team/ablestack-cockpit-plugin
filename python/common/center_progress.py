@@ -30,6 +30,10 @@ def update_properties(path, change):
 
 
 def center_update(path, operation, identity=''):
+    if operation == 'cloud-center-config':
+        configuration = json.loads(identity)
+        return update_properties(path, lambda settings: settings.update(cloud_center=configuration))
+
     def change(settings):
         boot = settings.setdefault('bootstrap', {})
         monitoring = settings.setdefault('monitoring', {})

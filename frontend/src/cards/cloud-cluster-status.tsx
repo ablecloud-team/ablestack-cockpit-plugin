@@ -82,10 +82,11 @@ const fenceDeviceStatuses: Record<string, { tone: string; label: string }> = {
 interface CloudClusterStatusProps {
   pollingEnabled?: boolean;
   readOnly?: boolean;
+  existingCenterOwner?: string;
   onReadyChange?: (ready: boolean) => void;
 }
 
-export default function CloudClusterStatus({ pollingEnabled = true, readOnly = false, onReadyChange }: CloudClusterStatusProps) {
+export default function CloudClusterStatus({ pollingEnabled = true, readOnly = false, existingCenterOwner, onReadyChange }: CloudClusterStatusProps) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState<CloudClusterConfirmAction | null>(null);
   const [isMigrationModalOpen, setIsMigrationModalOpen] = React.useState(false);
@@ -117,6 +118,7 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
   const migrationNodes = data.onlineNodes.filter((node) => node !== data.executionNode);
   const currentConfirmAction = confirmAction ? CLOUD_CLUSTER_ACTIONS[confirmAction] : null;
   const hostnames = new Map(data.nodes.map(node => [node.name, node.hostname]));
+  const executionNode = existingCenterOwner ? "" : data.executionNode;
   const nodeTableContainer = React.useRef<HTMLDivElement>(null);
   const scrollableNodes = data.nodes.length > VISIBLE_NODE_ROWS;
 
@@ -305,11 +307,12 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
           <InfoItem label="온라인 노드">
             {data.nodes.length ? `${data.onlineNodes.length} / ${data.nodes.length}` : "확인 불가"}
           </InfoItem>
-          <InfoItem label="CCVM 상태">
-            <DotStatus tone={isCloudVmRunning ? "green" : data.resourceStatus === "정지" ? "red" : "grey"}>
-              {isCloudVmRunning ? "실행 중" : data.resourceStatus === "정지" ? "정지" : "확인 불가"}
-            </DotStatus>
-          </InfoItem>
+          {existingCenterOwner ? <InfoItem label="클라우드센터 운영 클러스터">{existingCenterOwner}</InfoItem> :
+            <InfoItem label="CCVM 상태">
+              <DotStatus tone={isCloudVmRunning ? "green" : data.resourceStatus === "정지" ? "red" : "grey"}>
+                {isCloudVmRunning ? "실행 중" : data.resourceStatus === "정지" ? "정지" : "확인 불가"}
+              </DotStatus>
+            </InfoItem>}
         </InfoGrid>
 
         <section aria-labelledby={scrollableNodes ? undefined : "ct-host-cluster-nodes-heading"}>
@@ -339,9 +342,9 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
                       <Td dataLabel="클러스터 IP" className="ct-status-card__info-value--mono">{node.ip || "—"}</Td>
                       <Td dataLabel="상태"><DotStatus tone={node.online ? "green" : "red"}>{node.online ? "온라인" : "오프라인"}</DotStatus></Td>
                       <Td dataLabel="역할">
-                        {node.name === data.executionNode || node.name === data.currentDc ? (
+                        {node.name === executionNode || node.name === data.currentDc ? (
                           <div className="ct-status-card__host-roles">
-                            {node.name === data.executionNode && <Label color="blue" isCompact>CCVM 실행</Label>}
+                            {node.name === executionNode && <Label color="blue" isCompact>CCVM 실행</Label>}
                             {node.name === data.currentDc && <Label color="purple" isCompact>클러스터 마스터(DC)</Label>}
                           </div>
                         ) : "—"}

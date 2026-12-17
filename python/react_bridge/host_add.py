@@ -8,7 +8,8 @@ import time
 import xml.etree.ElementTree as ET
 
 from guest_ssh import sync_known_hosts
-from operations import flag
+from cloud_center import cloud_center
+from operations import checked, flag
 from progress import emit, run
 from subprocess import TimeoutExpired
 
@@ -464,8 +465,10 @@ def add_host(a, payload):
         if any(value in item.values() for item in previous):
             raise ValueError('이미 기존 클러스터에 등록된 이름 또는 IP입니다. ' + value)
     issuer = node_name(previous[0]['hostname'])
-    address = run(a, '기존 PCS 관리망과 추가 호스트의 연결 확인',
-                  lambda: management_network(a, cluster, row, previous))
+    prepared_with_existing_center = cloud_center(cluster, kind)['mode'] == 'external'
+    storage_only_hci = kind == 'ablestack-hci' and prepared_with_existing_center
+    address = row['ablecube'] if storage_only_hci else run(a, '기존 PCS 관리망과 추가 호스트의 연결 확인',
+                                                           lambda: management_network(a, cluster, row, previous))
     argv = ['python3', AGENT_DIR + '/cluster_extension.py', 'request']
     request = {'name': name, 'base': {'clusterConfig': cluster}, 'host': row, 'pcs_address': address}
     def issue_registration():
@@ -488,17 +491,25 @@ def add_host(a, payload):
 
     run(a, '기존 노드와 추가 호스트의 양방향 통신 확인',
         lambda: wait_until(connected, 'Cube Agent 통신이 완료되지 않았습니다.'))
-    run(a, 'CCVM 마이그레이션용 호스트 공개키 등록',
-        lambda: sync_migration_keys(a, row, previous, address, cluster))
-    cib = get_cib(a, issuer)
-    gfs = kind == 'ablestack-vm'
-    run(a, '기존 클라우드센터 VM의 실행 환경 준비', lambda: copy_ccvm(a, issuer, cib, gfs, previous))
-    filesystem = None
-    if gfs:
-        node_count = 1 + sum(bool(value) and value != address for value in cluster['pcsCluster'].values())
-        filesystem = run(a, 'GFS2 공유 디스크, fencing, DLM 및 저널 준비',
-                         lambda: gfs_prepare(a, issuer, cib, address, name, data['ipmi'], node_count))
-    run(a, '기존 PCS 클러스터에 추가 호스트 가입', lambda: add_pcs_node(a, issuer, address, filesystem, name))
+    settings = json.loads(a.command(['cat', PLUGIN + '/tools/properties/ablestack.json'],
+                                    target=issuer, record=False))
+    center = cloud_center(settings, kind)
+    if prepared_with_existing_center and center['mode'] != 'external':
+        center = cloud_center(cluster, kind)
+    existing_center = center['mode'] == 'external'
+    if not storage_only_hci:
+        cib = get_cib(a, issuer)
+        gfs = kind == 'ablestack-vm'
+        if not existing_center:
+            run(a, 'CCVM 마이그레이션용 호스트 공개키 등록',
+                lambda: sync_migration_keys(a, row, previous, address, cluster))
+            run(a, '기존 클라우드센터 VM의 실행 환경 준비', lambda: copy_ccvm(a, issuer, cib, gfs, previous))
+        filesystem = None
+        if gfs:
+            node_count = 1 + sum(bool(value) and value != address for value in cluster['pcsCluster'].values())
+            filesystem = run(a, 'GFS2 공유 디스크, fencing, DLM 및 저널 준비',
+                             lambda: gfs_prepare(a, issuer, cib, address, name, data['ipmi'], node_count))
+        run(a, '기존 PCS 클러스터에 추가 호스트 가입', lambda: add_pcs_node(a, issuer, address, filesystem, name))
 
     def sync():
         old_names = [item['hostname'] for item in previous]
@@ -509,7 +520,9 @@ def add_host(a, payload):
             if node != issuer:
                 command_json(a, script, [profile if node in old_names else None, entries, []], target=node)
         all_entries = [pair for item in profile['clusterConfig']['hosts'] for pair in host_entries(item)]
-        aliases = [(new['ablecube'], ['ablecube']), (profile['clusterConfig']['ccvm']['ip'], ['ccvm', 'ccvm-mngt'])]
+        aliases = [(new['ablecube'], ['ablecube'])]
+        if ccvm_ip := profile['clusterConfig'].get('ccvm', {}).get('ip'):
+            aliases.append((ccvm_ip, ['ccvm', 'ccvm-mngt']))
         for field, alias in [('ablecubePn', 'pn-ablecube'), ('scvmMngt', 'scvm-mngt'),
                              ('scvm', 'scvm'), ('scvmCn', 'cn-scvm')]:
             if new.get(field):
@@ -519,10 +532,11 @@ def add_host(a, payload):
     run(a, '기존 호스트와 추가 호스트에 클러스터 구성 파일 동기화', sync)
     sync_known_hosts(a, profile=profile['clusterConfig'])
 
-    # Inherit the state of the shared CCVM, without flagging the new SCVM as configured.
-    settings = json.loads(a.command(['cat', PLUGIN + '/tools/properties/ablestack.json'],
-                                    target=issuer, record=False))
+    if existing_center:
+        checked(a, 'common/center_progress.py', ['cloud-center-config', json.dumps(center)])
     for section, key in [('bootstrap', 'ccvm'), ('bootstrap', 'gfs_configure'), ('monitoring', 'wall')]:
+        if existing_center and key != 'gfs_configure':
+            continue
         if str(settings.get(section, {}).get(key, False)).lower() == 'true':
             flag(a, section, key)
     return {'code': 200, 'message': '추가 호스트 구성이 완료되었습니다.'}

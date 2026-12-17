@@ -11,6 +11,7 @@ import socket
 import tempfile
 import zipfile
 from urllib.parse import parse_qs, urlsplit
+from cloud_center import cloud_center, configure_cloud_center, require_local_center
 from progress import report_scvm_placement, run, tool_label
 
 PATHS = {
@@ -21,7 +22,7 @@ PATHS = {
     'gluecluster/config', 'gluecluster/url', 'gfs/manage', 'clvm/manage', 'hba/manage',
     'multipath/sync', 'auto-shutdown', 'ccvm/monitoring/config', 'version/update',
     'security/patch', 'security/evidence', 'security/evidence/download', 'url',
-    'deploy/jobs', 'deploy/run', 'hosts/remove', 'system/config', 'cluster/registration',
+    'deploy/jobs', 'deploy/run', 'hosts/remove', 'system/config', 'cluster/registration', 'cloud-center/config',
     'local/manage', 'rbd/manage', 'glue/config/update', '_tasks', 'backup/manage',
     'powerflex/status', 'powerflex/manage', 'glue/catalog', 'glue/service', 'system/context',
 }
@@ -221,6 +222,7 @@ def download(a, body):
 def dispatch(a, request, reporter=None):
     if request.get('path', '').startswith('/api/v1/mold/'):
         from mold import handle
+        require_local_center(a)
         return handle(a, request, reporter)
     path, query = split_request(request)
     body = request.get('body') or {}
@@ -233,6 +235,8 @@ def dispatch(a, request, reporter=None):
            'system/context', 'glue/catalog'} or
            path.startswith(('_tasks/', 'hosts/remove/jobs/')) or request['path'] == '/api/v1/version'):
         raise ValueError('이 작업에는 실행 요청이 필요합니다.')
+    if path.startswith('ccvm/') or path in {'cloudinit/ccvm/generate', 'db/dump', 'backup/manage', 'pcs/control'}:
+        require_local_center(a)
     if path == '_tasks':
         from tasks import list_tasks
         return {'code': 200, 'jobs': list_tasks()}
@@ -313,6 +317,8 @@ def dispatch(a, request, reporter=None):
         if action == 'gfs-configure':
             return flag(a, 'bootstrap', 'gfs_configure', all_hosts=True)
         raise ValueError('지원하지 않는 설정 변경입니다.')
+    if path == 'cloud-center/config':
+        return configure_cloud_center(a, body)
     if path == 'scvm/lifecycle':
         if action == 'restore' and a.props().get('deployment_identity', {}).get('scvm_redeploy') is True:
             raise ValueError('전체 SCVM을 새로 배포하는 중입니다. 미등록 호스트에는 새 VM을 배포해 주세요.')
@@ -392,8 +398,17 @@ def dispatch(a, request, reporter=None):
     if path in ('gluecluster/config', 'glue/config/update'):
         return checked(a, 'glue/update_glue_config.py', ['update'], target='scvm')
     if path in ('url', 'gluecluster/url'):
-        option = query.get('option', ['storageCenter' if path.startswith('glue') else 'cloudCenter'])[0]
-        result = checked(a, 'url/create_address.py', [choice(option, ('storageCenter', 'cloudCenter', 'wallCenter', 'cloudCenterVm', 'storageCenterVm'))])
+        option = choice(query.get('option', ['storageCenter' if path.startswith('glue') else 'cloudCenter'])[0],
+                        ('storageCenter', 'cloudCenter', 'wallCenter', 'cloudCenterVm', 'storageCenterVm'))
+        if option in ('cloudCenter', 'cloudCenterVm', 'wallCenter'):
+            center = cloud_center(a.props(), a.cluster().get('type'))
+            if center['mode'] == 'external':
+                if option == 'cloudCenter' and center['url']:
+                    return {'code': 200, 'val': {option: center['url']}}
+                if option == 'cloudCenter':
+                    raise ValueError('기존 클라우드센터의 HTTPS 주소를 설정해 주세요.')
+                raise ValueError('연결한 클라우드센터는 운영 클러스터에서 관리합니다.')
+        result = checked(a, 'url/create_address.py', [option])
         value = result.get('val')
         if isinstance(value, str):
             return {'code': 200, 'val': {option: value}}
@@ -509,6 +524,8 @@ def storage_action(a, path, body):
                    'check-host', 'check-stonith', 'remove-host', 'create-ccvm-cluster'}
     clvm_actions = {'list-hba-wwn', 'list-clvm', 'create-clvm', 'delete-clvm', 'delete-gfs', 'extend', 'add-extend', 'rescan', 'scan', 'list-gfs'}
     choice(action, gfs_actions | clvm_actions)
+    if action == 'create-ccvm-cluster':
+        require_local_center(a)
     if action in ('init-pcs-cluster', 'configure-stonith', 'create-gfs'):
         profile = a.cluster()
         if profile.get('type') == 'ablestack-vm':

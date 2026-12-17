@@ -9,6 +9,12 @@
     "monitoring": {
         "wall": "false"
     },
+    "cloud_center": {
+        "mode": "local",
+        "url": "",
+        "name": "",
+        "registered": false
+    },
     "license": {
         "status": "false",
         "type": ""

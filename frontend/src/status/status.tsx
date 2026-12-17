@@ -3,12 +3,13 @@ import React from "react";
 import {
     PageSection,
     PageSectionVariants,
-    Button, Checkbox, Flex, FlexItem, Title,
+    Button, Card, CardBody, CardHeader, CardTitle, Checkbox, Flex, FlexItem, Title,
 } from "@patternfly/react-core";
 import { Gallery } from "@patternfly/react-core/dist/esm/layouts/Gallery";
 
 import CloudClusterStatus from "../cards/cloud-cluster-status.tsx";
 import CloudVmStatus from "../cards/cloud-vm-status.tsx";
+import { InfoGrid, InfoItem, StatusCardHeading } from "../cards/status-card-layout";
 import GfsDiskStatus from "../cards/gfs-disk-status.tsx";
 import GfsResourceStatus from "../cards/gfs-resource-status.tsx";
 import StorageClusterStatus from "../cards/storage-cluster-status.tsx";
@@ -18,6 +19,7 @@ import { bootstrapCCVM } from "../services/api/cloud-vm-deploy.ts";
 import {
     DEPLOY_STATUS_FALLBACK,
     fetchDeployUrl,
+    supportsExistingCloudCenter,
     type DeployStatusData,
     type DeployUrlOption,
 } from "../services/api/deploy-status.ts";
@@ -30,6 +32,7 @@ import StorageVmDeployWizardModal from "../wizard/storage-vm-deploy-wizard.tsx";
 import AblestackUpdateModal from "./ablestack-update-modal.tsx";
 import AllInOneControlModal from "./all-in-one-control-modal.tsx";
 import CloudResourceConfigureModal from "./cloud-resource-configure-modal.tsx";
+import ExternalCloudCenterModal from "./external-cloud-center-modal.tsx";
 import ConfigFileDownloadModal from "./config-file-download-modal.tsx";
 import CaptureReportModal from "./capture-report-modal.tsx";
 import DeploymentOverview, { isDeploymentComplete } from "./deployment-overview.tsx";
@@ -59,6 +62,26 @@ interface StorageReconfigurePlan {
     targets: string[];
 }
 
+function ExternalCenterCard({ kind, owner, registered }: { kind: "cluster" | "vm"; owner: string; registered: boolean }) {
+    const vm = kind === "vm";
+    return <Card className="ct-status-card">
+        <CardHeader className="ct-status-card__header">
+            <CardTitle><StatusCardHeading
+              icon={<span className="ct-status-card__emoji" aria-hidden="true">{vm ? "🖥" : "☁"}</span>}
+              title={vm ? "클라우드센터 가상머신 상태" : "호스트 클러스터 상태"}
+              subtitle={vm ? "Cloud Center VM" : "Host Cluster"} tone={vm ? "cloud-vm" : "cloud"} />
+            </CardTitle>
+        </CardHeader>
+        <CardBody>
+            <InfoGrid>
+                <InfoItem label="관리 방식" full>기존 클라우드센터 연결</InfoItem>
+                <InfoItem label="운영 클러스터" full>{owner}</InfoItem>
+                <InfoItem label="Mold 등록" full>{registered ? "운영자가 등록을 확인했습니다." : "등록 확인 대기"}</InfoItem>
+            </InfoGrid>
+        </CardBody>
+    </Card>;
+}
+
 export default function StatusPage() {
     const [backupOpen, setBackupOpen] = React.useState(false);
     const [sharedOpen, setSharedOpen] = React.useState(false);
@@ -71,6 +94,7 @@ export default function StatusPage() {
     const [storageVmDeployMode, setStorageVmDeployMode] = React.useState<"initial" | "fresh" | "restore-unavailable" | null>(null);
     const [isStorageVmRecoveryRequested, setStorageVmRecoveryRequested] = React.useState(false);
     const [isCloudVmWizardOpen, setIsCloudVmWizardOpen] = React.useState(false);
+    const [externalCenterModal, setExternalCenterModal] = React.useState<"settings" | "registration" | null>(null);
     const [isMonitoringWizardOpen, setIsMonitoringWizardOpen] = React.useState(false);
     const [isGfsWizardOpen, setIsGfsWizardOpen] = React.useState(false);
     const [isConfigFileDownloadOpen, setIsConfigFileDownloadOpen] = React.useState(false);
@@ -91,6 +115,7 @@ export default function StatusPage() {
     const [isCheckingStorageReconfigure, setIsCheckingStorageReconfigure] = React.useState(false);
     const [isStorageReconfigureConfirmed, setIsStorageReconfigureConfirmed] = React.useState(false);
     const [deployStatus, setDeployStatus] = React.useState<DeployStatusData>(DEPLOY_STATUS_FALLBACK);
+    const externalCenter = deployStatus.cloudCenter?.mode === "external" ? deployStatus.cloudCenter : undefined;
     const [storageMaintenanceActive, setStorageMaintenanceActive] = React.useState(false);
     const [observedCloudVmStatus, setObservedCloudVmStatus] = React.useState("");
     const [actionNotice, setActionNotice] = React.useState("");
@@ -259,6 +284,12 @@ export default function StatusPage() {
         case "deploy_cloud_vm":
             setIsCloudVmWizardOpen(true);
             break;
+        case "configure_external_cloud_center":
+            setExternalCenterModal("settings");
+            break;
+        case "register_external_cloud_center":
+            setExternalCenterModal(externalCenter?.url ? "registration" : "settings");
+            break;
         case "configure_cloud_vm":
             setCenterKind('ccvm');
             setCloudCenterConfigureError("");
@@ -313,6 +344,16 @@ export default function StatusPage() {
         if (!isKnownProduct || !isLicenseRegistered || !isClusterPrepared) {
             return null;
         }
+        const owner = externalCenter?.name || externalCenter?.url || "기존 Mold";
+        const cloudClusterCard = externalCenter && osType !== "ablestack-vm"
+            ? <ExternalCenterCard key="cloud-cluster" kind="cluster" owner={owner} registered={externalCenter.registered} />
+            : <CloudClusterStatus key="cloud-cluster" pollingEnabled={deployStatus.polling.cloudCluster.enabled}
+                readOnly={Boolean(externalCenter)} existingCenterOwner={externalCenter ? owner : undefined}
+                onReadyChange={setIsHostClusterReady} />;
+        const cloudVmCard = externalCenter
+            ? <ExternalCenterCard key="cloud-vm" kind="vm" owner={owner} registered={externalCenter.registered} />
+            : <CloudVmStatus key="cloud-vm" pollingEnabled={deployStatus.polling.cloudVm.enabled}
+                onVmStatusChange={setObservedCloudVmStatus} />;
 
         const addGfsCards = () => {
             if (!usesGfs) return;
@@ -332,29 +373,11 @@ export default function StatusPage() {
                   pollingEnabled={deployStatus.polling.gfsResource.enabled}
                 />
             );
-            cards.push(
-                <CloudClusterStatus
-                  key="cloud-cluster"
-                  pollingEnabled={deployStatus.polling.cloudCluster.enabled}
-                  onReadyChange={setIsHostClusterReady}
-                />
-            );
+            cards.push(cloudClusterCard);
             cards.push(<GfsDiskStatus key="gfs-disk" pollingEnabled={deployStatus.polling.gfsDisk.enabled} />);
-            cards.push(
-                <CloudVmStatus
-                  key="cloud-vm"
-                  pollingEnabled={deployStatus.polling.cloudVm.enabled}
-                  onVmStatusChange={setObservedCloudVmStatus}
-                />
-            );
+            cards.push(cloudVmCard);
         } else if (osType === "ablestack-standalone") {
-            cards.push(
-                <CloudVmStatus
-                  key="cloud-vm"
-                  pollingEnabled={deployStatus.polling.cloudVm.enabled}
-                  onVmStatusChange={setObservedCloudVmStatus}
-                />
-            );
+            cards.push(cloudVmCard);
         } else if (osType === "ablestack-hci-filesystem") {
             cards.push(
                 <StorageClusterStatus
@@ -363,13 +386,7 @@ export default function StatusPage() {
                   onMaintenanceChange={setStorageMaintenanceActive}
                 />
             );
-            cards.push(
-                <CloudClusterStatus
-                  key="cloud-cluster"
-                  pollingEnabled={deployStatus.polling.cloudCluster.enabled}
-                  onReadyChange={setIsHostClusterReady}
-                />
-            );
+            cards.push(cloudClusterCard);
             cards.push(
                 <StorageVmStatus
                   key="storage-vm"
@@ -381,13 +398,7 @@ export default function StatusPage() {
                   onStatusChange={refreshAfterStorageVmAction}
                 />
             );
-            cards.push(
-                <CloudVmStatus
-                  key="cloud-vm"
-                  pollingEnabled={deployStatus.polling.cloudVm.enabled}
-                  onVmStatusChange={setObservedCloudVmStatus}
-                />
-            );
+            cards.push(cloudVmCard);
             addGfsCards();
         } else {
             cards.push(
@@ -397,13 +408,7 @@ export default function StatusPage() {
                   onMaintenanceChange={setStorageMaintenanceActive}
                 />
             );
-            cards.push(
-                <CloudClusterStatus
-                  key="cloud-cluster"
-                  pollingEnabled={deployStatus.polling.cloudCluster.enabled}
-                  onReadyChange={setIsHostClusterReady}
-                />
-            );
+            cards.push(cloudClusterCard);
             cards.push(
                 <StorageVmStatus
                   key="storage-vm"
@@ -415,13 +420,7 @@ export default function StatusPage() {
                   onStatusChange={refreshAfterStorageVmAction}
                 />
             );
-            cards.push(
-                <CloudVmStatus
-                  key="cloud-vm"
-                  pollingEnabled={deployStatus.polling.cloudVm.enabled}
-                  onVmStatusChange={setObservedCloudVmStatus}
-                />
-            );
+            cards.push(cloudVmCard);
         }
 
         if (cards.length === 0) {
@@ -448,7 +447,7 @@ export default function StatusPage() {
                     <FlexItem flex={{ default: 'flex_1' }}><Title headingLevel="h1">ABLESTACK Cube <small>{hostname}</small></Title></FlexItem>
                     <Button variant="link" onClick={() => setIsLicenseManagementOpen(true)}>라이선스 관리</Button>
                     <Button variant="secondary" onClick={refreshDeployOverview}>상태 새로고침</Button>
-                    <Button variant="link" onClick={() => setBackupOpen(true)}>백업·복원</Button>
+                    {!externalCenter && <Button variant="link" onClick={() => setBackupOpen(true)}>백업·복원</Button>}
                 </Flex>
                 <TaskProgress hideSucceeded />
             </PageSection>
@@ -506,6 +505,7 @@ export default function StatusPage() {
 
             <StorageVmDeployWizardModal
               isOpen={storageVmDeployMode !== null}
+              usesExistingCenter={Boolean(externalCenter)}
               missingOnly={storageVmDeployMode === "fresh" || storageVmDeployMode === "restore-unavailable"}
               joinExistingCluster={(storageVmDeployMode === "fresh" || storageVmDeployMode === "restore-unavailable") &&
                   deployStatus.raw.storageVmBootstrapStatus.toLowerCase() === "true" && deployStatus.osType !== "powerflex"}
@@ -514,11 +514,20 @@ export default function StatusPage() {
             />
 
             <CloudVmDeployWizardModal
-              isOpen={isCloudVmWizardOpen}
+              isOpen={isCloudVmWizardOpen && !externalCenter}
               onClose={() => setIsCloudVmWizardOpen(false)}
               onCompleted={refreshDeployOverview}
               clusterType={deployStatus.osType as DeployClusterType}
+              onUseExternal={supportsExistingCloudCenter(deployStatus.osType) ? () => {
+                  setIsCloudVmWizardOpen(false);
+                  setExternalCenterModal("settings");
+              } : undefined}
             />
+            {externalCenterModal && <ExternalCloudCenterModal mode={externalCenterModal} config={deployStatus.cloudCenter}
+              onClose={() => setExternalCenterModal(null)} onSaved={() => {
+                  setExternalCenterModal(null);
+                  refreshDeployOverview();
+              }} />}
 
             <ConfirmActionModal
               isOpen={isCloudCenterConfigureOpen}
@@ -570,7 +579,7 @@ export default function StatusPage() {
               clusterType={deployStatus.osType}
               onClose={() => setIsCaptureReportOpen(false)}
             />}
-            <VmBackupModal isOpen={backupOpen} onClose={() => setBackupOpen(false)} />
+            <VmBackupModal isOpen={backupOpen && !externalCenter} onClose={() => setBackupOpen(false)} />
             <LocalStorageModal isOpen={localStorageOpen} onClose={() => setLocalStorageOpen(false)} onCompleted={refreshDeployOverview} />
             <SharedStorageModal isOpen={sharedOpen} onClose={() => setSharedOpen(false)} onReady={() => {
                 setSharedOpen(false); setGfsInventory('rbd'); setIsGfsWizardOpen(true);

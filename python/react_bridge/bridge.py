@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / 'python/vm'))
 TASK_LOG = None
 
 from processes import run as run_local
+from cloud_center import cloud_center
 from scvm_recovery import saved_scvm_xml
 from center_state import (GLUE_TYPES, MISSING, QUERY_ERRORS, UNKNOWN, ccvm_evidence, fresh_ccvm, fresh_scvms,
                           local_vm, ready_scvms, vm_inventory, vm_query)
@@ -100,8 +101,11 @@ def pcs_target():
     return success(tool('pcs/pcsExehost.py')).get('val')
 
 
-def pcs_status():
-    return tool('cloud_cluster_status/card-cloud-cluster-status.py', ['infrastructureDetail'], target=pcs_target())
+def pcs_status(storage_only=False):
+    args = ['infrastructureDetail']
+    if storage_only:
+        args.append('--storage-only')
+    return tool('cloud_cluster_status/card-cloud-cluster-status.py', args, target=pcs_target())
 
 
 def license_status():
@@ -120,6 +124,9 @@ def deployment_status():
     config, settings = cluster(), props()
     kind = config.get('type', '')
     boot = settings.get('bootstrap', {})
+    center = cloud_center(settings, kind)
+    external_center = center['mode'] == 'external'
+    storage_pcs = external_center and kind == 'ablestack-vm'
     license_response = license_status()
     if str(license_response.get('code')) != '404':
         success(license_response)
@@ -135,7 +142,9 @@ def deployment_status():
     all_storage_running = storage_states == {'running'}
     warnings = []
     try:
-        infrastructure = pcs_status() if prepared and kind != 'ablestack-standalone' else {}
+        infrastructure = {}
+        if prepared and kind != 'ablestack-standalone' and (not external_center or storage_pcs):
+            infrastructure = pcs_status(storage_only=True) if storage_pcs else pcs_status()
         if str(infrastructure.get('code', 200)) != '400':
             success(infrastructure)
         infrastructure = infrastructure.get('val', {}) if str(infrastructure.get('code')) == '200' else {}
@@ -144,7 +153,7 @@ def deployment_status():
         warnings.append({'key': 'infrastructure_status',
                          'message': '인프라 클러스터 상태를 조회하지 못했습니다. 연결 상태를 확인한 후 새로고침해 주세요.'})
     ccvm = ''
-    if prepared:
+    if prepared and not external_center:
         if infrastructure.get('ccvm_role') == 'Stopped':
             ccvm = 'shut off'
         elif infrastructure.get('ccvm_running_node'):
@@ -163,8 +172,8 @@ def deployment_status():
         'scvm_bootstrap_status': str(boot.get('scvm', 'false')).lower(),
         'sc_status': '', 'cc_status': {'ok': 'HEALTH_OK', 'warn': 'HEALTH_WARN', 'err': 'HEALTH_ERR'}.get(infrastructure.get('health'), ''),
         'ccvm_status': ccvm,
-        'ccvm_bootstrap_status': str(boot.get('ccvm', 'false')).lower(),
-        'wall_monitoring_status': str(settings.get('monitoring', {}).get('wall', 'false')).lower(),
+        'ccvm_bootstrap_status': 'false' if external_center else str(boot.get('ccvm', 'false')).lower(),
+        'wall_monitoring_status': 'false' if external_center else str(settings.get('monitoring', {}).get('wall', 'false')).lower(),
         'gfs_configure': str(boot.get('gfs_configure', 'false')).lower(),
         'local_configure': str(boot.get('local_configure', 'false')).lower(),
         'security_patch': str(settings.get('security_patch', {}).get('status', 'false')).lower(),
@@ -251,6 +260,12 @@ def deployment_status():
         elif kind == 'ablestack-standalone' and raw['local_configure'] != 'true':
             stage, message, order = 'local_storage_configure', 'local_storage_not_configured', 4
             actions.append('configure_local_storage')
+        elif external_center:
+            if center['registered']:
+                stage, message, order = 'ready', 'ready', 9
+            else:
+                stage, message, order = 'external_cloud_center_register', 'external_cloud_center_registration_required', 5
+                actions.append('register_external_cloud_center')
         elif ccvm == MISSING:
             if any(warning['key'] == 'infrastructure_status' for warning in warnings):
                 stage, message, order = 'status_unavailable', 'infrastructure_status_unavailable', 5
@@ -277,11 +292,17 @@ def deployment_status():
             actions.append('open_monitoring_center')
         if stage == 'ready' and raw['wall_monitoring_status'] == 'true':
             actions.append('run_security_patch')
+        if external_center and prepared and center['url']:
+            actions.append('open_cloud_center')
     polling = {name: {'enabled': licensed and prepared, 'reason': ''} for name in
                ('storage_vm', 'storage_cluster', 'gfs_resource', 'gfs_disk', 'cloud_vm', 'cloud_cluster', 'mold')}
+    if external_center:
+        for name in ('cloud_vm', 'mold') if storage_pcs else ('cloud_vm', 'cloud_cluster', 'mold'):
+            polling[name] = {'enabled': False, 'reason': '기존 클라우드센터 연결'}
     return {'code': 200, 'data': {'os_type': kind, 'stage': stage, 'stage_order': order,
             'severity': 'success' if stage == 'ready' else 'warning', 'message_key': message,
             'available_actions': actions, 'warnings': warnings, 'raw': raw, 'polling': polling,
+            'cloud_center': center,
             'checked_at': datetime.datetime.now(datetime.timezone.utc).isoformat()}}
 
 
@@ -294,6 +315,8 @@ def configuration_prepared(config):
 
 
 def cloud_vm_status():
+    if cloud_center(props(), cluster().get('type'))['mode'] == 'external':
+        return {'code': 200, 'data': {'State': 'external'}}
     target = None
     state_without_domain = 'not deployed'
     if cluster().get('type') != 'ablestack-standalone':
@@ -365,6 +388,11 @@ def route(request):
     if path == '/api/v1/cube/deploy/status':
         return deployment_status()
     if path == '/api/v1/cube/infrastructure/status':
+        kind = cluster().get('type')
+        if cloud_center(props(), kind)['mode'] == 'external':
+            if kind == 'ablestack-vm':
+                return pcs_status(storage_only=True)
+            return {'code': 200, 'val': {'external': True}}
         return pcs_status()
     if path == '/api/v1/cube/scvm/status':
         state = vm_state('scvm')

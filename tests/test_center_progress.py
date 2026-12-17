@@ -12,6 +12,15 @@ spec.loader.exec_module(progress)
 
 
 class CenterProgressTests(unittest.TestCase):
+    def test_external_mode_update_preserves_local_completion_and_host_settings(self):
+        existing = {'bootstrap': {'scvm': 'true', 'ccvm': 'true'}, 'monitoring': {'wall': 'true'}, 'ui': {'example': True}}
+        cloud_center = {'mode': 'external', 'name': '운영 클러스터', 'url': 'https://mold.example.test:18443', 'registered': False}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'ablestack.json'
+            path.write_text(json.dumps(existing))
+            progress.center_update(path, 'cloud-center-config', json.dumps(cloud_center))
+            self.assertEqual(json.loads(path.read_text()), dict(existing, cloud_center=cloud_center))
+
     def test_center_updates_keep_other_components_and_local_settings(self):
         settings = {'bootstrap': {'scvm': 'true', 'ccvm': 'true', 'pfmp': 'true',
                                   'gfs_configure': 'true', 'local_configure': 'true'},

@@ -88,6 +88,7 @@ interface CloudVmDeployWizardModalProps {
   onClose: () => void;
   clusterType?: ClusterType;
   onCompleted?: () => void;
+  onUseExternal?: () => void;
 }
 
 const DEFAULT_HOSTS: ClusterHostRow[] = [
@@ -116,6 +117,7 @@ export default function CloudVmDeployWizardModal({
   onClose,
   clusterType = "ablestack-hci",
   onCompleted,
+  onUseExternal,
 }: CloudVmDeployWizardModalProps) {
   const [clusterSensitivity, setClusterSensitivity] = React.useState("5");
   const [cpu, setCpu] = React.useState("8");
@@ -667,6 +669,7 @@ export default function CloudVmDeployWizardModal({
                   필요한 정보를 먼저 준비하십시오. 정보가 준비되었다면 "다음" 버튼을 눌러 클라우드센터 VM 배포를 시작합니다.
                 </Content>
               </Content>
+              {onUseExternal && <Button variant="secondary" onClick={onUseExternal}>기존 클라우드센터 연결</Button>}
             </div>
           </WizardStep>
 

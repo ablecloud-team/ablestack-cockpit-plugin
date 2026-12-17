@@ -239,6 +239,63 @@ class ReactBridgeTests(unittest.TestCase):
         self.assertEqual(response['raw']['ccvm_status'], 'running')
         self.assertIn('configure_cloud_vm', response['available_actions'])
 
+    def test_external_center_stage_and_link_ignore_local_ccvm_and_wall(self):
+        url = 'https://mold.example.test:18443/client'
+        config = {'type': 'ablestack-hci', 'hosts': [{'hostname': 'cube1'}]}
+        for registered in (False, True):
+            settings = {'bootstrap': {'scvm': 'true', 'ccvm': 'true'}, 'monitoring': {'wall': 'true'},
+                        'cloud_center': {'mode': 'external', 'url': url, 'name': '운영 클러스터', 'registered': registered}}
+            with self.subTest(registered=registered), patch.object(bridge, 'cluster', return_value=config), \
+                 patch.object(bridge, 'props', return_value=settings), \
+                 patch.object(bridge, 'configuration_prepared', return_value=True), \
+                 patch.object(bridge, 'license_status', return_value={'code': 200, 'val': {'status': 'active'}}), \
+                 patch.object(bridge, 'vm_inventory', return_value={'cube1': 'running'}) as inventory, \
+                 patch.object(bridge, 'tool', return_value={'code': 200, 'val': {'cluster_status': 'HEALTH_OK'}}), \
+                 patch.object(bridge, 'vm_query') as query, patch.object(bridge, 'pcs_status') as pcs:
+                response = self.request('/api/v1/cube/deploy/status')['data']
+                self.assertEqual(response['stage'], 'ready' if registered else 'external_cloud_center_register')
+                self.assertEqual(response['cloud_center'], settings['cloud_center'])
+                self.assertFalse(response['polling']['cloud_vm']['enabled'])
+                self.assertFalse(response['polling']['cloud_cluster']['enabled'])
+                self.assertEqual(response['raw']['ccvm_bootstrap_status'], 'false')
+                self.assertEqual(response['raw']['wall_monitoring_status'], 'false')
+                self.assertEqual('register_external_cloud_center' in response['available_actions'], not registered)
+                self.assertFalse({'deploy_cloud_vm', 'configure_cloud_vm', 'configure_monitoring'}.intersection(response['available_actions']))
+                self.assertIn('open_cloud_center', response['available_actions'])
+                self.assertEqual(self.request('/api/v1/cube/url?option=cloudCenter')['val']['cloudCenter'], url)
+                self.assertEqual(self.request('/api/v1/cube/ccvm/status')['data']['State'], 'external')
+                self.assertTrue(self.request('/api/v1/cube/infrastructure/status')['val']['external'])
+                inventory.assert_called_once_with(bridge, config, 'scvm')
+                query.assert_not_called()
+                pcs.assert_not_called()
+
+    def test_vm_external_center_preserves_local_storage_cluster_and_waits_for_gfs(self):
+        url = 'https://mold.example.test:18443'
+        config = {'type': 'ablestack-vm', 'hosts': [{'hostname': 'cube1'}, {'hostname': 'cube2'}]}
+        infrastructure = {'code': 200, 'val': {'health': 'ok', 'fencing': {'enabled': True}}}
+        for gfs, registered, stage in ((False, False, 'gfs_storage_configure'),
+                                       (True, False, 'external_cloud_center_register'), (True, True, 'ready')):
+            settings = {'bootstrap': {'gfs_configure': str(gfs).lower(), 'ccvm': 'true'},
+                        'cloud_center': {'mode': 'external', 'url': url, 'registered': registered}}
+            with self.subTest(gfs=gfs, registered=registered), patch.object(bridge, 'cluster', return_value=config), \
+                 patch.object(bridge, 'props', return_value=settings), \
+                 patch.object(bridge, 'configuration_prepared', return_value=True), \
+                 patch.object(bridge, 'license_status', return_value={'code': 200, 'val': {'status': 'active'}}), \
+                 patch.object(bridge, 'pcs_status', return_value=infrastructure) as pcs, \
+                 patch.object(bridge, 'vm_query') as ccvm, patch.object(bridge, 'vm_inventory') as scvms:
+                response = self.request('/api/v1/cube/deploy/status')['data']
+                self.assertEqual(response['stage'], stage)
+                self.assertEqual(response['raw']['cc_status'], 'HEALTH_OK')
+                for name in ('cloud_cluster', 'gfs_resource', 'gfs_disk'):
+                    self.assertTrue(response['polling'][name]['enabled'])
+                self.assertFalse(response['polling']['cloud_vm']['enabled'])
+                self.assertFalse({'deploy_cloud_vm', 'configure_cloud_vm', 'configure_monitoring'} & set(response['available_actions']))
+                self.assertEqual(self.request('/api/v1/cube/url?option=cloudCenter')['val']['cloudCenter'], url)
+                self.assertEqual(self.request('/api/v1/cube/infrastructure/status'), infrastructure)
+                self.assertTrue(all(call.kwargs == {'storage_only': True} for call in pcs.call_args_list))
+                ccvm.assert_not_called()
+                scvms.assert_not_called()
+
     def test_security_patch_is_offered_only_after_center_and_monitoring_configuration(self):
         for kind in ('ablestack-hci', 'ablestack-hci-filesystem', 'powerflex', 'ablestack-vm', 'ablestack-standalone'):
             for monitoring, ccvm, expected in (('', 'true', False), ('false', 'true', False),

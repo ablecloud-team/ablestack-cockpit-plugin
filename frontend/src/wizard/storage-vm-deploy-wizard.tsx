@@ -102,6 +102,7 @@ interface StorageVmDeployWizardModalProps {
   missingOnly?: boolean;
   joinExistingCluster?: boolean;
   restoreUnavailable?: boolean;
+  usesExistingCenter?: boolean;
   onClose: () => void;
 }
 
@@ -137,6 +138,7 @@ export default function StorageVmDeployWizardModal({
   missingOnly = false,
   joinExistingCluster = false,
   restoreUnavailable = false,
+  usesExistingCenter = false,
   onClose,
 }: StorageVmDeployWizardModalProps) {
   const [cpu, setCpu] = React.useState(DEFAULT_CPU);
@@ -526,7 +528,7 @@ export default function StorageVmDeployWizardModal({
 
   const buildHostsPreview = () => {
     const lines: string[] = [];
-    lines.push(`${ccvmMgmtIp} ccvm-mngt ccvm`);
+    if (!usesExistingCenter) lines.push(`${ccvmMgmtIp} ccvm-mngt ccvm`);
     hosts.slice(0, hostCount).forEach((row, index) => {
       const hostIndex = index + 1;
       lines.push(`${row.hostIp}\t${row.hostName}${row.hostName === currentHostname ? "\tablecube" : ""}`);
@@ -634,7 +636,7 @@ export default function StorageVmDeployWizardModal({
       ? requireIpv4OrCidr(replicaIp, cnIpLabel)
       : requireIpv4Cidr(replicaIp, cnIpLabel);
     if (replicaIpMessage) return replicaIpMessage;
-    const ccvmIpMessage = requireIpv4(ccvmMgmtIp, "CCVM 관리 IP");
+    const ccvmIpMessage = usesExistingCenter ? "" : requireIpv4(ccvmMgmtIp, "CCVM 관리 IP");
     if (ccvmIpMessage) return ccvmIpMessage;
 
     const duplicateProfileIpMessage = duplicateMessage(
@@ -649,7 +651,7 @@ export default function StorageVmDeployWizardModal({
     );
     if (duplicateProfileIpMessage) return duplicateProfileIpMessage;
     const duplicateVmIpMessage = duplicateMessage(
-      [getIpFromCidr(mgmtIp), getIpFromCidr(storageIp), getIpFromCidr(replicaIp), ccvmMgmtIp],
+      [getIpFromCidr(mgmtIp), getIpFromCidr(storageIp), getIpFromCidr(replicaIp), usesExistingCenter ? "" : ccvmMgmtIp],
       "가상머신 네트워크 정보에 중복된 IP가 존재합니다."
     );
     if (duplicateVmIpMessage) return duplicateVmIpMessage;
@@ -1291,7 +1293,7 @@ export default function StorageVmDeployWizardModal({
                   onChange={(_event, value) => setReplicaIp(value)}
                 />
               </FormGroup>
-              <FormGroup label="CCVM 관리 IP" isRequired fieldId="storage-vm-ccvm-ip">
+              {!usesExistingCenter && <FormGroup label="CCVM 관리 IP" isRequired fieldId="storage-vm-ccvm-ip">
                 <TextInput
                   id="storage-vm-ccvm-ip"
                   value={ccvmMgmtIp}
@@ -1299,7 +1301,7 @@ export default function StorageVmDeployWizardModal({
                   isDisabled={hostsFileMode === "existing"}
                   onChange={(_event, value) => setCcvmMgmtIp(value)}
                 />
-              </FormGroup>
+              </FormGroup>}
             </Form>
           </div>
         </WizardStep>
@@ -1412,10 +1414,10 @@ export default function StorageVmDeployWizardModal({
 	                          {cnIpLabel} : {replicaIp || "미입력"}
 	                        </DescriptionListDescription>
 	                      </DescriptionListGroup>
-                      <DescriptionListGroup>
+                      {!usesExistingCenter && <DescriptionListGroup>
                         <DescriptionListTerm>CCVM 관리 IP</DescriptionListTerm>
                         <DescriptionListDescription>{ccvmMgmtIp}</DescriptionListDescription>
-                      </DescriptionListGroup>
+                      </DescriptionListGroup>}
                     </DescriptionList>
                   </div>
                 )}

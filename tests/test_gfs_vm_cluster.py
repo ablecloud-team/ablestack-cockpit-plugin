@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'python/react_bridge'))
 import gfs_cluster
-from operations import storage_action
+from operations import dispatch
 
 
 class VmCluster:
@@ -25,7 +25,8 @@ class VmCluster:
         self.devices = [{'hostname': name, 'ipaddr': f'198.51.100.{index}', 'ipport': '623',
                          'login': 'test-user', 'passwd': 'never-log-test-password'}
                         for index, name in enumerate(self.hosts, start=1)]
-        self.adapter = Mock(cluster=Mock(return_value=self.profile), command=Mock(side_effect=self.command),
+        self.adapter = Mock(cluster=Mock(return_value=self.profile), props=Mock(return_value={}),
+                            command=Mock(side_effect=self.command),
                             tool=Mock(side_effect=self.tool), success=Mock(side_effect=lambda response: response))
         self.commands = []
         self.actions = []
@@ -44,7 +45,8 @@ class VmCluster:
         self.constraints = self.configuration.find('./constraints')
 
     def request(self, action, **payload):
-        return storage_action(self.adapter, 'gfs/manage', {'action': action, **payload})
+        return dispatch(self.adapter, {'path': '/api/v1/cube/gfs/manage', 'method': 'POST',
+                                       'body': {'action': action, **payload}})
 
     def status_xml(self):
         if not self.started:
@@ -153,16 +155,21 @@ class VmPcsWorkflowTests(unittest.TestCase):
         self.addCleanup(clock.stop)
 
     def test_one_two_and_three_nodes_start_pcs_validate_fencing_then_create(self):
-        for count in (1, 2, 3):
-            with self.subTest(nodes=count):
-                case = VmCluster(count)
-                case.request('init-pcs-cluster', disks=['/dev/mock-a', '/dev/mock-b'])
-                self.assertTrue(case.enabled)
-                case.request('configure-stonith', stonith=list(reversed(case.devices)))
-                case.request('create-gfs', disks=['/dev/mock-a', '/dev/mock-b'])
-                self.assertEqual(len(case.constraints), count if count > 1 else 0)
-                self.assertIn('--create-gfs', case.actions)
-                self.assertFalse(any('destroy' in argv for argv, _ in case.commands))
+        for external in (False, True):
+            for count in (1, 2, 3):
+                with self.subTest(nodes=count, external=external):
+                    case = VmCluster(count)
+                    if external:
+                        case.adapter.props.return_value['cloud_center'] = {
+                            'mode': 'external', 'url': 'https://mold.example:18443',
+                        }
+                    case.request('init-pcs-cluster', disks=['/dev/mock-a', '/dev/mock-b'])
+                    self.assertTrue(case.enabled)
+                    case.request('configure-stonith', stonith=list(reversed(case.devices)))
+                    case.request('create-gfs', disks=['/dev/mock-a', '/dev/mock-b'])
+                    self.assertEqual(len(case.constraints), count if count > 1 else 0)
+                    self.assertIn('--create-gfs', case.actions)
+                    self.assertFalse(any('destroy' in argv for argv, _ in case.commands))
 
     def test_two_and_three_nodes_fail_at_pcs_before_ipmi_when_a_member_is_offline(self):
         for count in (2, 3):

@@ -50,6 +50,7 @@ const assertReadable = async (locator, description) => {
   assert.ok(contrasts.every((contrast) => contrast >= 4.5), description + ': contrast ' + contrasts.join(', '));
 };
 let browser;
+const externalCenterOnly = process.argv.includes('--external-cloud-center');
 try {
   console.log('Launching Chrome for the local React page');
   browser = await chromium.launch({ headless: true,
@@ -57,6 +58,8 @@ try {
     timeout: 20000,
     executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' });
   for (const [product, expectedCards] of [['hci', 4], ['filesystem', 6], ['ablestack-vm', 4], ['standalone', 1], ['scvm', 1]]) {
+    const supportsExistingCenter = product === 'hci' || product === 'ablestack-vm';
+    if (externalCenterOnly && !supportsExistingCenter) continue;
     console.log(product + ': checking dashboard');
     globalThis.window = { location: { search: `?preview=1&product=${product}` } };
     const responses = Object.fromEntries(paths.map((path) => [path, preview.getPreviewCubeApiResponse(path)]));
@@ -138,6 +141,21 @@ try {
               response = {code: 200};
             }
             if (request.path === '/api/v1/cube/system/config' && request.method === 'POST') response = { code: 200 };
+            if (window.__externalCenterFixture && request.path === '/api/v1/cube/cloud-center/config') {
+              const status = window.__responses['/api/v1/cube/deploy/status'].data;
+              if (request.body.action === 'set-external') {
+                status.cloud_center = {mode:'external', url:request.body.url, name:request.body.name, registered:false};
+                Object.assign(status, {stage:'external_cloud_center_register', message_key:'external_cloud_center_registration_required',
+                  available_actions:['register_external_cloud_center','open_cloud_center']});
+                for (const name of ['cloud_vm','mold']) status.polling[name].enabled = false;
+                if (status.os_type === 'ablestack-hci') status.polling.cloud_cluster.enabled = false;
+                window.__responses['/api/v1/cube/url?option=cloudCenter'] = {code:200,val:{cloudCenter:status.cloud_center.url}};
+              } else if (request.body.action === 'confirm-registration') {
+                status.cloud_center.registered = request.body.confirmed;
+                Object.assign(status, {stage:'ready',message_key:'ready',available_actions:['open_cloud_center']});
+              }
+              response = {code:200,val:status.cloud_center};
+            }
             if (request.path === '/api/v1/cube/local/manage') response = {code: 200, val: 'fixture local storage configured'};
             if (request.path === '/api/v1/cube/scvm/reconfigure-plan') {
               response = window.__storageReconfigurePlan;
@@ -168,6 +186,61 @@ try {
       const items = [...card.querySelectorAll('.ct-status-card__info-grid > .ct-status-card__info-item')];
       return items.length > 0 && items.every((item) => getComputedStyle(item).borderTopWidth === '1px');
     })), 'each status card groups information into bordered boxes');
+    if (supportsExistingCenter) {
+      const url = 'https://mold.example.test:18443';
+      await page.evaluate((vm) => {
+        window.__externalCenterFixture = true;
+        const status = window.__responses['/api/v1/cube/deploy/status'].data;
+        Object.assign(status, {stage:'cloud_vm_deploy', message_key:'cloud_vm_not_deployed',available_actions:['deploy_cloud_vm']});
+        if (!vm) Object.assign(status.raw, {scvm_status:'running',scvm_group_ready:true,scvm_bootstrap_status:'true',sc_status:'HEALTH_OK'});
+        Object.assign(status.raw, {ccvm_status:'not deployed',ccvm_bootstrap_status:'false',wall_monitoring_status:'false'});
+        window.__centerPopupUrls = [];
+        window.open = (url) => { window.__centerPopupUrls.push(url); return {opener:null}; };
+      }, product === 'ablestack-vm');
+      await page.getByRole('button',{name:'상태 새로고침',exact:true}).click();
+      await page.locator('.ct-deploy-ribbon__actions--primary').getByRole('button',{name:'클라우드센터 가상머신 배포',exact:true}).click();
+      const wizard = page.getByRole('dialog',{name:'클라우드센터 가상머신 배포 마법사'});
+      await wizard.getByRole('button',{name:'기존 클라우드센터 연결',exact:true}).click();
+      const settings = page.getByRole('dialog',{name:'기존 클라우드센터 연결',exact:true});
+      await settings.getByLabel('기존 클라우드센터 HTTPS 주소').fill(url);
+      await settings.getByLabel('운영 클러스터 이름').fill('Mold 운영 HCI');
+      await settings.getByRole('button',{name:'기존 클라우드센터 연결',exact:true}).click();
+      await settings.waitFor({state:'hidden'});
+      const cards = page.locator('.ct-status-card').filter({hasText:'Mold 운영 HCI'});
+      await cards.nth(1).waitFor();
+      assert.equal(await cards.count(),2);
+      assert.equal(await cards.locator('.ct-status-card__dropdown').count(),0);
+      if (product === 'ablestack-vm') {
+        const host = cards.filter({hasText: '호스트 클러스터 상태'});
+        await host.getByText('노드 구성', {exact:true}).waitFor();
+        await host.getByText('클러스터 상세', {exact:true}).click();
+        await host.getByText('호스트 펜싱 장치', {exact:true}).waitFor();
+        assert.equal(await host.getByText('CCVM 실행', {exact:true}).count(), 0);
+        assert.equal(await page.getByText('GFS 디스크 상태', {exact:true}).count(), 1);
+      }
+      assert.equal(await page.getByRole('button',{name:'백업·복원',exact:true}).count(),0);
+      await page.getByRole('button',{name:'클라우드센터',exact:true}).click();
+      await page.waitForFunction((url) => window.__centerPopupUrls.includes(url),new URL(url).href);
+      await page.locator('.ct-deploy-ribbon__actions--primary').getByRole('button',{name:'기존 Mold에 클러스터 등록',exact:true}).click();
+      const registration = page.getByRole('dialog',{name:'기존 Mold에 클러스터 등록',exact:true});
+      assert.equal(await registration.getByRole('link',{name:'기존 클라우드센터 열기'}).getAttribute('href'),new URL(url).href);
+      const confirm = registration.getByRole('button',{name:'등록 완료',exact:true});
+      assert.equal(await confirm.isDisabled(),true);
+      await registration.getByRole('checkbox',{name:'기존 Mold에서 이 클러스터의 등록을 확인했습니다.'}).check();
+      await confirm.click();
+      await registration.waitFor({state:'hidden'});
+      await cards.getByText('운영자가 등록을 확인했습니다.',{exact:true}).first().waitFor();
+      assert.equal(await page.locator('.ct-deploy-ribbon__actions--primary').getByRole('button',{name:'기존 Mold에 클러스터 등록',exact:true}).count(),0);
+      assert.equal(await page.evaluate(() => window.__requests.some(({request})=>request.method==='POST' &&
+        (request.path.includes('/ccvm/') || request.path.startsWith('/api/v1/mold/')))),false);
+      assert.deepEqual(errors, [], 'external Mold has no runtime exceptions');
+      console.log(product + ': existing Mold selection, status, shortcut, and registration passed');
+      if (externalCenterOnly) {
+        await page.close();
+        continue;
+      }
+      await page.reload();
+    }
     if (product === 'filesystem' || product === 'ablestack-vm') {
       const mounts = page.locator('.ct-status-card__mount-capacity-list');
       await mounts.getByText('마운트별 용량', { exact: true }).waitFor();

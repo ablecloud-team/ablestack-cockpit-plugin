@@ -2,6 +2,17 @@ import { requestCubeApi } from "./client.ts";
 
 export type DeployUrlOption = "storageCenter" | "cloudCenter" | "wallCenter";
 
+export function supportsExistingCloudCenter(osType: string): boolean {
+  return osType === "ablestack-hci" || osType === "ablestack-vm";
+}
+
+export interface CloudCenterConfig {
+  mode: "local" | "external";
+  url: string;
+  name: string;
+  registered: boolean;
+}
+
 export interface DeployStatusRaw {
   licenseStatus: string;
   clusterConfigStatus: string;
@@ -49,6 +60,7 @@ export interface DeployStatusData {
   warnings: DeployStatusWarning[];
   raw: DeployStatusRaw;
   polling: DeployPollingPolicy;
+  cloudCenter?: CloudCenterConfig;
   checkedAt: string;
 }
 
@@ -97,6 +109,7 @@ interface DeployStatusDataResponse {
   }>;
   raw?: DeployStatusRawResponse;
   polling?: DeployPollingPolicyResponse;
+  cloud_center?: CloudCenterConfig;
   checked_at?: string;
 }
 
@@ -335,8 +348,27 @@ function mapDeployStatus(data: DeployStatusDataResponse): DeployStatusData {
             : [],
         raw: mapRawStatus(data.raw),
         polling: mapPollingPolicy(data.polling),
+        ...(data.cloud_center?.mode === "external" ? {
+          cloudCenter: {
+            mode: "external",
+            url: normalizeString(data.cloud_center.url),
+            name: normalizeString(data.cloud_center.name),
+            registered: data.cloud_center.registered === true,
+          },
+        } : {}),
         checkedAt: normalizeString(data.checked_at),
     };
+}
+
+export async function updateCloudCenterConfig(body:
+  | { action: "set-external"; url: string; name: string }
+  | { action: "confirm-registration"; url: string; confirmed: boolean }
+  | { action: "set-local" },
+): Promise<void> {
+  const result = await requestCubeApi<{ code?: number; message?: string; val?: unknown }>(
+    "/api/v1/cube/cloud-center/config", { method: "POST", body, maxTimeSeconds: 600 },
+  );
+  if (Number(result.code) !== 200) throw new Error(getApiErrorMessage(result, "기존 클라우드센터 연결을 저장하지 못했습니다."));
 }
 
 function mapDeployRunStep(step: DeployRunStepResultResponse): DeployRunStepResult {

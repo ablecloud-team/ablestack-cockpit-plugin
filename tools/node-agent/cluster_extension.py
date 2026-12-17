@@ -39,6 +39,7 @@ def expanded_profile(installed, uploaded, row, pcs_address, name):
     ipaddress.IPv4Address(pcs_address)
     result = copy.deepcopy(installed)
     cluster = result["clusterConfig"]
+    storage_only_hci = cluster["type"] == "ablestack-hci" and enrollment.uses_existing_center(cluster, cluster["type"])
     original = copy.deepcopy(result)
     old = original["clusterConfig"]
     previous = next((item for item in cluster["hosts"] if item["hostname"] == name), None)
@@ -54,7 +55,8 @@ def expanded_profile(installed, uploaded, row, pcs_address, name):
     if not previous:
         index = max(int(item["index"]) for item in old["hosts"]) + 1
         cluster["hosts"].append(dict(row, index=str(index)))
-        cluster["pcsCluster"][f"hostname{index}"] = pcs_address
+        if not storage_only_hci:
+            cluster["pcsCluster"][f"hostname{index}"] = pcs_address
     cluster.update(hostType="add", addedHost=name)
     enrollment.cluster_layout(result)
     return original, result
@@ -120,7 +122,10 @@ def extend(request, client, *, config_dir=setup.CONFIG_DIR, state_dir=setup.STAT
         raise ValueError("기존 클러스터에서 통신 등록 파일을 최초 발급한 호스트를 확인해 주세요.")
     installed = setup.read_json(properties_dir / "cluster.json")
     base, profile = expanded_profile(installed, request["base"], request["host"], request["pcs_address"], name)
-    verify_network(base, request["pcs_address"])
+    cluster = base["clusterConfig"]
+    kind = cluster["type"]
+    if kind != "ablestack-hci" or not enrollment.uses_existing_center(cluster, kind):
+        verify_network(base, request["pcs_address"])
     old = enrollment.cluster_layout(base)
     layout = enrollment.cluster_layout(profile)
     digest = enrollment.layout_digest(layout)
@@ -129,6 +134,8 @@ def extend(request, client, *, config_dir=setup.CONFIG_DIR, state_dir=setup.STAT
     if current.get("digest") not in (enrollment.layout_digest(old), digest):
         raise ValueError("기존 통신 등록 목록과 클러스터 구성 파일이 일치하지 않습니다.")
     old_nodes = [node["id"] for node in old["inventory"]["nodes"]]
+    if "ccvm" in old_nodes and enrollment.uses_existing_center(setup.read_json(properties_dir / "ablestack.json"), kind):
+        old_nodes.remove("ccvm")
     local = setup.read_json(config_dir / "agent.json")["node_id"]
 
     for node in old_nodes:

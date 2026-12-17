@@ -40,6 +40,60 @@ def request(path, body=None, method='POST'):
 
 
 class OperationTests(unittest.TestCase):
+    def test_external_center_config_is_synced_and_registration_requires_explicit_confirmation(self):
+        a = adapter()
+        a.cluster.return_value['hosts'].extend([{'hostname': 'cube2'}, {'hostname': 'cube3'}])
+        url = 'https://mold.example.test:18443/client'
+        with patch.object(workflows.socket, 'gethostname', return_value='cube1.example'):
+            response = operations.dispatch(a, request('cloud-center/config', {'action': 'set-external', 'url': url,
+                                                                              'name': '운영 클러스터'}))
+            config = {'mode': 'external', 'url': url, 'name': '운영 클러스터', 'registered': False}
+            self.assertEqual(response['val'], config)
+            self.assertEqual([call.kwargs['target'] for call in a.tool.call_args_list], ['cube2', 'cube3', 'cube1'])
+            self.assertTrue(all(call.args[0] == 'common/center_progress.py' and json.loads(call.args[1][1]) == config
+                                for call in a.tool.call_args_list))
+            a.tool.reset_mock()
+            a.props.return_value = {'cloud_center': config}
+            for body in ({'confirmed': False, 'url': url}, {'confirmed': True, 'url': 'https://old-mold.example.test'}):
+                with self.assertRaises(ValueError):
+                    operations.dispatch(a, request('cloud-center/config', {'action': 'confirm-registration', **body}))
+            a.tool.assert_not_called()
+            registered = operations.dispatch(a, request('cloud-center/config', {'action': 'confirm-registration',
+                                                                                 'confirmed': True, 'url': url}))
+            self.assertTrue(registered['val']['registered'])
+
+    def test_invalid_external_urls_and_local_ccvm_commands_are_rejected(self):
+        a = adapter()
+        for url in ('javascript:alert(1)', 'http://mold.example.test', 'https://user:pw@mold.example.test',
+                    'https://mold.example.test\\@other.example.test', 'https://mold.example.test:bad'):
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, 'HTTPS'):
+                operations.dispatch(a, request('cloud-center/config', {'action': 'set-external', 'url': url}))
+        a.props.return_value = {'cloud_center': {'mode': 'external', 'url': 'https://mold.example.test'}}
+        for endpoint in ('ccvm/lifecycle', 'ccvm/bootstrap', 'cloudinit/ccvm/generate', 'pcs/control', 'backup/manage'):
+            with self.subTest(endpoint=endpoint), self.assertRaisesRegex(ValueError, '기존 클라우드센터'):
+                operations.dispatch(a, request(endpoint, {'action': 'initialize'}))
+        with self.assertRaisesRegex(ValueError, '기존 클라우드센터'):
+            workflows.deploy(a, {'only': ['cluster_apply', 'ccvm_prepare']}, Mock())
+        a.tool.assert_not_called()
+
+    def test_vm_can_switch_to_existing_mold_while_local_gfs_command_stays_available(self):
+        a = adapter()
+        a.cluster.return_value['type'] = 'ablestack-vm'
+        response = operations.dispatch(a, request('cloud-center/config', {
+            'action': 'set-external', 'url': 'https://mold.example:18443'}))
+        a.props.return_value['cloud_center'] = response['val']
+        with self.assertRaisesRegex(ValueError, '기존 클라우드센터'):
+            operations.dispatch(a, request('gfs/manage', {'action': 'create-ccvm-cluster'}))
+        with patch('gfs_cluster.prepare', return_value={'code': 200}) as prepare:
+            self.assertEqual(operations.dispatch(a, request('gfs/manage', {'action': 'init-pcs-cluster'}))['code'], 200)
+        prepare.assert_called_once()
+        confirm = request('cloud-center/config', {'action': 'confirm-registration',
+                                                 'url': response['val']['url'], 'confirmed': True})
+        with self.assertRaisesRegex(ValueError, 'GFS2 공유 스토리지'):
+            operations.dispatch(a, confirm)
+        a.props.return_value['bootstrap'] = {'gfs_configure': 'true'}
+        self.assertTrue(operations.dispatch(a, confirm)['val']['registered'])
+
     def test_gfs_creation_forwards_all_selected_disks_and_retires_settings_actions(self):
         a = adapter()
         operations.dispatch(a, request('gfs/manage', {'action': 'create-gfs',
@@ -658,6 +712,36 @@ class ProgressTests(unittest.TestCase):
         self.assertIn('server time.example iburst', chrony.read_text())
         self.a.command.assert_called_with(['systemctl', 'restart', 'chronyd.service'])
         self.assertNotIn('private-enrollment-key', self.logs())
+
+    def test_cluster_preparation_with_existing_mold_omits_local_ccvm_and_pcs(self):
+        config = {'mode': 'external', 'url': 'https://mold.example:18443', 'name': '관리 HCI'}
+        payload = {'cluster': {'type': 'ablestack-hci', 'hosts': self.a.cluster()['hosts'],
+                               'cloud_center': config, 'ccvm': {'ip': '192.0.2.9'},
+                               'pcs_cluster_list': ['192.0.2.1']}}
+        workflows.cluster_apply(self.a, payload)
+        enrollment = json.loads(self.a.command.call_args.kwargs['stdin'])['cluster']['clusterConfig']
+        self.assertEqual(enrollment['ccvm'], {'ip': ''})
+        self.assertEqual(enrollment['pcsCluster'], {})
+        self.assertEqual(enrollment['cloud_center'], dict(config, registered=False))
+        insert, save = self.a.tool.call_args_list
+        self.assertIn('--existing-cloud-center', insert.args[1])
+        self.assertNotIn('--ccvm-mngt-ip', insert.args[1])
+        self.assertNotIn('--pcs-cluster-list', insert.args[1])
+        self.assertEqual(json.loads(save.args[1][1]), dict(config, registered=False))
+
+    def test_vm_preparation_with_existing_mold_writes_storage_pcs_hosts_only(self):
+        config = {'mode': 'external', 'url': 'https://mold.example:18443'}
+        for count in (1, 2, 3):
+            self.a.reset_mock()
+            rows = [{'index': str(i), 'hostname': f'vm{i}', 'ablecube': f'192.0.2.{i}'} for i in range(1, count + 1)]
+            workflows.cluster_apply(self.a, {'cluster': {'type': 'ablestack-vm', 'hosts': rows, 'cloud_center': config}})
+            prepared = json.loads(self.a.command.call_args.kwargs['stdin'])['cluster']['clusterConfig']
+            self.assertEqual(prepared['ccvm'], {'ip': ''})
+            addresses = [row['ablecube'] for row in rows]
+            self.assertEqual(list(prepared['pcsCluster'].values()), addresses)
+            insert = self.a.tool.call_args_list[0].args[1]
+            self.assertNotIn('--ccvm-mngt-ip', insert)
+            self.assertEqual(insert[insert.index('--pcs-cluster-list') + 1:], addresses)
 
     def test_monitoring_reports_services_settings_and_optional_email_in_order(self):
         for email in (False, True):
