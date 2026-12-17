@@ -207,6 +207,8 @@ try {
         gfs.nodes_info = ['ablecube1','ablecube2','ablecube3'].map(name => ({name, online:'true'}));
         gfs.resources.gfs_mount_resources = gfs.resources.gfs_mount_resources.filter(row => row.node_name !== 'ablecube3');
         const disks = responses['/api/v1/cube/gfs/disk/status'].val.blockdevices;
+        Object.assign(disks.find(disk => disk.mountpoint === '/mnt/glue-gfs-1'),
+          {used:'88.14 GiB', available:'83.75 TiB', usage_percentage:'0.10%'});
         disks.push(...Array.from({length:8}, (_,index) => ({...disks[0], mountpoint:`/mnt/fixture-gfs-${index + 3}`})));
       });
       await page.getByRole('button',{name:'상태 새로고침',exact:true}).click();
@@ -221,9 +223,21 @@ try {
       assert.ok(Math.abs(singleHeight - hciHeight) < 2, 'hybrid summary preserves the HCI card height');
       await gfs.click();
       const gfsRegion = storageCard.getByRole('region',{name:'VM 스토리지 상세'});
+      await gfsRegion.getByText('스토리지 용량',{exact:true}).waitFor();
       await gfsRegion.getByRole('button',{name:'/mnt/glue-gfs-1',exact:true}).waitFor();
       assert.equal(await gfsRegion.locator('.ct-status-card__info-item').filter({hasText:'GFS2 마운트 장치 상태'})
         .getByText('경고',{exact:true}).count(), 1);
+      const storageDetails = gfsRegion.locator('details').filter({hasText:'스토리지 클러스터 상세'});
+      const detailsToggle = storageDetails.getByText('스토리지 클러스터 상세',{exact:true});
+      const detailLabels = ['펜스 장치 상세', '잠금 장치 상세', 'GFS2 마운트 장치 상세'];
+      assert.ok(await storageDetails.evaluate(node => node === node.parentElement.lastElementChild));
+      for (const label of detailLabels) assert.equal(await storageDetails.getByText(label,{exact:true}).isVisible(),false);
+      await detailsToggle.click();
+      for (const label of detailLabels) await storageDetails.getByText(label,{exact:true}).waitFor();
+      assert.equal((await storageCard.boundingBox()).height, hciHeight, 'opening GFS2 details does not resize the card');
+      await detailsToggle.press('Enter');
+      assert.equal(await storageDetails.evaluate(node => node.open),false);
+      assert.equal(await gfsRegion.getByText('GFS2 마운트 장치 상태',{exact:true}).isVisible(),true);
       assert.equal(await gfsRegion.getByText('10개',{exact:true}).count(),1);
       assert.equal(await hci.getAttribute('aria-pressed'),'false');
       assert.equal(await gfs.getAttribute('aria-pressed'),'true');
@@ -231,7 +245,8 @@ try {
       assert.ok(await gfsRegion.evaluate(node => node.scrollHeight > node.clientHeight));
       assert.equal((await storageCard.boundingBox()).height, hciHeight, 'switching views does not resize the card');
       await gfsRegion.getByRole('button',{name:'/mnt/glue-gfs-1',exact:true}).click();
-      await page.getByRole('dialog',{name:'GFS 디스크 정보',exact:true}).waitFor();
+      const mountInfo = page.getByRole('dialog',{name:'GFS 디스크 정보',exact:true});
+      await mountInfo.getByText('88.14 GiB 사용 중 / 83.75 TiB 남음 / 사용률 0.10 %',{exact:true}).waitFor();
       await page.keyboard.press('Escape');
       await hci.click();
       await storageCard.getByText('풀별 용량',{exact:true}).waitFor();
@@ -304,7 +319,7 @@ try {
     }
     if (product === 'filesystem' || product === 'ablestack-vm') {
       const mounts = page.locator('.ct-status-card__mount-capacity-list');
-      await mounts.getByText('마운트별 용량', { exact: true }).waitFor();
+      await mounts.getByText('스토리지 용량', { exact: true }).waitFor();
       assert.equal(await mounts.evaluate((list) => list.closest('.ct-status-card__info-item') !== null), false);
     }
     if (product === 'hci') {

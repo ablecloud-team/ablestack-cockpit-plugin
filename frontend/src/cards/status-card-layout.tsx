@@ -121,6 +121,14 @@ function isKnownValue(value: string | undefined | null): value is string {
   return normalized !== "" && normalized !== "N/A";
 }
 
+export function formatStorageUsage(used?: string, available?: string, usagePercentage?: string): string {
+  return [
+    isKnownValue(used) ? `${used} 사용 중` : "",
+    isKnownValue(available) ? `${available} 남음` : "",
+    isKnownValue(usagePercentage) ? `사용률 ${usagePercentage.trim().replace(/\s*%$/, " %")}` : "",
+  ].filter(Boolean).join(" / ") || "N/A";
+}
+
 export function stripStatusLabel(value: string, label: string): string {
   if (!isKnownValue(value)) {
     return "";
@@ -309,11 +317,7 @@ export function StorageCapacitySummary({
 }: StorageCapacitySummaryProps) {
   const percent = parseUsagePercent(usagePercentage);
   const isReplicated = replicaSize !== null;
-  const progressValue = [
-    isKnownValue(used) ? `${used} 사용 중` : "",
-    isKnownValue(available) ? `${available} 남음` : "",
-    isKnownValue(usagePercentage) ? `사용률 ${usagePercentage}` : "",
-  ].filter(Boolean).join(" / ") || "N/A";
+  const progressValue = formatStorageUsage(used, available, usagePercentage);
 
   return (
     <div className="ct-status-card__capacity">

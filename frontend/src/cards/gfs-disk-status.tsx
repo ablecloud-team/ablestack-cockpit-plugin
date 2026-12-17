@@ -117,7 +117,7 @@ export function GfsMountCapacityList({ mounts, onMountSelect }: {
 }) {
   return (
     <div className="ct-status-card__mount-capacity-list">
-      <span className="ct-status-card__info-label">마운트별 용량</span>
+      <span className="ct-status-card__info-label">스토리지 용량</span>
       {mounts.length > 0 ? mounts.map((mountInfo, index) => (
         <div
           className="ct-status-card__mount-capacity"

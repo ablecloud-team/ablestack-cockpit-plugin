@@ -18,7 +18,7 @@ import {
 import ClvmDiskActionModal from "./clvm-disk-action-modal";
 import type { ClvmDiskAction } from "./clvm-disk-action-modal";
 import StorageClusterHealthChecksModal from "./storage-cluster-health-checks-modal";
-import { GfsResourceDetails } from "./gfs-resource-status";
+import { GfsResourceDetails, GfsResourceSummary } from "./gfs-resource-status";
 import { GfsMountCapacityList } from "./gfs-disk-status";
 import GfsMountInfoModal, { type GfsMountInfo } from "./gfs-mount-info-modal";
 import { STATUS_LOADING_LABEL, STATUS_UNKNOWN_LABEL } from "./status-loading";
@@ -515,12 +515,13 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
               id={`${storagePanelsId}-gfs`} className="ct-storage-status-panel ct-storage-status-panel--gfs"
               hidden={!showGfs} tabIndex={0} role="region" aria-label="VM 스토리지 상세"
             >
-              <GfsResourceDetails data={gfsResources.data} isCollecting={gfsLoading} />
+              <GfsResourceSummary data={gfsResources.data} isCollecting={gfsLoading} />
               <InfoGrid>
                 <InfoItem label="외부 스토리지 연결">{gfsDisks.data.mode}</InfoItem>
                 <InfoItem label="GFS2 마운트 수">{gfsMountCount}</InfoItem>
               </InfoGrid>
               <GfsMountCapacityList mounts={gfsDisks.data.mountDetails} onMountSelect={setSelectedGfsMount} />
+              <GfsResourceDetails data={gfsResources.data} />
             </div>
           )}
         </div>

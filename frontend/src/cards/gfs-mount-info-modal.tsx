@@ -14,7 +14,7 @@ import {
   ExclamationTriangleIcon,
   InfoCircleIcon,
 } from "@patternfly/react-icons";
-import { clusterStatusMeta } from "./status-card-layout";
+import { clusterStatusMeta, formatStorageUsage } from "./status-card-layout";
 
 export interface GfsMountInfo {
   mountPath: string;
@@ -88,8 +88,7 @@ export default function GfsMountInfoModal({
     ["디스크 장치명", diskDevice],
     ["볼륨 그룹", mountInfo.volumeGroup || mountInfo.physicalVolume],
     ["스토리지 용량", mountInfo.totalCapacity || mountInfo.diskSize],
-    ["사용량", `${renderValue(mountInfo.usedCapacity)} / ${renderValue(mountInfo.usagePercentage)}`],
-    ["사용 가능 용량", mountInfo.availableCapacity],
+    ["사용량", formatStorageUsage(mountInfo.usedCapacity, mountInfo.availableCapacity, mountInfo.usagePercentage)],
   ];
   const status = statusMeta(mountInfo.status);
   const resourceStatus = mountInfo.resourceStatus.filter((line) => line && line !== "N/A");

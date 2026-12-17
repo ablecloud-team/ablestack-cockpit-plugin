@@ -1,6 +1,7 @@
 """Verify GFS2 volume and grow commands without touching LVM."""
 from pathlib import Path
 import stat
+import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
@@ -11,6 +12,22 @@ import gfs_devices
 
 
 class GfsDeviceTests(unittest.TestCase):
+    def test_mounted_capacity_returns_usage_for_the_selected_gfs2_mount(self):
+        available = round(83.75 * 1024**4)
+        used = round(88.14 * 1024**3)
+        stdout = f'1B-blocks Used Avail Mounted on\n{available + used} {used} {available} /mnt/glue-gfs-1\n'
+        stdout += '1024 512 512 /\n'
+        with patch.object(gfs_devices.subprocess, 'run', return_value=SimpleNamespace(stdout=stdout)) as command:
+            self.assertEqual(gfs_devices.gfs_mount_capacities(['/mnt/glue-gfs-1']), {
+                '/mnt/glue-gfs-1': {'total_capacity': '83.84 TiB', 'used_capacity': '88.14 GiB',
+                                    'available_capacity': '83.75 TiB', 'usage_percentage': '0.10 %'},
+            })
+        self.assertEqual(command.call_args.args[0][-4:], ['--type=gfs2', '--output=size,used,avail,target', '--', '/mnt/glue-gfs-1'])
+
+    def test_mount_usage_timeout_keeps_the_rest_of_the_disk_inventory_available(self):
+        with patch.object(gfs_devices.subprocess, 'run', side_effect=subprocess.TimeoutExpired('df', 8)):
+            self.assertEqual(gfs_devices.gfs_mount_capacities(['/mnt/glue-gfs-1']), {})
+
     def test_grow_uses_aligned_extents_for_existing_volumes_without_a_capacity_ceiling(self):
         extent = 10**12
         for width, total in ((1, '85'), (2, '84')):

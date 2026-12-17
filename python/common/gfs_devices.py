@@ -34,6 +34,42 @@ def output(*args, timeout=30):
         raise ValueError(f'GFS2 장치 작업에 실패했습니다. {args[0]}: {error}') from error
 
 
+def format_capacity_bytes(value):
+    size = float(value)
+    for unit in ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'):
+        if size < 1024:
+            return f'{size:.2f}'.rstrip('0').rstrip('.') + f' {unit}'
+        size /= 1024
+    return f'{size:.2f}'.rstrip('0').rstrip('.') + ' EiB'
+
+
+def gfs_mount_capacities(mountpoints):
+    if not mountpoints:
+        return {}
+    try:
+        result = subprocess.run(['df', '--block-size=1', '--type=gfs2', '--output=size,used,avail,target',
+                                 '--', *mountpoints], text=True, timeout=8, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env={**os.environ, 'LC_ALL': 'C'})
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+
+    capacities = {}
+    for line in result.stdout.splitlines()[1:]:
+        try:
+            total, used, available, mountpoint = line.split(maxsplit=3)
+            total, used, available = int(total), int(used), int(available)
+        except ValueError:
+            continue
+        if mountpoint in mountpoints and total > 0 and used >= 0:
+            capacities[mountpoint] = {
+                'total_capacity': format_capacity_bytes(total),
+                'used_capacity': format_capacity_bytes(used),
+                'available_capacity': format_capacity_bytes(max(0, available)),
+                'usage_percentage': f'{used * 100 / total:.2f} %',
+            }
+    return capacities
+
+
 def validate_block_devices(disks):
     seen = set()
     for disk in disks:

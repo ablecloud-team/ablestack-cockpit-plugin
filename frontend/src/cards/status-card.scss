@@ -1724,7 +1724,8 @@
   gap: 4px;
 }
 
-.ct-status-card__host-details {
+.ct-status-card__host-details,
+.ct-status-card__storage-details {
   padding: 10px 12px;
   border: 1px solid var(--pf-t--global--border--color--default);
   border-radius: 7px;

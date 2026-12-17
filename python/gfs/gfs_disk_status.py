@@ -15,6 +15,11 @@ from ablestack import *
 import os
 import sh
 import distro
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
+from gfs_devices import gfs_mount_capacities
 
 lsblk_cmd = sh.Command('/usr/bin/lsblk')
 lspci_cmd = sh.Command('/usr/sbin/lspci')
@@ -269,6 +274,9 @@ def listDiskInterface(H=False, classify=None):
     filtered_devices = filter_gfs2_mounted_devices(bd, gfs2_mounts)
     # mountpoint 기준으로 그룹화
     grouped_devices = group_by_mountpoint(filtered_devices)
+    capacities = gfs_mount_capacities([disk['mountpoint'] for disk in grouped_devices])
+    for disk in grouped_devices:
+        disk.update(capacities.get(disk['mountpoint'], {}))
 
     # 결과 구성
     result = OrderedDict([
