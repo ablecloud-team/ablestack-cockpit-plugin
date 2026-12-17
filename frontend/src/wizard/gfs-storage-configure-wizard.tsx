@@ -23,9 +23,10 @@ import {
   DescriptionListTerm,
   DescriptionListDescription,
 } from "@patternfly/react-core";
-import { InfoCircleIcon, AngleRightIcon, ExclamationTriangleIcon } from "@patternfly/react-icons";
+import { InfoCircleIcon, AngleRightIcon } from "@patternfly/react-icons";
 
 import ValidationErrorModal from "../components/common/ValidationErrorModal";
+import StorageDiskPreparation from "../components/common/StorageDiskPreparation";
 import WizardStepStatusLabel, { wizardStatusRowClass } from "../components/common/WizardStepStatus";
 import { fetchClusterConfigProfile } from "../services/api/cluster-config";
 import {
@@ -40,21 +41,35 @@ import { fetchDiskInventory, type DiskInventoryOption } from "../services/api/in
 import { markGfsConfigureComplete } from "../services/api/system-config";
 import {
   formatMultipathSyncAction,
+  formatMultipathSyncCompletedMessage,
+  formatMultipathSyncProgressMessage,
   MultipathSyncError,
   runMultipathSync,
   type MultipathSyncAction,
-  type MultipathSyncResult,
+  type MultipathSyncTargetResult,
 } from "../services/api/multipath-sync";
 import "./gfs-storage-configure-wizard.scss";
 import { isIpv4 } from "./validation";
 
 type DeployPhase = "idle" | "running" | "done" | "error";
-type ExternalSyncMode = "duplication" | "single" | "skip";
-type ExternalSyncPhase = "idle" | "running" | "success" | "error";
+type ExternalSyncPhase = "idle" | "running" | "success" | "error" | "skipped";
 type IpmiMode = "common" | "individual";
 type InventoryLoadState = "idle" | "loading" | "success" | "error";
 type DeployStepId = "pcs" | "stonith" | "gfs" | "alert" | "profile";
 type DeployStepStatus = "pending" | "running" | "succeeded" | "failed";
+
+const EXTERNAL_STORAGE_PATHS: Record<MultipathSyncAction, string> = {
+  sync: "다중 경로 (Multipath)",
+  rescan: "단일 경로",
+};
+
+const EXTERNAL_SYNC_STATUS = {
+  idle: { status: "pending", label: "대기" },
+  running: { status: "running", label: "진행 중" },
+  success: { status: "succeeded", label: "완료" },
+  error: { status: "failed", label: "실패" },
+  skipped: { status: "skipped", label: "건너뜀" },
+} as const;
 
 interface MonitoringHostIpmi {
   hostName: string;
@@ -77,7 +92,7 @@ export default function GfsStorageConfigureWizardModal({
   onCompleted,
 }: GfsStorageConfigureWizardModalProps) {
   const hciAddon = diskInventoryAction === "external-gfs";
-  const [externalSyncMode, setExternalSyncMode] = React.useState<ExternalSyncMode>("duplication");
+  const [externalSyncAction, setExternalSyncAction] = React.useState<MultipathSyncAction>("sync");
   const [selectedDisks, setSelectedDisks] = React.useState<string[]>([]);
   const [ipmiMode, setIpmiMode] = React.useState<IpmiMode>("common");
   const [ipmiCommonUser, setIpmiCommonUser] = React.useState("");
@@ -86,6 +101,7 @@ export default function GfsStorageConfigureWizardModal({
   const [gfsDiskOptions, setGfsDiskOptions] = React.useState<DiskInventoryOption[]>([]);
   const [diskLoadState, setDiskLoadState] = React.useState<InventoryLoadState>("idle");
   const [diskLoadError, setDiskLoadError] = React.useState("");
+  const [diskPreparationOpen, setDiskPreparationOpen] = React.useState(false);
   const [clusterLoadState, setClusterLoadState] = React.useState<InventoryLoadState>("idle");
   const [clusterLoadError, setClusterLoadError] = React.useState("");
   const [isVmCluster, setIsVmCluster] = React.useState(false);
@@ -98,10 +114,9 @@ export default function GfsStorageConfigureWizardModal({
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [cancelConfirmOpen, setCancelConfirmOpen] = React.useState(false);
   const [validationMessage, setValidationMessage] = React.useState("");
-  const [externalSyncCompleted, setExternalSyncCompleted] = React.useState(false);
   const [externalSyncPhase, setExternalSyncPhase] = React.useState<ExternalSyncPhase>("idle");
   const [externalSyncMessage, setExternalSyncMessage] = React.useState("");
-  const [externalSyncResult, setExternalSyncResult] = React.useState<MultipathSyncResult | null>(null);
+  const [externalSyncResults, setExternalSyncResults] = React.useState<MultipathSyncTargetResult[]>([]);
   const [deployPhase, setDeployPhase] = React.useState<DeployPhase>("idle");
   const [deployMessage, setDeployMessage] = React.useState("");
   const [mountPoint, setMountPoint] = React.useState("");
@@ -117,7 +132,7 @@ export default function GfsStorageConfigureWizardModal({
   const nextStepRef = React.useRef<null | (() => void)>(null);
 
   const resetState = React.useCallback(() => {
-    setExternalSyncMode("duplication");
+    setExternalSyncAction("sync");
     setSelectedDisks([]);
     setIpmiMode("common");
     setIpmiCommonUser("");
@@ -126,16 +141,16 @@ export default function GfsStorageConfigureWizardModal({
     setGfsDiskOptions([]);
     setDiskLoadState("idle");
     setDiskLoadError("");
+    setDiskPreparationOpen(false);
     setClusterLoadState("idle");
     setClusterLoadError("");
     setReviewOpen({ external: true, disk: true, ipmi: true });
     setConfirmOpen(false);
     setCancelConfirmOpen(false);
     setValidationMessage("");
-    setExternalSyncCompleted(false);
     setExternalSyncPhase("idle");
     setExternalSyncMessage("");
-    setExternalSyncResult(null);
+    setExternalSyncResults([]);
     setDeployPhase("idle");
     setDeployMessage("");
     setMountPoint("");
@@ -149,6 +164,7 @@ export default function GfsStorageConfigureWizardModal({
   };
 
   const requestClose = () => {
+    if (diskPreparationOpen) return;
     if (hciAddon && deployPhase === "running") return;
     if (deployPhase === "done") {
       handleClose();
@@ -156,6 +172,8 @@ export default function GfsStorageConfigureWizardModal({
     }
     setCancelConfirmOpen(true);
   };
+
+  const closeDiskPreparation = () => setDiskPreparationOpen(false);
 
   React.useEffect(() => {
     if (!isOpen) return;
@@ -216,38 +234,12 @@ export default function GfsStorageConfigureWizardModal({
     };
   }, [isOpen, diskInventoryAction]);
 
-  const externalSyncLabel =
-    externalSyncMode === "duplication"
-      ? "이중화"
-      : externalSyncMode === "single"
-        ? "단중화"
-        : "건너뛰기";
-  const externalSyncAction: MultipathSyncAction | null =
-    externalSyncMode === "duplication"
-      ? "sync"
-      : externalSyncMode === "single"
-        ? "rescan"
-        : null;
   const isExternalSyncRunning = externalSyncPhase === "running";
-  const externalSyncStatus = externalSyncMode === "skip"
-    ? "skipped"
-    : externalSyncPhase === "success"
-      ? "succeeded"
-      : externalSyncPhase === "error"
-        ? "failed"
-        : externalSyncPhase === "running"
-          ? "running"
-          : "pending";
-  const externalSyncStatusText =
-    externalSyncMode === "skip"
-      ? "건너뜀"
-      : externalSyncPhase === "success"
-        ? "완료"
-        : externalSyncPhase === "error"
-          ? "실패"
-          : externalSyncPhase === "running"
-            ? "진행 중"
-            : "대기";
+  const canContinueExternalSync = externalSyncPhase === "success" || externalSyncPhase === "skipped";
+  const externalSyncStatus = EXTERNAL_SYNC_STATUS[externalSyncPhase];
+  const namedExternalSyncResults = externalSyncResults.filter(({ hostname, target }) =>
+    !["", "local", "localhost"].includes((hostname || target).toLowerCase())
+  );
 
   const updateIpmiHost = (index: number, patch: Partial<MonitoringHostIpmi>) => {
     setIpmiHosts((prev) => prev.map((host, hostIndex) => (
@@ -256,8 +248,8 @@ export default function GfsStorageConfigureWizardModal({
   };
 
   const validateGfsStorage = () => {
-    if (!externalSyncMode) {
-      return "외부 스토리지 동기화 여부를 선택해주세요.";
+    if (!canContinueExternalSync) {
+      return "외부 스토리지 작업을 실행하거나 건너뛰어 주세요.";
     }
 
     if (selectedDisks.length === 0) {
@@ -301,45 +293,48 @@ export default function GfsStorageConfigureWizardModal({
     return "";
   };
 
-  const resetExternalSyncExecution = () => {
-    setExternalSyncCompleted(false);
-    setExternalSyncPhase("idle");
+  const resetExternalSyncExecution = (phase: "idle" | "skipped" = "idle") => {
+    setExternalSyncPhase(phase);
     setExternalSyncMessage("");
-    setExternalSyncResult(null);
+    setExternalSyncResults([]);
+  };
+
+  const reloadGfsDisks = async () => {
+    setDiskLoadState("loading");
+    setDiskLoadError("");
+    try {
+      const options = await fetchDiskInventory(diskInventoryAction);
+      setGfsDiskOptions(options);
+      setSelectedDisks((current) => current.filter((id) => options.some((disk) => disk.value === id && !disk.inUse)));
+      setDiskLoadState("success");
+    } catch (error) {
+      setGfsDiskOptions([]);
+      setSelectedDisks([]);
+      setDiskLoadState("error");
+      setDiskLoadError(error instanceof Error ? error.message : String(error));
+      throw error;
+    }
   };
 
   const executeExternalStorageSync = async () => {
-    if (!externalSyncAction) {
-      return;
-    }
-
     const actionLabel = formatMultipathSyncAction(externalSyncAction);
 
-    setExternalSyncCompleted(false);
     setExternalSyncPhase("running");
-    setExternalSyncMessage(`${actionLabel}을 실행하고 있습니다. 호스트 수와 스토리지 상태에 따라 시간이 걸릴 수 있습니다.`);
-    setExternalSyncResult(null);
+    setExternalSyncMessage(formatMultipathSyncProgressMessage(externalSyncAction));
+    setExternalSyncResults([]);
 
     try {
       const result = await runMultipathSync(externalSyncAction, hciAddon);
 
-      setExternalSyncResult(result);
-      if (hciAddon) {
-        const options = await fetchDiskInventory(diskInventoryAction);
-        setGfsDiskOptions(options);
-        setSelectedDisks((current) => current.filter((id) => options.some((disk) => disk.value === id && !disk.inUse)));
-        setDiskLoadState("success");
-        setDiskLoadError("");
-      }
-      setExternalSyncCompleted(true);
+      setExternalSyncResults(result.results);
+      if (hciAddon) await reloadGfsDisks();
       setExternalSyncPhase("success");
-      setExternalSyncMessage(`${actionLabel}이 완료되었습니다. 다음 단계로 진행할 수 있습니다.`);
+      setExternalSyncMessage(formatMultipathSyncCompletedMessage(externalSyncAction));
     } catch (error) {
       const result = error instanceof MultipathSyncError ? error.result : null;
 
       console.error("multipath sync API error:", error);
-      setExternalSyncResult(result);
-      setExternalSyncCompleted(false);
+      setExternalSyncResults(result?.results ?? []);
       setExternalSyncPhase("error");
       setExternalSyncMessage(
         error instanceof Error
@@ -450,7 +445,7 @@ export default function GfsStorageConfigureWizardModal({
     const isDeploy = stepId === "gfs-deploy";
     const isFinish = stepId === "gfs-finish";
     const isExternalSync = stepId === "gfs-external-storage-sync";
-    const isExternalSyncRequired = isExternalSync && Boolean(externalSyncAction) && !externalSyncCompleted;
+    const isExternalSyncRequired = isExternalSync && !canContinueExternalSync;
 
     if (isReview) {
       nextStepRef.current = goToNextStep;
@@ -490,7 +485,7 @@ export default function GfsStorageConfigureWizardModal({
       : isFinish
         ? "닫기"
         : "다음";
-    const primaryDisabled = isExternalSyncRequired ||
+    const primaryDisabled = diskPreparationOpen || isExternalSyncRequired ||
       isExternalSyncRunning ||
       (isDeploy && deployPhase !== "done" && deployPhase !== "error");
 
@@ -500,12 +495,12 @@ export default function GfsStorageConfigureWizardModal({
           {primaryLabel}
         </Button>
         {!isFirst && !isDeploy && !isFinish && (
-          <Button variant="secondary" onClick={goToPrevStep}>
+          <Button variant="secondary" isDisabled={diskPreparationOpen} onClick={goToPrevStep}>
             이전
           </Button>
         )}
         {!isDeploy && !isFinish && (
-          <Button variant="link" onClick={requestClose}>
+          <Button variant="link" isDisabled={diskPreparationOpen} onClick={requestClose}>
             취소
           </Button>
         )}
@@ -530,7 +525,7 @@ export default function GfsStorageConfigureWizardModal({
           isVisitRequired
           className={[
             "ct-gfs-storage-wizard",
-            disableNav ? "ct-gfs-storage-wizard--nav-locked" : "",
+            disableNav || diskPreparationOpen ? "ct-gfs-storage-wizard--nav-locked" : "",
             deployPhase !== "idle" ? "ct-wizard--execution-visible" : "",
             deployPhase === "done" ? "ct-wizard--complete-visible" : "",
           ].join(" ")}
@@ -586,78 +581,62 @@ export default function GfsStorageConfigureWizardModal({
             </div>
           </WizardStep>
 
-          <WizardStep name="외부 스토리지 동기화" id="gfs-external-storage-sync">
+          <WizardStep name="외부 스토리지 확인" id="gfs-external-storage-sync">
             <div className="ct-gfs-storage-wizard__content">
               <Content component="p">
-                GFS 스토리지를 배포하기 전에, 클러스터 환경에 연결된 외부 스토리지 정보를 먼저 동기화합니다. 동기화된
-                디스크 정보는 GFS 클러스터 환경에서 이중화된 공유 디스크로 사용됩니다.
+                모든 클러스터 호스트에 공유 LUN을 연결한 뒤, 스토리지 연결 방식에 맞는 작업을 실행해 주세요.
               </Content>
-              <div className="ct-gfs-storage-wizard__warn">
-                <ExclamationTriangleIcon className="ct-gfs-storage-wizard__warn-icon" aria-hidden="true" />
-                외부 스토리지 정보를 동기화하려면, FC 카드 또는 iSCSI 카드가 물리적으로 이중화 구성이 되어 있어야 합니다.
-              </div>
               <Form className="ct-gfs-storage-wizard__section ct-gfs-storage-wizard__form-horizontal" isHorizontal>
-                <FormGroup label="외부 스토리지 동기화 방식" isRequired fieldId="gfs-external-sync-mode">
+                <FormGroup label="외부 스토리지 연결 방식" role="radiogroup" isRequired fieldId="gfs-external-sync-mode">
                   <div>
-                    <div className="ct-gfs-storage-wizard__choice-grid ct-gfs-storage-wizard__choice-grid--three">
-                      <Radio
-                        id="gfs-external-duplication"
-                        name="gfs-external-sync"
-                        label="이중화"
-                        isChecked={externalSyncMode === "duplication"}
-                        isDisabled={isExternalSyncRunning}
-                        onChange={() => {
-                          setExternalSyncMode("duplication");
-                          resetExternalSyncExecution();
-                        }}
-                      />
-                      <Radio
-                        id="gfs-external-single"
-                        name="gfs-external-sync"
-                        label="단중화"
-                        isChecked={externalSyncMode === "single"}
-                        isDisabled={isExternalSyncRunning}
-                        onChange={() => {
-                          setExternalSyncMode("single");
-                          resetExternalSyncExecution();
-                        }}
-                      />
-                      <Radio
-                        id="gfs-external-skip"
-                        name="gfs-external-sync"
-                        label="건너뛰기"
-                        isChecked={externalSyncMode === "skip"}
-                        isDisabled={isExternalSyncRunning}
-                        onChange={() => {
-                          setExternalSyncMode("skip");
-                          resetExternalSyncExecution();
-                        }}
-                      />
+                    <div className="ct-gfs-storage-wizard__choice-grid ct-gfs-storage-wizard__choice-grid--two">
+                      {(["sync", "rescan"] as const).map((action) => (
+                        <Radio
+                          key={action}
+                          id={`gfs-external-${action}`}
+                          name="gfs-external-sync"
+                          label={EXTERNAL_STORAGE_PATHS[action]}
+                          isChecked={externalSyncAction === action}
+                          isDisabled={isExternalSyncRunning}
+                          onChange={() => {
+                            setExternalSyncAction(action);
+                            resetExternalSyncExecution();
+                          }}
+                        />
+                      ))}
                     </div>
                     <div className="ct-gfs-storage-wizard__helper-text">
-                      이중화는 multipath 동기화, 단중화는 디스크 재검색을 실행한 후 다음 단계로 진행합니다.
+                      다중 경로는 멀티패스 구성을 동기화하고, 단일 경로는 연결된 디스크를 다시 검색합니다.
                     </div>
                   </div>
                 </FormGroup>
-                <FormGroup label="외부 스토리지 동기화" fieldId="gfs-external-sync-action">
+                <FormGroup label="외부 스토리지 작업" role="group" fieldId="gfs-external-sync-action">
                   <div className="ct-gfs-storage-wizard__external-sync-action">
                     <Button
                       variant="secondary"
-                      isDisabled={!externalSyncAction || isExternalSyncRunning}
+                      isDisabled={isExternalSyncRunning}
                       onClick={() => void executeExternalStorageSync()}
                     >
                       {isExternalSyncRunning
-                        ? "동기화 실행 중"
-                        : externalSyncAction
-                        ? `${formatMultipathSyncAction(externalSyncAction)} 실행`
-                        : "동기화 건너뜀"}
+                        ? "실행 중"
+                        : `${formatMultipathSyncAction(externalSyncAction)} 실행`}
+                    </Button>
+                    <Button
+                      variant="link"
+                      isDisabled={isExternalSyncRunning || canContinueExternalSync}
+                      onClick={() => resetExternalSyncExecution("skipped")}
+                    >
+                      건너뛰기
                     </Button>
                     <div className="ct-gfs-storage-wizard__external-sync-status" aria-live="polite">
                       <WizardStepStatusLabel
-                        status={externalSyncStatus}
-                        ariaLabel="외부 스토리지 동기화 진행 중"
+                        status={externalSyncStatus.status}
+                        ariaLabel="외부 스토리지 작업 진행 중"
                       />
                     </div>
+                  </div>
+                  <div className="ct-gfs-storage-wizard__helper-text">
+                    필요한 디스크가 이미 검색되어 있으면 건너뛸 수 있습니다.
                   </div>
                   {externalSyncMessage && (
                     <Alert
@@ -667,15 +646,9 @@ export default function GfsStorageConfigureWizardModal({
                       className="ct-gfs-storage-wizard__sync-message"
                     />
                   )}
-                  {externalSyncResult && (
+                  {namedExternalSyncResults.length > 0 && (
                     <div className="ct-gfs-storage-wizard__sync-result">
-                      {(externalSyncResult.results.length > 0 ? externalSyncResult.results : [{
-                        hostname: "",
-                        target: externalSyncResult.target || "local",
-                        code: externalSyncResult.code,
-                        message: externalSyncResult.message,
-                        steps: externalSyncResult.steps,
-                      }]).map((target, index) => (
+                      {namedExternalSyncResults.map((target, index) => (
                         <div
                           key={`${target.hostname || target.target}-${index}`}
                           className="ct-gfs-storage-wizard__sync-target"
@@ -692,29 +665,13 @@ export default function GfsStorageConfigureWizardModal({
                   )}
                 </FormGroup>
               </Form>
-              <Alert
-                isInline
-                title="외부 스토리지 동기화 참고사항"
-                variant="info"
-                customIcon={<InfoCircleIcon />}
-                className="ct-gfs-storage-wizard__info"
-              >
-                <Content component="p">
-                  외부 스토리지를 동기화하기 전에, 클러스터 내 각 호스트에 외부 스토리지 디스크가 정상적으로 할당되어 있는지
-                  반드시 확인해야 합니다.
-                </Content>
-                <Content component="p">
-                  이중화 구성이 완료된 후 GFS 디스크를 재구성하는 경우, 멀티패스 구성이 이미 완료되어 있는지 확인하십시오.
-                  구성이 완료되어 있다면 "건너뛰기" 옵션을 선택한 후 다음 단계로 진행해 주시기 바랍니다.
-                </Content>
-              </Alert>
             </div>
           </WizardStep>
 
           <WizardStep
             name="GFS 디스크 구성"
             id="gfs-disk-configure"
-            isDisabled={Boolean(externalSyncAction) && !externalSyncCompleted}
+            isDisabled={!canContinueExternalSync}
           >
             <div className="ct-gfs-storage-wizard__content">
               <Content component="p">
@@ -733,6 +690,11 @@ export default function GfsStorageConfigureWizardModal({
                       variant="danger"
                       title="GFS 디스크 목록을 불러오지 못했습니다."
                       className="ct-gfs-storage-wizard__inline-alert"
+                      actionLinks={
+                        <Button variant="link" onClick={() => void reloadGfsDisks().catch(() => undefined)}>
+                          디스크 목록 다시 조회
+                        </Button>
+                      }
                     >
                       {diskLoadError}
                     </Alert>
@@ -743,7 +705,7 @@ export default function GfsStorageConfigureWizardModal({
                       title="GFS 디스크 후보가 없습니다."
                       className="ct-gfs-storage-wizard__inline-alert"
                     >
-                      외부 스토리지 동기화를 먼저 실행했는지 확인한 후 다시 시도하십시오.
+                      디스크 할당을 확인하고, 이전 단계에서 연결 방식에 맞는 작업을 실행해 주세요.
                     </Alert>
                   ) : (
                     <div className="ct-gfs-storage-wizard__disk-list" role="table" aria-label="GFS 디스크 목록">
@@ -765,7 +727,7 @@ export default function GfsStorageConfigureWizardModal({
                               id={`gfs-disk-${disk.value.replace(/[^a-zA-Z0-9_-]/g, "-")}`}
                               aria-label={`${disk.name || disk.value} 선택`}
                               isChecked={selectedDisks.includes(disk.value)}
-                              isDisabled={disk.inUse}
+                              isDisabled={disk.inUse || diskPreparationOpen}
                               onChange={(_event, checked) => {
                                 setSelectedDisks((prev) =>
                                   checked ? [...prev, disk.value] : prev.filter((item) => item !== disk.value)
@@ -777,7 +739,7 @@ export default function GfsStorageConfigureWizardModal({
                           <span role="cell">{disk.uuid || "-"}</span>
                           <span role="cell">{disk.size || "-"}</span>
                           <span role="cell">
-                            {disk.inUse ? "사용 중 (파티션 존재)" : disk.state || "-"}
+                            {disk.inUse ? disk.inUseReason || "사용 중" : disk.state || "사용 가능"}
                           </span>
                         </label>
                       ))}
@@ -785,6 +747,13 @@ export default function GfsStorageConfigureWizardModal({
                   )}
                 </FormGroup>
               </Form>
+              {(hciAddon || isVmCluster) && (
+                <div className="ct-gfs-storage-wizard__disk-preparation">
+                  <Button variant="secondary" aria-haspopup="dialog" onClick={() => setDiskPreparationOpen(true)}>
+                    GFS 디스크 초기화
+                  </Button>
+                </div>
+              )}
               <Alert
                 isInline
                 title="GFS용 디스크 자원 구성 시 참고사항"
@@ -805,7 +774,7 @@ export default function GfsStorageConfigureWizardModal({
           <WizardStep
             name="IPMI 정보"
             id="gfs-ipmi"
-            isDisabled={Boolean(externalSyncAction) && !externalSyncCompleted}
+            isDisabled={!canContinueExternalSync}
           >
             <div className="ct-gfs-storage-wizard__content">
               <Content component="p">
@@ -923,7 +892,7 @@ export default function GfsStorageConfigureWizardModal({
           <WizardStep
             name="설정확인"
             id="gfs-review"
-            isDisabled={Boolean(externalSyncAction) && !externalSyncCompleted}
+            isDisabled={!canContinueExternalSync}
           >
             <div className="ct-gfs-storage-wizard__content">
               <Content>
@@ -940,7 +909,7 @@ export default function GfsStorageConfigureWizardModal({
                     className="ct-gfs-storage-wizard__review-header"
                     onClick={() => setReviewOpen((prev) => ({ ...prev, external: !prev.external }))}
                   >
-                    <span>외부 스토리지 동기화</span>
+                    <span>외부 스토리지</span>
                     <span className={reviewOpen.external ? "ct-gfs-chevron ct-gfs-chevron--open" : "ct-gfs-chevron"}>
                       <AngleRightIcon aria-hidden="true" />
                     </span>
@@ -949,12 +918,12 @@ export default function GfsStorageConfigureWizardModal({
                     <div className="ct-gfs-storage-wizard__review-body">
                       <DescriptionList isHorizontal className="ct-gfs-storage-wizard__review-detail">
                         <DescriptionListGroup>
-                          <DescriptionListTerm>외부 스토리지 동기화 방식</DescriptionListTerm>
-                          <DescriptionListDescription>{externalSyncLabel}</DescriptionListDescription>
+                          <DescriptionListTerm>연결 방식</DescriptionListTerm>
+                          <DescriptionListDescription>{EXTERNAL_STORAGE_PATHS[externalSyncAction]}</DescriptionListDescription>
                         </DescriptionListGroup>
                         <DescriptionListGroup>
-                          <DescriptionListTerm>동기화 상태</DescriptionListTerm>
-                          <DescriptionListDescription>{externalSyncStatusText}</DescriptionListDescription>
+                          <DescriptionListTerm>작업 상태</DescriptionListTerm>
+                          <DescriptionListDescription>{externalSyncStatus.label}</DescriptionListDescription>
                         </DescriptionListGroup>
                       </DescriptionList>
                     </div>
@@ -1107,6 +1076,16 @@ export default function GfsStorageConfigureWizardModal({
           </WizardStep>
         </Wizard>
       </Modal>
+
+      {isOpen && diskPreparationOpen && (
+        <StorageDiskPreparation
+          isActive
+          scope="gfs"
+          onClose={closeDiskPreparation}
+          onContinue={closeDiskPreparation}
+          onFinished={reloadGfsDisks}
+        />
+      )}
 
       <Modal
         isOpen={confirmOpen}

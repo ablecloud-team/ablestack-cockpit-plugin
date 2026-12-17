@@ -1,4 +1,5 @@
 """Add GFS2 to the existing HCI Pacemaker cluster on shared external LUNs."""
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -175,6 +176,17 @@ def verify_mounts(a, nodes, plan, seconds=150):
         time.sleep(3)
 
 
+@contextmanager
+def operation_lock():
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (STATE / 'operation.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('다른 외부 GFS2 스토리지 작업이 진행 중입니다.') from None
+        yield
+
+
 def apply(a, body):
     nodes = members(a)
     disks = body.get('disks')
@@ -184,12 +196,7 @@ def apply(a, body):
         raise ValueError('서로 다른 외부 스토리지 LUN을 선택해 주세요.')
     if next(iter(nodes)) != socket.gethostname().split('.')[0]:
         raise ValueError('외부 GFS2 구성 담당 호스트를 확인해 주세요.')
-    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (STATE / 'operation.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError('다른 외부 GFS2 스토리지 추가 작업이 진행 중입니다.') from None
+    with operation_lock():
         return configure(a, nodes, sorted(disks), body.get('stonith', []))
 
 

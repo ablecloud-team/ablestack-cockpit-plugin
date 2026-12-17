@@ -294,6 +294,10 @@ def dispatch(a, request, reporter=None):
             return checked(a, LUN_TOOL, ['inventory'], timeout=90)
         return a.tool('disk/disk_action.py', [{'gfs': 'gfs-list', 'detail': 'gfs-list', 'rbd': 'hci-shared-file-list'}.get(source, 'list')])
     if path == 'disk/initialize':
+        scope = choice(query.get('scope', [body.get('scope', 'local')])[0], ('local', 'gfs'))
+        if scope == 'gfs':
+            import gfs_initialize
+            return gfs_initialize.inventory(a) if method == 'GET' else gfs_initialize.initialize(a, body)
         if method == 'GET':
             return a.success(a.tool('disk/disk_initialize.py', ['list']))
         return a.success(a.tool('disk/disk_initialize.py', ['initialize'],

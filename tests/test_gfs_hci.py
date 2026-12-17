@@ -4,13 +4,16 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'python/react_bridge'), str(ROOT / 'python/gfs')]
 import hci_gfs as hci
 import hci_luns
+import gfs_initialize
+import lvm_initialize_policy
+from disk_initialize import CONFIRMATION
 from operations import dispatch
 
 
@@ -144,3 +147,144 @@ class HciLunInventoryTests(unittest.TestCase):
                 disks = hci_luns.inventory()['val']['blockdevices']
         self.assertEqual([disk['path'] for disk in disks], ['/dev/dm-1', '/dev/sdd'])
         self.assertEqual([disk['in_use'] for disk in disks], [False, True])
+
+    def test_partition_initialization_removes_signatures_before_resetting_partition_table(self):
+        path = '/dev/disk/by-id/dm-uuid-mpath-fixture'
+        stamp = {'device': 1, 'inode': 1}
+        row = {'id': path, 'path': path, 'device': '/dev/dm-1', 'identity': 'fixture', 'type': 'mpath',
+               'size_bytes': 1000, 'device_key': hci_luns.fingerprint((path, '/dev/dm-1', 1000, stamp)),
+               'can_initialize': True, 'partitions': ['/dev/dm-2'], 'partition_stamps': {'/dev/dm-2': stamp},
+               'required_paths': [], 'lvm_groups': []}
+        with patch.object(hci_luns, 'initialization_rows', return_value=[row]), \
+             patch.object(hci_luns, 'real', return_value='/dev/dm-1'), patch.object(hci_luns, 'device_stamp', return_value=stamp), \
+             patch.multiple(hci_luns, output=Mock(), reset_partition_table=Mock(), refresh_partitions=Mock()):
+            calls = Mock()
+            for name in ('output', 'reset_partition_table', 'refresh_partitions'):
+                calls.attach_mock(getattr(hci_luns, name), name)
+            hci_luns.erase_luns({'confirmation': CONFIRMATION, 'devices': [{'path': path, 'identity': 'fixture'}]})
+            self.assertEqual(calls.mock_calls, [
+                call.output('wipefs', '--all', '--lock=nonblock', '--', '/dev/dm-2'),
+                call.output('kpartx', '-d', '-s', path),
+                call.reset_partition_table(path),
+                call.output('wipefs', '--all', '--lock=nonblock', '--', path),
+            ])
+
+    def test_verify_refreshes_multipath_and_single_path_without_erasing_either(self):
+        for kind in ('mpath', 'disk'):
+            with self.subTest(kind=kind):
+                path = '/dev/disk/by-id/dm-uuid-mpath-fixture' if kind == 'mpath' else '/dev/disk/by-id/wwn-0x6001'
+                device = '/dev/dm-1' if kind == 'mpath' else '/dev/sdc'
+                row = {'path': path, 'device': device, 'device_key': 'fixed', 'type': kind, 'erase_reason': '', 'blocked': False,
+                       'partitions': ['/dev/dm-2' if kind == 'mpath' else '/dev/sdc1'], 'in_use': True}
+                with patch.object(hci_luns, 'initialization_rows', side_effect=[[row],
+                        [dict(row, partitions=[], in_use=False)]]), patch.object(hci_luns, 'output') as output, \
+                     patch.object(hci_luns, 'refresh_partitions') as refresh:
+                    self.assertEqual(hci_luns.verify_erase({'path': path, 'device_key': 'fixed'}), {'code': 200})
+                refresh.assert_called_once_with(device)
+                self.assertEqual(output.call_args_list, [call('kpartx', '-d', '-s', path)] if kind == 'mpath' else [])
+
+    def test_protected_partition_cannot_be_initialized(self):
+        device = {'type': 'mpath', 'path': '/dev/dm-1', 'size': 1000,
+                  'children': [{'type': 'part', 'path': '/dev/dm-2', 'fstype': 'crypto_LUKS'}]}
+        candidate = hci_luns.erase_metadata(device, '/dev/disk/by-id/dm-uuid-mpath-fixture', device['path'], [], False)
+        self.assertFalse(candidate['can_initialize'])
+        self.assertIn('암호화', candidate['erase_reason'])
+
+
+class LvmInitializationPolicyTests(unittest.TestCase):
+    def setUp(self):
+        group = {'vg_name': 'vg_glue', 'vg_uuid': 'vg-uuid', 'pv_count': '2', 'vg_missing_pv_count': '0', 'vg_seqno': '3'}
+        self.group = [dict(group, pv_name=f'/dev/pv{i}', pv_uuid=f'pv-uuid-{i}') for i in range(2)]
+        self.orphan = dict(group, pv_name='/dev/pv2', pv_uuid='pv-uuid-2', vg_name='', vg_uuid='', pv_count='0')
+
+    def test_group_members_must_be_selected_together_and_orphan_is_independent(self):
+        rows = self.classify([*self.group, self.orphan])
+        self.assertEqual([row['required_paths'] for row in rows], [['lun0', 'lun1'], ['lun0', 'lun1'], ['lun2']])
+        self.assertTrue(all(not row['erase_reason'] for row in rows))
+        with self.assertRaisesRegex(ValueError, '모든 LUN'):
+            hci_luns.validate_required_luns([dict(rows[0], path='lun0')])
+        hci_luns.validate_required_luns([dict(rows[2], path='lun2')])
+
+    def test_in_use_registered_and_incomplete_groups_are_rejected(self):
+        for pvs, active, sources, registered, cause in (
+            (self.group, 'LVM-vguuidlvuuid', set(), set(), '활성'),
+            (self.group, '', {'/dev/mapper/vg_glue-lv_glue'}, set(), '등록'),
+            (self.group, '', set(), {'vg_glue'}, '등록'),
+            ([dict(self.group[0], vg_missing_pv_count='1')], '', set(), set(), '누락'),
+        ):
+            with self.subTest(cause=cause, pvs=pvs):
+                rows = self.classify(pvs, active, sources, registered)
+                self.assertIn(cause, rows[0]['erase_reason'])
+
+    def classify(self, pvs, active='', sources=(), registered=()):
+        rows = [{'id': f'lun{i}', 'lvm_devices': {f'/dev/pv{i}': f'pv-uuid-{i}'}, 'required_paths': [],
+                 'erase_reason': '', 'lvm_groups': []} for i in range(3)]
+        with patch.object(lvm_initialize_policy, 'configured_storage', return_value=(sources, registered)), \
+             patch.object(lvm_initialize_policy, 'output', side_effect=[json.dumps({'report': [{'pv': pvs}]}), active]):
+            lvm_initialize_policy.apply_lvm_policy(rows, set())
+        return rows
+
+
+class GfsInitializationTests(unittest.TestCase):
+    def setUp(self):
+        self.nodes = {'cube1': '192.0.2.1', 'cube2': '192.0.2.2'}
+        self.path = '/dev/disk/by-id/wwn-0x6001'
+        self.request = {'scope': 'gfs', 'confirmation': CONFIRMATION, 'devices': [{'path': self.path, 'identity': 'ui-id'}]}
+        self.row = {'path': self.path, 'identity': 'ui-id', 'size_bytes': 1000, 'device_key': 'origin-key',
+                    'can_initialize': True, 'reason': '', 'required_paths': [], 'lvm_groups': []}
+        self.peer = dict(self.row, identity='peer-id', device_key='peer-key')
+        self.a = Mock(success=Mock(side_effect=lambda reply: reply))
+        for override in (patch.object(gfs_initialize, 'storage_nodes', return_value=self.nodes),
+                         patch.object(gfs_initialize.socket, 'gethostname', return_value='cube1'),
+                         patch.object(gfs_initialize, 'operation_lock')):
+            override.start()
+            self.addCleanup(override.stop)
+
+    def test_initialize_once_then_verify_on_every_host(self):
+        self.a.tool.side_effect = [{'code': 200, 'results': [{'path': self.path, 'status': 'completed', 'message': ''}]},
+                                   {'code': 200}, {'code': 200}]
+        with patch.object(gfs_initialize, 'host_inventory', side_effect=[[self.row], [self.peer]] * 2):
+            result = dispatch(self.a, {'method': 'POST', 'path': '/api/v1/cube/disk/initialize', 'body': self.request})
+        calls = self.a.tool.call_args_list
+        self.assertEqual([(call.args[1][0], call.kwargs['target']) for call in calls],
+                         [('initialize', 'cube1'), ('verify-erase', 'cube1'), ('verify-erase', 'cube2')])
+        self.assertEqual(json.loads(calls[-1].kwargs['stdin'])['device_key'], 'peer-key')
+        self.assertTrue(result['success'])
+
+    def test_initialization_inventory_excludes_blank_luns(self):
+        pending = dict(self.row, in_use=True, label='Used LUN', state='파티션 있음')
+        blank = dict(pending, path='/dev/disk/by-id/wwn-0x6002', in_use=False, can_initialize=False)
+        with patch.object(gfs_initialize, 'host_inventory', side_effect=[[pending, blank], [self.peer]]):
+            result = dispatch(self.a, {'method': 'GET', 'path': '/api/v1/cube/disk/initialize?scope=gfs'})
+        self.assertEqual([row['path'] for row in result['disks']], [self.path])
+
+    def test_verification_attempts_other_hosts_even_if_the_first_refresh_fails(self):
+        self.a.tool.side_effect = [RuntimeError('커널 장치 갱신 실패'), {'code': 200}, {'code': 200}]
+        with self.assertRaisesRegex(RuntimeError, 'cube1 · 커널 장치 갱신 실패'):
+            gfs_initialize.verify_on_hosts(self.a, self.path, {'cube1': self.row, 'cube2': self.peer, 'cube3': self.peer}, True)
+        self.assertEqual([call.kwargs['target'] for call in self.a.tool.call_args_list], ['cube1', 'cube2', 'cube3'])
+
+    def test_peer_in_use_or_changed_identity_blocks_the_write(self):
+        for peer in ({**self.peer, 'can_initialize': False, 'reason': '마운트 중'},
+                     {**self.peer, 'size_bytes': 900}):
+            with self.subTest(peer=peer), patch.object(gfs_initialize, 'host_inventory', side_effect=[[self.row], [peer]]):
+                with self.assertRaisesRegex(ValueError, 'cube2'):
+                    gfs_initialize.apply(self.a, self.request, 'cube1')
+        with patch.object(gfs_initialize, 'host_inventory', side_effect=[[self.row], [self.peer], [self.row],
+                                                                         [dict(self.peer, identity='changed')]]):
+            with self.assertRaisesRegex(ValueError, '변경되었습니다'):
+                gfs_initialize.apply(self.a, self.request, 'cube1')
+        self.a.tool.assert_not_called()
+
+    def test_incomplete_group_selection_is_rejected_before_any_write(self):
+        grouped = dict(self.row, required_paths=[self.path, '/dev/disk/by-id/wwn-0x6002'])
+        with patch.object(gfs_initialize, 'host_inventory', return_value=[grouped]):
+            with self.assertRaisesRegex(ValueError, '모든 LUN'):
+                gfs_initialize.apply(self.a, self.request, 'cube1')
+        self.a.tool.assert_not_called()
+
+    def test_incorrect_confirmation_is_rejected_before_accessing_disks(self):
+        with patch.object(gfs_initialize, 'host_inventory') as probe:
+            with self.assertRaisesRegex(ValueError, CONFIRMATION):
+                gfs_initialize.apply(self.a, dict(self.request, confirmation=CONFIRMATION + ' '), 'cube1')
+        probe.assert_not_called()

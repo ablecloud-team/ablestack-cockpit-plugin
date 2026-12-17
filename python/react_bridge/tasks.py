@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from urllib.parse import urlsplit
 from progress import write_progress
 
 DIRECTORY = Path('/var/lib/ablestack/react-tasks')
@@ -110,7 +111,7 @@ def start(request, kind='operation'):
         kind = 'center-bootstrap'
     hci_gfs = request['path'] == '/api/v1/cube/gfs/manage' and request.get('body', {}).get('action') == 'add-hci-gfs'
     state = {'job_id': task_id, 'kind': kind, 'status': 'queued', 'mode': request.get('body', {}).get('mode', 'partial'),
-             'cancellable': request.get('path') != '/api/v1/cube/disk/initialize' and not hci_gfs,
+             'cancellable': urlsplit(request.get('path', '')).path != '/api/v1/cube/disk/initialize' and not hci_gfs,
              'message': '작업을 준비하고 있습니다.', 'current_step': '', 'steps': [],
              'created_at': now(), 'started_at': '', 'finished_at': ''}
     save(folder / 'request.json', request)
@@ -152,7 +153,7 @@ def snapshot(task_id):
         # Tasks created by an earlier RPM can also be stopped after upgrading.
         try:
             request = json.loads((folder / 'request.json').read_text())
-            state['cancellable'] = request.get('path') != '/api/v1/cube/disk/initialize'
+            state['cancellable'] = urlsplit(request.get('path', '')).path != '/api/v1/cube/disk/initialize'
         except (OSError, ValueError):
             state['cancellable'] = False
     messages = []
