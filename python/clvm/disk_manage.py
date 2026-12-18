@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import argparse
 import re
+import shlex
 import sys
 import time
 import sys
@@ -12,7 +13,8 @@ import json
 import concurrent.futures
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
-from gfs_devices import extend_filesystem, resize_devices
+from gfs_devices import extend_filesystem, lvm_rows, resize_devices
+import gfs_writesame as writesame
 
 from sh import python3
 from ablestack import *
@@ -51,7 +53,7 @@ def run_command(command, ssh_client=None, ignore_errors=False, suppress_errors=T
             stderr_str = stderr.read().decode()
 
             # Suppress errors if specified
-            if stderr_str and not suppress_errors:
+            if not suppress_errors and stdout.channel.recv_exit_status():
                 print(f"Error running command: {command}")
                 print(stderr_str)
                 if not ignore_errors:
@@ -406,14 +408,109 @@ def list_hba_wwn():
         ret = createReturn(code=500, val=f"Error: {str(e)}")
         print(json.dumps(json.loads(ret), indent=4))
 
+def partprobe_lun(hosts, protected, disk, wwid, *, register=False):
+    for host in hosts:
+        remote_disk = protected[host][wwid]['disk'] if wwid else disk
+        client = connect_to_host(host)
+        try:
+            if register:
+                config = run_command('lvmconfig --type full devices/use_devicesfile', client, suppress_errors=False)
+                if re.search(r'\buse_devicesfile\s*=\s*1\b', config):
+                    run_command(shlex.join(['lvmdevices', '--adddev', writesame.partition_path(remote_disk)]),
+                                client, suppress_errors=False)
+            else:
+                run_command(shlex.join(['partprobe', remote_disk]), client, suppress_errors=False)
+                run_command('udevadm settle --timeout=30', client, suppress_errors=False)
+        finally:
+            client.close()
+
+
+def pending_gfs_luns(disks, vg_name, existing, selected):
+    membership = {}
+    for pv in lvm_rows('pvs', 'pv_name,vg_name'):
+        path, group = pv['pv_name'].strip(), pv['vg_name'].strip()
+        if group and path.startswith('/dev/'):
+            membership[writesame.parent_disk(writesame.sys_block(path))] = group
+    pending = []
+    for path in disks:
+        wwid, uuid = writesame.identify(path)
+        block = writesame.sys_block(path)
+        parent = writesame.parent_disk(block)
+        # Skip the underlying LUN if it already joined the target VG.
+        if wwid in existing or membership.get(parent) == vg_name:
+            continue
+        if parent in membership:
+            raise ValueError(f'{path}: {membership[parent]} 볼륨 그룹의 물리 볼륨입니다.')
+        if block != parent:
+            raise ValueError(f'{path}: 증설에는 파티션 대신 전체 LUN을 선택해 주세요.')
+        if wwid and selected.get(wwid) != uuid:
+            raise ValueError(f'{path}: 증설 대상의 WWID가 변경되었습니다.')
+        disk = writesame.stable_disk(path, uuid) if wwid else path
+        pending.append((disk, wwid))
+    return pending
+
+
+def extend_managed_gfs(action, vg_name, lv_name, mount_point, pending, gfs_name, hosts, protected, existing, selected):
+    if action == 'add-extend':
+        partitions = []
+        for disk, wwid in pending:
+            partition = writesame.partition_path(disk)
+            run_command(shlex.join(['parted', '-s', disk, 'mklabel', 'gpt', 'mkpart',
+                                    gfs_name, '0%', '100%', 'set', '1', 'lvm', 'on']), suppress_errors=False)
+            partprobe_lun(hosts, protected, disk, wwid)
+            run_command(shlex.join(['pvcreate', partition]), suppress_errors=False)
+            partprobe_lun(hosts, protected, disk, wwid, register=True)
+            partitions.append(partition)
+        report = writesame.protect_luns(selected | existing, hosts)
+        if partitions:
+            run_command(shlex.join(['vgextend', '--', vg_name, *partitions]), suppress_errors=False)
+    else:
+        devices = resize_devices(vg_name, allow_whole_disk=True)
+        for parent, _, number in devices:
+            if number is not None:
+                wwid, uuid = writesame.identify(parent)
+                disk = writesame.stable_disk(parent, uuid) if wwid else parent
+                run_command(shlex.join(['parted', '-s', disk, 'resizepart', str(number), '100%', '-f']),
+                            suppress_errors=False)
+                partprobe_lun(hosts, protected, disk, wwid)
+        report = writesame.protect_luns(existing, hosts)
+        for _, pv, _ in devices:
+            run_command(shlex.join(['pvresize', '--', pv]), suppress_errors=False)
+    extend_filesystem(f'{vg_name}/{lv_name}', mount_point)
+    return report
+
+
 def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disks, gfs_name, non_stop_check):
-    multipath_check = os.popen("multipath -l -v 1").read().strip()
     is_vm = os_type == 'ablestack-vm'
     maintenance_enabled = False
     try:
+        hosts = writesame.cluster_hosts(json_data)
+        if action == 'scan':
+            report = {host: writesame.on_host(host, 'scan') for host in hosts}
+            print(createReturn(code=200, val=report))
+            return
+
+        existing = writesame.selected_luns(writesame.vg_pvs(vg_name))
+        selected = writesame.selected_luns(mpath_disks or [], unique=True)
+        managed = selected | existing
+        if managed:
+            if writesame.mounted_volume(mount_point) != (vg_name, lv_name):
+                raise ValueError(f'{mount_point}: 선택한 GFS2 논리 볼륨과 일치하지 않습니다.')
+            pending = pending_gfs_luns(mpath_disks, vg_name, existing, selected) if action == 'add-extend' else []
+            protected = writesame.protect_luns(managed, hosts, rescan=action == 'rescan')
+            if action == 'rescan':
+                print(createReturn(code=200, val=protected))
+                return
         if action in ('extend', 'add-extend') and non_stop_check == "true":
-            run_command("pcs property set maintenance-mode=true", suppress_errors=not is_vm)
+            run_command("pcs property set maintenance-mode=true", suppress_errors=not (is_vm or managed))
             maintenance_enabled = True
+        if managed:
+            protected = extend_managed_gfs(action, vg_name, lv_name, mount_point, pending, gfs_name,
+                                           hosts, protected, existing, selected)
+            print(createReturn(code=200, val=protected))
+            return
+
+        multipath_check = os.popen("multipath -l -v 1").read().strip()
         if action == "rescan":
             for i in range(len(json_data["clusterConfig"]["hosts"])):
                 host = json_data["clusterConfig"]["hosts"][i]
@@ -576,16 +673,6 @@ def rescan_and_extend_gfs_disk(action, vg_name, lv_name, mount_point, mpath_disk
                 ssh_client.close()
 
             ret = createReturn(code=200, val=f"Success to extend GFS Disk")
-            print(json.dumps(json.loads(ret), indent=4))
-
-        elif action == "scan":
-            for i in range(len(json_data["clusterConfig"]["hosts"])):
-                host = json_data["clusterConfig"]["hosts"][i]
-                ip = host["ablecube"]
-                ssh_client = connect_to_host(ip)
-                run_command("for host in /sys/class/scsi_host/*; do echo '- - -' > '$host/scan'; done", ssh_client)
-            ssh_client.close()
-            ret = createReturn(code=200, val=f"Success to scan GFS Disk")
             print(json.dumps(json.loads(ret), indent=4))
 
         elif action == "add-extend":

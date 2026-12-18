@@ -256,6 +256,9 @@ def rescan(multipath):
             output('systemctl', 'enable', '--now', 'multipathd.service')
         else:
             output('multipathd', 'reconfigure')
+    from gfs_writesame import reapply_registered
+    output('udevadm', 'settle', '--timeout=30', timeout=40)
+    reapply_registered()
 
 
 if __name__ == '__main__':

@@ -90,7 +90,7 @@ def volume_geometry(volume):
     return tuple(int(segment[field]) for field in ('lv_size', 'vg_free_count', 'vg_extent_size', 'stripes'))
 
 
-def resize_devices(vg):
+def resize_devices(vg, *, allow_whole_disk=False):
     rows = lvm_rows('pvs', 'pv_name', '--select', 'vg_name=' + vg)
     if not rows:
         raise ValueError('GFS2 물리 볼륨을 찾을 수 없습니다.')
@@ -105,6 +105,8 @@ def resize_devices(vg):
         elif (sysfs / 'dm/uuid').is_file() and (uuid := (sysfs / 'dm/uuid').read_text()).startswith('part') and '-mpath-' in uuid:
             partition = int(uuid.split('-', 1)[0].removeprefix('part'))
             parent = '/dev/disk/by-id/dm-uuid-' + uuid.split('-', 1)[1].strip()
+        elif allow_whole_disk:
+            parent, partition = pv, None
         else:
             raise ValueError(f'GFS2 물리 볼륨의 원본 디스크를 확인할 수 없습니다. {pv}')
         devices.append((parent, pv, partition))

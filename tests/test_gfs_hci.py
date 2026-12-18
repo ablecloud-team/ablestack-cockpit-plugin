@@ -39,6 +39,9 @@ class HciGfsTests(unittest.TestCase):
         self.status = ET.fromstring('<crm_mon><resources><resource id="cloudcenter_res" role="Started">'
                                     '<node name="192.0.2.1"/></resource></resources></crm_mon>')
         self.cib = ET.fromstring('<configuration><resources><primitive id="cloudcenter_res"/></resources></configuration>')
+        policy = patch.object(hci, 'protect_disks', return_value={})
+        self.policy = policy.start()
+        self.addCleanup(policy.stop)
 
     def test_hci_wizard_adds_mount_and_records_completion_without_rebuilding_pcs(self):
         a = self.a
@@ -58,6 +61,7 @@ class HciGfsTests(unittest.TestCase):
         plan = provision.call_args.args[1]
         self.assertEqual(plan['vg'], 'vg_glue_2')
         provision.assert_called_once_with(a, plan, 'custom_hci', 3, False)
+        self.policy.assert_called_once_with(self.disks, self.nodes)
         mounted.assert_called_once_with(a, self.nodes, plan)
         flag.assert_called_once_with(a, 'bootstrap', 'gfs_configure', all_hosts=True)
         self.assertEqual(result['val']['mount_point'], '/mnt/glue-gfs-2')

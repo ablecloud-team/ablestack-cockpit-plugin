@@ -38,6 +38,9 @@ class GfsCreationTests(unittest.TestCase):
         self.module.run_command = Mock(side_effect=self.command)
         self.module.connect_to_host = Mock(return_value=Mock())
         self.module.get_lv_path = Mock(return_value='/dev/vg_test/lv_test')
+        identify = patch.object(self.module.writesame, 'identify', return_value=(None, ''))
+        self.identify = identify.start()
+        self.addCleanup(identify.stop)
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -101,6 +104,12 @@ class GfsCreationTests(unittest.TestCase):
         self.module.run_command.side_effect = command
         self.assertIn('simulated LVM failure', self.create(['/dev/sdb', '/dev/sdc'])['val'])
         self.assertFalse(any(cmd.startswith('mkfs.gfs2 ') for cmd, _ in self.commands))
+
+    def test_writesame_path_failure_stops_before_partitioning(self):
+        self.identify.return_value = ('naa.test', 'mpath-test')
+        with patch.object(self.module.writesame, 'protect_luns', side_effect=ValueError('node-1 · naa.test · missing path')):
+            self.assertIn('node-1 · naa.test · missing path', self.create(['/dev/disk/by-id/dm-uuid-mpath-test'])['val'])
+        self.assertEqual(self.commands, [])
 
 
 if __name__ == '__main__':

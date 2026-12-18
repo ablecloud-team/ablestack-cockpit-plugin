@@ -18,6 +18,7 @@ from tasks import save
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
 from gfs_devices import LUN_ID, mkfs_sizes
+from gfs_writesame import protect_disks
 
 STATE = Path('/var/lib/ablestack/hci-gfs')
 LUN_TOOL = 'gfs/hci_luns.py'
@@ -223,6 +224,7 @@ def configure(a, nodes, disks, stonith):
         if pcs.attributes(resource).get('device') != f'/dev/{plan["vg"]}/{plan["lv"]}':
             raise ValueError('기존 GFS2 리소스가 선택한 LUN의 볼륨과 일치하지 않습니다.')
         verify_pvs(a, plan)
+        writesame = protect_disks(disks, nodes)
     else:
         existing_vg = plan['vg'] in volume_groups(a)
         if existing_vg:
@@ -244,13 +246,15 @@ def configure(a, nodes, disks, stonith):
             pcs.ensure_locking(a, configuration)
         pcs.wait_for_storage(a, nodes, pcs.cib(a), check_locking=True)
         validate_luns(a, nodes, disks, wanted_sizes=plan['sizes'], owned=existing_vg)
+        emit(a, '전체 호스트에서 대상 LUN의 writesame 정책을 적용하고 확인합니다.')
+        writesame = protect_disks(disks, nodes)
         emit(a, '선택한 LUN에 GFS2 볼륨과 Pacemaker 마운트 리소스를 생성합니다.')
         provision(a, plan, cluster, len(nodes), existing_vg)
         create_resources(a, plan)
 
     verify_mounts(a, nodes, plan)
     flag(a, 'bootstrap', 'gfs_configure', all_hosts=True)
-    return {'code': 200, 'val': {'mount_point': plan['mount']}}
+    return {'code': 200, 'val': {'mount_point': plan['mount'], 'writesame': writesame}}
 
 
 if __name__ == '__main__':
