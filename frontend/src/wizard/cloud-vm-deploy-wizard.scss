@@ -57,6 +57,15 @@
   margin-top: 16px;
 }
 
+.ct-cloud-vm-wizard__existing-center {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  margin-block-start: 24px;
+  padding-block-start: 16px;
+  border-block-start: 1px solid var(--pf-t--global--border--color--default);
+}
+
 .ct-cloud-vm-wizard__inline {
   display: flex;
   gap: 16px;

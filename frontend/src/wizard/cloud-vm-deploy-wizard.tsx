@@ -669,7 +669,22 @@ export default function CloudVmDeployWizardModal({
                   필요한 정보를 먼저 준비하십시오. 정보가 준비되었다면 "다음" 버튼을 눌러 클라우드센터 VM 배포를 시작합니다.
                 </Content>
               </Content>
-              {onUseExternal && <Button variant="secondary" onClick={onUseExternal}>기존 클라우드센터 연결</Button>}
+              {onUseExternal && (
+                <section className="ct-cloud-vm-wizard__existing-center" aria-labelledby="cloud-vm-existing-center-title">
+                  <Title id="cloud-vm-existing-center-title" headingLevel="h2" size="lg">기존 클라우드센터 사용</Title>
+                  <Content>
+                    <Content component="p">
+                      다른 클러스터에서 운영 중인 클라우드센터(Mold)에 연결하면, 이 클러스터의 클라우드센터 가상머신 배포와 구성을 건너뜁니다.
+                    </Content>
+                    <Content component="ol">
+                      <Content component="li">기존 클라우드센터의 HTTPS 주소를 입력합니다.</Content>
+                      <Content component="li">기존 Mold의 Zone에 이 클러스터를 별도로 추가하고, 호스트와 기본 스토리지를 등록합니다.</Content>
+                      <Content component="li">ABLESTACK 마법사에서 ‘등록 완료’를 눌러 연결을 마칩니다.</Content>
+                    </Content>
+                  </Content>
+                  <Button variant="secondary" onClick={onUseExternal}>기존 클라우드센터 연결</Button>
+                </section>
+              )}
             </div>
           </WizardStep>
 
