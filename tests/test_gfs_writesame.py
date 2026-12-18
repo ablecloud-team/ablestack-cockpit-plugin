@@ -1,4 +1,5 @@
 """Run GFS2 writesame against a synthetic sysfs and three simulated Cube hosts."""
+import errno
 import importlib.util
 import io
 import json
@@ -116,6 +117,53 @@ class WritesameTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, f'cube2 · {wwid}.*zeroing_mode'):
                 policy.protect_luns(self.disks, self.nodes)
         self.assertFalse(self.commands)
+
+    def test_enxio_from_wwid_read_only_blocks_a_selected_map(self):
+        wwid = next(iter(self.disks))
+        requested = policy.policy_for({wwid: self.disks[wwid]})
+        original_read = Path.read_text
+        for affected in ('naa.unrelated', wwid):
+            with self.subTest(affected=affected):
+                mode, _ = self.settings['cube3', affected][0]
+                unreadable = (mode.parent / 'device/wwid').resolve()
+
+                def read_text(path, *args, **kwargs):
+                    if path.name == 'wwid' and path.resolve() == unreadable:
+                        raise OSError(errno.ENXIO, 'No such device or address')
+                    return original_read(path, *args, **kwargs)
+
+                with patch.object(Path, 'read_text', read_text):
+                    if affected == wwid:
+                        with self.assertRaisesRegex(ValueError, f'cube3 · {wwid}.*일치하지'):
+                            self.host('cube3', 'probe', requested)
+                    else:
+                        result = self.host('cube3', 'probe', requested)
+                        self.assertEqual(set(result), {wwid})
+                        self.assertEqual(len(result[wwid]['paths']), 4)
+
+    def test_usb_device_is_excluded_even_with_a_matching_wwid(self):
+        sysfs = self.root / 'cube3/sys'
+        usb_bus = sysfs / 'bus/usb'
+        usb_bus.mkdir(parents=True)
+        wwid = next(iter(self.disks))
+        usb = sysfs / 'devices/usb1'
+        device = usb / '0:0:0:0'
+        block = device / 'block/sdz'
+        block.mkdir(parents=True)
+        (usb / 'subsystem').symlink_to(usb_bus)
+        (block / 'device').symlink_to(device)
+        (device / 'wwid').write_text(wwid)
+        scsi = sysfs / 'class/scsi_disk/0:0:0:0'
+        scsi.mkdir()
+        (scsi / 'device').symlink_to(device)
+
+        requested = policy.policy_for({wwid: self.disks[wwid]})
+        result = self.host('cube3', 'probe', requested)
+        self.assertEqual(len(result[wwid]['paths']), 4)
+        self.assertNotIn('0:0:0:0', result[wwid]['paths'])
+        with patch.object(policy, 'sys_block', return_value=block):
+            with self.assertRaisesRegex(ValueError, 'USB 장치'):
+                policy.selected_luns(['/dev/disk/by-id/wwn-usb-alias'], unique=True, whole=True)
 
     def test_new_lun_is_added_and_known_minimum_survives_path_loss(self):
         wwid1, wwid2, _ = self.disks

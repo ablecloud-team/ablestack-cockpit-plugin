@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """WWID-scoped SCSI zeroing policy for GFS2 management and Pacemaker startup."""
+import errno
 import fcntl
 from http.client import HTTPException
 import json
@@ -50,7 +51,13 @@ def parent_disk(block):
     return block
 
 
+def usb_backed(device):
+    return any((ancestor / 'subsystem').resolve().name == 'usb' for ancestor in device.resolve().parents)
+
+
 def scsi_wwid(block):
+    if usb_backed(block):
+        raise ValueError(f'/dev/{block.name}: USB 장치는 GFS2 LUN으로 사용할 수 없습니다.')
     device = (block / 'device').resolve()
     if not HCTL.fullmatch(device.name):
         return None
@@ -205,7 +212,16 @@ def scsi_paths(policy):
     paths = {wwid: {} for wwid in policy}
     for disk in (SYS / 'class/scsi_disk').glob('*'):
         device = disk / 'device'
-        wwid = attribute(device / 'wwid')
+        if usb_backed(device):
+            continue
+        try:
+            wwid = attribute(device / 'wwid')
+        except OSError as error:
+            if error.errno != errno.ENXIO:
+                raise
+            # Some SCSI devices expose this attribute without a WWID.
+            # inventory still rejects any selected multipath map with an unmatched member.
+            continue
         if wwid in paths:
             names = list((device / 'block').glob('*'))
             if len(names) != 1:
