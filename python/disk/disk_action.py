@@ -120,7 +120,7 @@ def listDiskInterface(H=False, classify=None, action=None):
                 disk_path.append(line_sp)
 
     if action == 'mpath-list':
-        item = json.loads(lsblk_cmd(J=True, o="name,kname,path,state,size"))
+        item = json.loads(lsblk_cmd(J=True, o="name,kname,path,state,size,tran,subsystems"))
     elif action == 'hci-shared-file-list':
         item = json.loads(lsblk_cmd(J=True, o="name,kname,path,state,size,type"))
     else:
@@ -130,8 +130,11 @@ def listDiskInterface(H=False, classify=None, action=None):
     newbd = []
 
     for dev in bd:
+        if action in ('gfs-list', 'mpath-list') and (
+                dev.get('tran') == 'usb' or 'usb' in (dev.get('subsystems') or '').split(':')):
+            continue
         if action == 'gfs-list':
-            if 'loop' not in dev['type'] and  (dev['tran'] is None or 'usb' not in dev['tran']) and 'cdrom' not in dev['group']:
+            if 'loop' not in dev['type'] and 'cdrom' not in (dev.get('group') or ''):
                 for dp in disk_path:
                     # if dev["name"] == dp[0]:
                     #     dev["path"] = dp[1]
