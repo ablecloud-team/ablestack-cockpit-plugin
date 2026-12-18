@@ -103,6 +103,7 @@ const DEFAULT_HOSTS: ClusterHostRow[] = [
 ];
 
 const ROOT_DISK = "650 GiB (THIN Provisioning)";
+const DEFAULT_CLUSTER_SENSITIVITY = "30";
 
 const EMPTY_BRIDGE_OPTIONS: InventorySelectOption[] = [
   { value: "", label: selectionPrompt("Bridge") },
@@ -119,7 +120,7 @@ export default function CloudVmDeployWizardModal({
   onCompleted,
   onUseExternal,
 }: CloudVmDeployWizardModalProps) {
-  const [clusterSensitivity, setClusterSensitivity] = React.useState("5");
+  const [clusterSensitivity, setClusterSensitivity] = React.useState(DEFAULT_CLUSTER_SENSITIVITY);
   const [cpu, setCpu] = React.useState("8");
   const [memory, setMemory] = React.useState("16");
   const [mgmtBridge, setMgmtBridge] = React.useState("");
@@ -168,7 +169,7 @@ export default function CloudVmDeployWizardModal({
         : "호스트 상태 체크",
     },
     { id: "initialize", label: "클라우드센터 초기화" },
-    { id: "cloudinit", label: "cloudinit.iso 생성" },
+    { id: "cloudinit", label: "가상머신 초기 설정 이미지 생성" },
     { id: "xml", label: "클라우드센터 가상머신 생성" },
     { id: "setup", label: "OS 이미지 적재 및 가상머신 시작" },
     { id: "license", label: "가상머신 초기 설정 확인 및 라이선스 등록" },
@@ -180,7 +181,7 @@ export default function CloudVmDeployWizardModal({
   }, []);
 
   const resetState = React.useCallback(() => {
-    setClusterSensitivity("5");
+    setClusterSensitivity(DEFAULT_CLUSTER_SENSITIVITY);
     setCpu("8");
     setMemory("16");
     setMgmtBridge("");
@@ -461,7 +462,7 @@ export default function CloudVmDeployWizardModal({
     const guidance: Record<CloudVmDeployStep, string> = {
       health: "호스트와 필요한 스토리지의 연결 상태를 확인하고 있습니다.",
       initialize: "이전 클라우드센터 가상머신 설정을 정리하고 배포를 준비하고 있습니다.",
-      cloudinit: "저장된 네트워크와 초기 설정 정보로 cloudinit.iso를 생성하고 있습니다.",
+      cloudinit: "네트워크와 접속 정보가 담긴 가상머신 초기 설정 이미지를 생성하고 있습니다.",
       xml: "CPU, 메모리, 네트워크 설정으로 가상머신 정의를 생성하고 있습니다.",
       setup: clusterType === "ablestack-vm"
         ? "OS 이미지를 GFS2 공유 볼륨에 복사하고 가상머신을 시작합니다."

@@ -795,8 +795,8 @@ function deployStorageCenterVM() {
           })
           .catch(function(data){
             setScvmProgressFail(2);
-            createLoggerInfo("Failed to create cloudinit iso file");
-            alert("cloudinit iso 파일 생성 실패 : "+data);
+            createLoggerInfo("가상머신 초기 설정 이미지 생성 실패");
+            alert("가상머신 초기 설정 이미지를 생성하지 못했습니다. " + data);
           });
 
       } else {

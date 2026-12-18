@@ -2,6 +2,7 @@
 import ast
 import base64
 from configparser import ConfigParser
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,8 +12,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 
@@ -24,6 +26,56 @@ import cluster_enrollment
 import node_setup
 import provision
 from scvm_bonding import GUEST_NICS, bond_profiles, normalize_storage_bonds, passthrough_profile, pci_naming_rules
+
+
+class CenterImageInputTests(unittest.TestCase):
+    def test_fresh_center_writes_inputs_before_generating_image(self):
+        for kind in ("scvm", "ccvm"):
+            for blocked in (False, True):
+                with self.subTest(kind=kind, blocked=blocked), tempfile.TemporaryDirectory() as directory:
+                    plugin = Path(directory)
+                    target = plugin / "tools/vmconfig" / kind
+                    self.assertFalse(target.exists())
+                    if blocked:
+                        target.parent.mkdir(parents=True)
+                        target.touch()
+                    inputs = {
+                        "hosts": "192.0.2.11 cube1 # $HOSTNAME\n",
+                        "id_rsa": "fixture-private-key",
+                        "id_rsa.pub": "fixture-public-key",
+                    }
+                    args = SimpleNamespace(
+                        file1=str(target / "hosts"), file2=str(target / "id_rsa"), file3=str(target / "id_rsa.pub"),
+                        text1=inputs["hosts"], text2=inputs["id_rsa"], text3=inputs["id_rsa.pub"],
+                        hostname=kind, mgmt_ip="192.0.2.31", mgmt_prefix=24, mgmt_gw="192.0.2.1", dns="192.0.2.2",
+                        sn_nic=None, pn_ip="198.51.100.31", pn_prefix=24, cn_ip="203.0.113.31", cn_prefix=24,
+                        storage_bonds=None, storage_passthrough=False, host_names=["cube1"],
+                    )
+
+                    def generate(*command):
+                        self.assertEqual(command[-1], kind)
+                        for filename, content in inputs.items():
+                            self.assertEqual((target / filename).read_text(), content.rstrip("\n") + "\n")
+                        self.assertEqual(stat.S_IMODE((target / "id_rsa").stat().st_mode), 0o600)
+                        return json.dumps({"code": 200})
+
+                    generator = Mock(side_effect=generate)
+                    ablestack = SimpleNamespace(pluginpath=str(plugin), createReturn=lambda **result: json.dumps(result))
+                    spec = importlib.util.spec_from_file_location(
+                        "center_image", REPO / f"python/vm/create_{kind}_cloudinit.py")
+                    module = importlib.util.module_from_spec(spec)
+                    with patch.dict(sys.modules, {"ablestack": ablestack, "sh": SimpleNamespace(python3=generator)}), \
+                         patch.object(os, "system", return_value=0):
+                        spec.loader.exec_module(module)
+                        create = getattr(module, f"create{kind.capitalize()}Cloudinit")
+                        result = json.loads(create(args))
+                    if blocked:
+                        self.assertEqual(result["code"], 500)
+                        self.assertIn("초기 설정 이미지에 필요한 파일", result["val"])
+                        generator.assert_not_called()
+                    else:
+                        self.assertEqual(result["code"], 200)
+                        generator.assert_called_once()
 
 
 class CloudInitEnrollmentTests(unittest.TestCase):

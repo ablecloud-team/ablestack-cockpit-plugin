@@ -140,9 +140,9 @@ def createPfmpCloudinit(args):
 
     # 결과값 리턴
     if success_bool:
-        return createReturn(code=200, val="pfmp cloudinit iso create success")
+        return createReturn(code=200, val="파워플렉스 가상머신 초기 설정 이미지를 생성했습니다.")
     else:
-        return createReturn(code=500, val="pfmp cloudinit iso create fail")
+        return createReturn(code=500, val="파워플렉스 가상머신 초기 설정 이미지를 생성하지 못했습니다.")
 
 # Press the green button in the gutter to run the script.
 if __name__ == '__main__':

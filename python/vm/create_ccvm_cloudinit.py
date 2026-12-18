@@ -15,6 +15,7 @@ import os
 
 from ablestack import *
 from sh import python3
+from cloudinit_inputs import write_cloudinit_inputs
 
 def createArgumentParser():
     '''
@@ -65,23 +66,10 @@ def createCcvmCloudinit(args):
 
     success_bool = True
 
-    # cloudinit iso에 사용할 hosts 파일 생성
-    cmd = "cat > "+args.file1+"<< EOF\n"
-    cmd += args.text1
-    cmd += "\nEOF"
-    os.system(cmd)
-
-    # cloudinit iso에 사용할 개인키 : id_rsa 파일 생성
-    cmd = "cat > "+args.file2+"<< EOF\n"
-    cmd += args.text2
-    cmd += "\nEOF"
-    os.system(cmd)
-
-    # cloudinit iso에 사용할 공개키 : id_rsa.pub 생성
-    cmd = "cat > "+args.file3+"<< EOF\n"
-    cmd += args.text3
-    cmd += "\nEOF"
-    os.system(cmd)
+    try:
+        write_cloudinit_inputs(args)
+    except OSError as error:
+        return createReturn(code=500, val=f"가상머신 초기 설정 이미지에 필요한 파일을 준비하지 못했습니다. {error}")
     # cloudinit iso 생성 (/usr/share/cockpit/ablestack/tools/vmconfig/ccvm/ccvm-cloudinit.iso)
     result = ""
     if args.sn_nic == None: #서비스 네트워크가 없을 경우
@@ -156,13 +144,13 @@ def createCcvmCloudinit(args):
                     break
 
             if ret_num != 0:
-                return createReturn(code=500, val=host_name + " : pcs 클러스터 호스트에 /ccvm/ccvm-cloudinit.iso 복사 실패")
+                return createReturn(code=500, val=f"{host_name} 호스트에 가상머신 초기 설정 이미지를 복사하지 못했습니다.")
 
     # 결과값 리턴
     if success_bool:
-        return createReturn(code=200, val="ccvm cloudinit iso create success")
+        return createReturn(code=200, val="클라우드센터 가상머신 초기 설정 이미지를 생성했습니다.")
     else:
-        return createReturn(code=500, val="ccvm cloudinit iso create fail")
+        return createReturn(code=500, val="클라우드센터 가상머신 초기 설정 이미지를 생성하지 못했습니다.")
 
 # Press the green button in the gutter to run the script.
 if __name__ == '__main__':

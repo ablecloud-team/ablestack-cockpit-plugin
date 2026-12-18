@@ -67,6 +67,8 @@ for(const {kind,failure} of scenarios){
   await page.waitForFunction(()=>window.__active==='a'.repeat(32));
   const ccvmDefinition=await page.evaluate(()=>window.__requests.find(request=>request.path==='/api/v1/cube/ccvm/create').body);
   assert.deepEqual([ccvmDefinition.cpu,ccvmDefinition.memory],[32,64]);
+  const seed=dialog.locator('.ct-wizard-status-row').filter({hasText:'가상머신 초기 설정 이미지 생성'});
+  await seed.getByText('완료',{exact:true}).waitFor();
   const setup=dialog.locator('.ct-wizard-status-row').filter({hasText:'OS 이미지 적재 및 가상머신 시작'});
   const license=dialog.locator('.ct-wizard-status-row').filter({hasText:'가상머신 초기 설정 확인 및 라이선스 등록'});
   await setup.getByText('진행 중',{exact:true}).waitFor();

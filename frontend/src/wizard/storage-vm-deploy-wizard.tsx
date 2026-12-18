@@ -754,7 +754,7 @@ export default function StorageVmDeployWizardModal({
 
   const deployPhases = [
     { id: "initialize", label: missingOnly ? "현재 호스트의 VM 등록 여부 확인" : "스토리지센터 가상머신 초기화 작업" },
-    { id: "cloudinit", label: "Cloud-init ISO 파일 생성" },
+    { id: "cloudinit", label: "가상머신 초기 설정 이미지 생성" },
     { id: "configure", label: "스토리지센터 가상머신 구성" },
     { id: "deploy", label: "스토리지센터 가상머신 배포" },
   ];
