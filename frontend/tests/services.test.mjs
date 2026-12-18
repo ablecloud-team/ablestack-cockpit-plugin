@@ -475,9 +475,17 @@ test('existing configuration files with no UI flags hide optional products', asy
     const features = await services.fetchUiFeatures();
     assert.equal(services.isClusterTypeVisible('powerflex', features), false);
     assert.equal(services.isClusterTypeVisible('ablestack-hci-filesystem', features), false);
+    assert.equal(features.vmStorageSinglePath, false);
     for (const type of ['ablestack-hci', 'ablestack-vm', 'ablestack-standalone']) {
       assert.equal(services.isClusterTypeVisible(type, features), true);
     }
+  }
+});
+
+test('VM single-path storage requires an explicit JSON true value', async () => {
+  for (const value of [true, false, 'true', null]) {
+    handler = () => ({code: 200, val: {ui: {vm_storage_single_path: value}}});
+    assert.equal((await services.fetchUiFeatures()).vmStorageSinglePath, value === true);
   }
 });
 

@@ -35,13 +35,22 @@ const fixture = `
 window.__requests=[];
 let gfsDiskInitialized=false;
 let gfsEraseAttempts=0;
+let vmSynced=false;
+const options=new URLSearchParams(location.search);
+const vmMaps=[1,2,3].map(i=>({id:'/dev/mapper/fixture-lun-'+i,path:'/dev/mapper/fixture-lun-'+i,name:'LUN '+i,
+  size:'40 TB',state:'running',type:'mpath',wwn:'fixture-wwn-'+i,...(i===3?{children:[{type:'part'}]}:{})}));
+const singleLun={id:'/dev/disk/by-id/wwn-fixture-single',path:'/dev/sdb',name:'Single LUN',type:'disk'};
 const groupedLuns=['fixture-vg-a','fixture-vg-b'].map(id=>'/dev/disk/by-id/wwn-'+id);
 window.__fixtureCockpit={spawn(){let resolve;const p=new Promise(done=>resolve=done);p.input=function(payload){
   const r=JSON.parse(payload);window.__requests.push(r);let result={code:200};
   if(r.path==='/api/v1/cube/_tasks')result={jobs:[]};
-  if(r.path==='/api/v1/cube/multipath/sync')result={code:200,target:'local',results:r.body.action==='sync'?[]:[
-    {target:'local',code:200}, {hostname:'fixture-host-1',code:200}
-  ]};
+  if(r.path==='/api/v1/cube/system/config')result={code:200,val:{ui:options.has('single')?{vm_storage_single_path:true}:{}}};
+  if(r.path==='/api/v1/cube/multipath/sync'){
+    if(r.body.action==='sync')vmSynced=true;
+    result={code:200,target:'local',results:r.body.action==='sync'?[]:[
+      {target:'local',code:200}, {hostname:'fixture-host-1',code:200}
+    ]};
+  }
   if(r.path==='/api/v1/cube/cluster/config')result={clusterConfig:{type:location.hash==='#hci'?'ablestack-hci':'ablestack-vm',hosts:[1,2,3].map(i=>({hostname:'fixture-host-'+i,ablecube:'192.0.2.'+i}))}};
   if(r.body?.action==='add-hci-gfs')result={code:200,val:{mount_point:'/mnt/glue-gfs-1'}};
   if(r.path==='/api/v1/cube/disk/initialize?scope=gfs')result={code:200,hostname:'fixture-host-1',disks:[
@@ -60,7 +69,13 @@ window.__fixtureCockpit={spawn(){let resolve;const p=new Promise(done=>resolve=d
     {id:'/dev/disk/by-id/wwn-0x6002',path:'/dev/sdb',name:'LUN 2',size:'40 TiB',type:'disk'},
     {id:'/dev/disk/by-id/dm-uuid-mpath-lun3',path:'/dev/dm-3',name:'LUN 3',size:'40 TiB',type:'mpath',in_use:!gfsDiskInitialized}
   ]}};
-  else if(r.path.startsWith('/api/v1/cube/disk?'))result={code:200,val:{blockdevices:[1,2,3].map(i=>({id:'/dev/mapper/fixture-lun-'+i,path:'/dev/mapper/fixture-lun-'+i,name:'LUN '+i,size:'40 TB',state:'running',type:'mpath',wwn:'fixture-wwn-'+i}))}};
+  else if(r.path.startsWith('/api/v1/cube/disk?'))result={code:200,val:{blockdevices:[
+    singleLun,
+    ...(!options.has('needs-sync')||vmSynced?[
+      {type:'disk',name:'sdc',children:vmMaps},
+      {type:'disk',name:'sdd',children:vmMaps}
+    ]:[])
+  ]}};
   setTimeout(()=>resolve(JSON.stringify(result)),30);
 };return p;}};`;
 await writeFile(path.join(output,'index.html'),`<!doctype html><html lang="ko"><meta charset="utf-8"><link rel="stylesheet" href="app.css"><body><div id="app"></div><script>${fixture}</script><script src="app.js"></script></body></html>`);
@@ -71,21 +86,24 @@ const errors=[];
 try {
   page=await browser.newPage({viewport:{width:1440,height:1080}});
   page.on('pageerror',error=>{errors.push(error.message);console.error('PAGE ERROR: '+error.message);});
+  const gfsPage=pathToFileURL(path.join(output,'index.html')).href;
   const openDiskStep=async()=>{
     await page.getByRole('dialog',{name:'GFS 스토리지 구성 마법사'}).waitFor();
     const next=page.getByRole('button',{name:'다음',exact:true});
     await next.click();
-    const paths=page.getByRole('radiogroup',{name:'외부 스토리지 연결 방식'});
-    assert.deepEqual(await paths.getByRole('radio').evaluateAll(radios=>radios.map(radio=>radio.labels[0].textContent)),
-      ['다중 경로 (Multipath)','단일 경로']);
+    await page.getByText('다중 경로 (Multipath)',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('radio',{name:'단일 경로',exact:true}).count(),0);
+    await page.getByText(/공유 LUN을 다중 경로로 연결한 뒤/).waitFor();
     assert.equal(await next.isDisabled(),true);
     await page.locator('.ct-gfs-storage-wizard__external-sync-action').getByRole('button',{name:'건너뛰기',exact:true}).click();
     await page.getByText('건너뜀',{exact:true}).waitFor();
     await next.click();
     await page.getByRole('checkbox',{name:'LUN 1 선택',exact:true}).waitFor();
+    assert.equal(await page.getByRole('checkbox',{name:'Single LUN 선택',exact:true}).count(),0);
+    assert.equal(await page.getByRole('checkbox',{name:'LUN 3 선택',exact:true}).isDisabled(),true);
     assert.equal(await page.evaluate(()=>window.__requests.some(({path})=>path==='/api/v1/cube/multipath/sync')),false);
   };
-  await page.goto(pathToFileURL(path.join(output,'index.html')).href);
+  await page.goto(gfsPage);
   await openDiskStep();
   const openPreparation = page.getByRole('button',{name:'GFS 디스크 초기화',exact:true});
   const preparation = page.getByRole('dialog',{name:'GFS 디스크 초기화',exact:true});
@@ -114,7 +132,28 @@ try {
   assert.deepEqual(actions[2].disks, ['/dev/mapper/fixture-lun-1','/dev/mapper/fixture-lun-2']);
   assert.equal(Object.hasOwn(actions[2],'stripe_size_kib'),false);
 
-  await page.goto(pathToFileURL(path.join(output,'index.html')).href+'#hci');
+  await page.goto(gfsPage+'?needs-sync');
+  await page.getByRole('button',{name:'다음',exact:true}).click();
+  await page.getByRole('button',{name:'외부 스토리지 동기화 실행',exact:true}).click();
+  await page.locator('.pf-v6-c-alert__title').filter({hasText:'외부 스토리지 동기화가 완료되었습니다.'}).waitFor();
+  await page.getByRole('button',{name:'다음',exact:true}).click();
+  await page.getByRole('checkbox',{name:'LUN 1 선택',exact:true}).waitFor();
+  assert.equal(await page.getByRole('checkbox',{name:'Single LUN 선택',exact:true}).count(),0);
+  assert.deepEqual(await page.evaluate(()=>window.__requests.filter(({path})=>
+    path==='/api/v1/cube/disk?action=gfs'||path==='/api/v1/cube/multipath/sync').map(({body})=>body.action??'inventory')),
+  ['inventory','sync','inventory']);
+
+  await page.goto(gfsPage+'?single');
+  await page.getByRole('button',{name:'다음',exact:true}).click();
+  await page.getByRole('radio',{name:'단일 경로',exact:true}).check();
+  await page.getByRole('button',{name:'외부 스토리지 재검색 실행',exact:true}).click();
+  await page.locator('.pf-v6-c-alert__title').filter({hasText:'외부 스토리지 재검색이 완료되었습니다.'}).waitFor();
+  await page.getByRole('button',{name:'다음',exact:true}).click();
+  await page.getByRole('checkbox',{name:'Single LUN 선택',exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.__requests.filter(({path})=>path==='/api/v1/cube/multipath/sync')
+    .map(({body})=>body.action)),['rescan']);
+
+  await page.goto(gfsPage+'#hci');
   await page.reload();
   await page.getByRole('dialog',{name:'외부 GFS2 스토리지 추가 마법사',exact:true}).waitFor();
   await page.getByRole('button',{name:'다음',exact:true}).click();

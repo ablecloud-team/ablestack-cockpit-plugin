@@ -24,6 +24,7 @@
     },
     "ui": {
         "scvm_lun_passthrough": false,
+        "vm_storage_single_path": false,
         "cluster_type_powerflex": false,
         "cluster_type_hci_filesystem": false
     },

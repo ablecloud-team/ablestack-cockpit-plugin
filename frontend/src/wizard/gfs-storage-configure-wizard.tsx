@@ -28,6 +28,7 @@ import { InfoCircleIcon, AngleRightIcon } from "@patternfly/react-icons";
 import ValidationErrorModal from "../components/common/ValidationErrorModal";
 import StorageDiskPreparation from "../components/common/StorageDiskPreparation";
 import WizardStepStatusLabel, { wizardStatusRowClass } from "../components/common/WizardStepStatus";
+import { useUiFeatures } from "../hooks/useUiFeatures";
 import { fetchClusterConfigProfile } from "../services/api/cluster-config";
 import {
   addHciGfsStorage,
@@ -92,19 +93,27 @@ export default function GfsStorageConfigureWizardModal({
   onCompleted,
 }: GfsStorageConfigureWizardModalProps) {
   const hciAddon = diskInventoryAction === "external-gfs";
-  const [externalSyncAction, setExternalSyncAction] = React.useState<MultipathSyncAction>("sync");
+  const [selectedExternalSyncAction, setExternalSyncAction] = React.useState<MultipathSyncAction>("sync");
   const [selectedDisks, setSelectedDisks] = React.useState<string[]>([]);
   const [ipmiMode, setIpmiMode] = React.useState<IpmiMode>("common");
   const [ipmiCommonUser, setIpmiCommonUser] = React.useState("");
   const [ipmiCommonPass, setIpmiCommonPass] = React.useState("");
   const [ipmiHosts, setIpmiHosts] = React.useState<MonitoringHostIpmi[]>([]);
-  const [gfsDiskOptions, setGfsDiskOptions] = React.useState<DiskInventoryOption[]>([]);
+  const [diskOptions, setDiskOptions] = React.useState<DiskInventoryOption[]>([]);
   const [diskLoadState, setDiskLoadState] = React.useState<InventoryLoadState>("idle");
   const [diskLoadError, setDiskLoadError] = React.useState("");
   const [diskPreparationOpen, setDiskPreparationOpen] = React.useState(false);
   const [clusterLoadState, setClusterLoadState] = React.useState<InventoryLoadState>("idle");
   const [clusterLoadError, setClusterLoadError] = React.useState("");
   const [isVmCluster, setIsVmCluster] = React.useState(false);
+  const { vmStorageSinglePath } = useUiFeatures(isOpen && diskInventoryAction === "gfs");
+  const isVmStorage = diskInventoryAction === "gfs" && (clusterLoadState !== "success" || isVmCluster);
+  const allowSinglePath = !isVmStorage || vmStorageSinglePath;
+  const externalSyncAction = allowSinglePath ? selectedExternalSyncAction : "sync";
+  const gfsDiskOptions = allowSinglePath ? diskOptions : diskOptions.filter((disk) =>
+    disk.type === "mpath" || disk.pathMode.toLowerCase() === "multipath" ||
+    disk.deviceId.startsWith("/dev/disk/by-id/dm-uuid-mpath-")
+  );
 
   const [reviewOpen, setReviewOpen] = React.useState({
     external: true,
@@ -138,7 +147,7 @@ export default function GfsStorageConfigureWizardModal({
     setIpmiCommonUser("");
     setIpmiCommonPass("");
     setIpmiHosts([]);
-    setGfsDiskOptions([]);
+    setDiskOptions([]);
     setDiskLoadState("idle");
     setDiskLoadError("");
     setDiskPreparationOpen(false);
@@ -186,7 +195,7 @@ export default function GfsStorageConfigureWizardModal({
       .then((options) => {
         console.log("disk options:", options);
         if (!isActive) return;
-        setGfsDiskOptions(options);
+        setDiskOptions(options);
         setSelectedDisks((prev) => prev.filter((diskId) => (
           options.some((disk) => disk.value === diskId && !disk.inUse)
         )));
@@ -194,7 +203,7 @@ export default function GfsStorageConfigureWizardModal({
       })
       .catch((error) => {
         if (!isActive) return;
-        setGfsDiskOptions([]);
+        setDiskOptions([]);
         setSelectedDisks([]);
         setDiskLoadState("error");
         setDiskLoadError(error instanceof Error ? error.message : "GFS 디스크 목록을 불러오지 못했습니다.");
@@ -255,7 +264,9 @@ export default function GfsStorageConfigureWizardModal({
     if (selectedDisks.length === 0) {
       return "GFS 디스크를 선택해주세요.";
     }
-
+    if (selectedDisks.some((id) => !gfsDiskOptions.some((disk) => disk.value === id && !disk.inUse))) {
+      return "사용 가능한 GFS 디스크를 다시 선택해 주세요.";
+    }
 
     if (diskLoadState === "error") {
       return `GFS 디스크 정보를 확인해주세요. ${diskLoadError}`;
@@ -304,11 +315,11 @@ export default function GfsStorageConfigureWizardModal({
     setDiskLoadError("");
     try {
       const options = await fetchDiskInventory(diskInventoryAction);
-      setGfsDiskOptions(options);
+      setDiskOptions(options);
       setSelectedDisks((current) => current.filter((id) => options.some((disk) => disk.value === id && !disk.inUse)));
       setDiskLoadState("success");
     } catch (error) {
-      setGfsDiskOptions([]);
+      setDiskOptions([]);
       setSelectedDisks([]);
       setDiskLoadState("error");
       setDiskLoadError(error instanceof Error ? error.message : String(error));
@@ -327,7 +338,7 @@ export default function GfsStorageConfigureWizardModal({
       const result = await runMultipathSync(externalSyncAction, hciAddon);
 
       setExternalSyncResults(result.results);
-      if (hciAddon) await reloadGfsDisks();
+      if (hciAddon || isVmStorage) await reloadGfsDisks();
       setExternalSyncPhase("success");
       setExternalSyncMessage(formatMultipathSyncCompletedMessage(externalSyncAction));
     } catch (error) {
@@ -584,32 +595,40 @@ export default function GfsStorageConfigureWizardModal({
           <WizardStep name="외부 스토리지 확인" id="gfs-external-storage-sync">
             <div className="ct-gfs-storage-wizard__content">
               <Content component="p">
-                모든 클러스터 호스트에 공유 LUN을 연결한 뒤, 스토리지 연결 방식에 맞는 작업을 실행해 주세요.
+                {allowSinglePath
+                  ? "모든 클러스터 호스트에 공유 LUN을 연결한 뒤, 스토리지 연결 방식에 맞는 작업을 실행해 주세요."
+                  : "모든 클러스터 호스트에 공유 LUN을 다중 경로로 연결한 뒤, 외부 스토리지 동기화를 실행해 주세요."}
               </Content>
               <Form className="ct-gfs-storage-wizard__section ct-gfs-storage-wizard__form-horizontal" isHorizontal>
-                <FormGroup label="외부 스토리지 연결 방식" role="radiogroup" isRequired fieldId="gfs-external-sync-mode">
-                  <div>
-                    <div className="ct-gfs-storage-wizard__choice-grid ct-gfs-storage-wizard__choice-grid--two">
-                      {(["sync", "rescan"] as const).map((action) => (
-                        <Radio
-                          key={action}
-                          id={`gfs-external-${action}`}
-                          name="gfs-external-sync"
-                          label={EXTERNAL_STORAGE_PATHS[action]}
-                          isChecked={externalSyncAction === action}
-                          isDisabled={isExternalSyncRunning}
-                          onChange={() => {
-                            setExternalSyncAction(action);
-                            resetExternalSyncExecution();
-                          }}
-                        />
-                      ))}
+                {allowSinglePath ? (
+                  <FormGroup label="외부 스토리지 연결 방식" role="radiogroup" isRequired fieldId="gfs-external-sync-mode">
+                    <div>
+                      <div className="ct-gfs-storage-wizard__choice-grid ct-gfs-storage-wizard__choice-grid--two">
+                        {(["sync", "rescan"] as const).map((action) => (
+                          <Radio
+                            key={action}
+                            id={`gfs-external-${action}`}
+                            name="gfs-external-sync"
+                            label={EXTERNAL_STORAGE_PATHS[action]}
+                            isChecked={externalSyncAction === action}
+                            isDisabled={isExternalSyncRunning}
+                            onChange={() => {
+                              setExternalSyncAction(action);
+                              resetExternalSyncExecution();
+                            }}
+                          />
+                        ))}
+                      </div>
+                      <div className="ct-gfs-storage-wizard__helper-text">
+                        다중 경로는 멀티패스 구성을 동기화하고, 단일 경로는 연결된 디스크를 다시 검색합니다.
+                      </div>
                     </div>
-                    <div className="ct-gfs-storage-wizard__helper-text">
-                      다중 경로는 멀티패스 구성을 동기화하고, 단일 경로는 연결된 디스크를 다시 검색합니다.
-                    </div>
-                  </div>
-                </FormGroup>
+                  </FormGroup>
+                ) : (
+                  <FormGroup label="외부 스토리지 연결 방식" fieldId="gfs-external-sync-mode">
+                    <span id="gfs-external-sync-mode">{EXTERNAL_STORAGE_PATHS.sync}</span>
+                  </FormGroup>
+                )}
                 <FormGroup label="외부 스토리지 작업" role="group" fieldId="gfs-external-sync-action">
                   <div className="ct-gfs-storage-wizard__external-sync-action">
                     <Button
@@ -636,7 +655,9 @@ export default function GfsStorageConfigureWizardModal({
                     </div>
                   </div>
                   <div className="ct-gfs-storage-wizard__helper-text">
-                    필요한 디스크가 이미 검색되어 있으면 건너뛸 수 있습니다.
+                    {allowSinglePath
+                      ? "필요한 디스크가 이미 검색되어 있으면 건너뛸 수 있습니다."
+                      : "공유 LUN이 모든 호스트에서 멀티패스 장치로 인식되어 있으면 건너뛸 수 있습니다."}
                   </div>
                   {externalSyncMessage && (
                     <Alert
@@ -675,7 +696,9 @@ export default function GfsStorageConfigureWizardModal({
           >
             <div className="ct-gfs-storage-wizard__content">
               <Content component="p">
-                GFS용 디스크로 관리할 "클러스터에 연결된 iSCSI 또는 FC 디스크"를 선택해야 합니다.
+                {allowSinglePath
+                  ? "클러스터에 연결된 iSCSI 또는 FC 디스크 중 GFS에 사용할 디스크를 선택해 주세요."
+                  : "멀티패스 장치로 인식된 공유 LUN 중 GFS에 사용할 디스크를 선택해 주세요."}
               </Content>
               <Form className="ct-gfs-storage-wizard__section ct-gfs-storage-wizard__form-horizontal" isHorizontal>
                 <FormGroup label="GFS용 디스크 구성 대상 장치" isRequired fieldId="gfs-disk-list">
@@ -705,7 +728,9 @@ export default function GfsStorageConfigureWizardModal({
                       title="GFS 디스크 후보가 없습니다."
                       className="ct-gfs-storage-wizard__inline-alert"
                     >
-                      디스크 할당을 확인하고, 이전 단계에서 연결 방식에 맞는 작업을 실행해 주세요.
+                      {allowSinglePath
+                        ? "디스크 할당을 확인하고, 이전 단계에서 연결 방식에 맞는 작업을 실행해 주세요."
+                        : "공유 LUN의 다중 경로 연결을 확인하고, 이전 단계에서 외부 스토리지 동기화를 실행해 주세요."}
                     </Alert>
                   ) : (
                     <div className="ct-gfs-storage-wizard__disk-list" role="table" aria-label="GFS 디스크 목록">
