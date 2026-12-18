@@ -259,7 +259,6 @@ export default function StorageVmStatus({ pollingEnabled = true, readOnly = fals
       >
         <CardTitle>
           <StatusCardHeading
-            icon={<span className="ct-status-card__emoji" aria-hidden="true">🖥</span>}
             title="스토리지센터 가상머신 상태"
             subtitle="Storage Center VM"
             tone="storage-vm"

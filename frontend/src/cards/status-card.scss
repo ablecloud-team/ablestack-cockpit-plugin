@@ -90,19 +90,11 @@
   border-radius: 8px;
 
   svg {
-    inline-size: 15px;
-    block-size: 15px;
+    display: block;
+    inline-size: 20px;
+    block-size: 20px;
+    fill: currentcolor;
   }
-}
-
-.ct-status-card__emoji {
-  display: inline-grid;
-  place-items: center;
-  inline-size: 1.1em;
-  block-size: 1.1em;
-  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-  font-size: 15px;
-  line-height: 1;
 }
 
 .ct-status-card__icon--storage {
@@ -140,6 +132,12 @@
   border-color: #e0e7ff;
   color: #4f46e5;
   background: #eef2ff;
+}
+
+.ct-status-card__icon--powerflex {
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+  background: #eff6ff;
 }
 
 .ct-status-card__title-text {

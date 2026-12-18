@@ -378,7 +378,6 @@ export default function GfsDiskStatus({ pollingEnabled = true }: { pollingEnable
       >
         <CardTitle>
           <StatusCardHeading
-            icon={<span className="ct-status-card__emoji" aria-hidden="true">💽</span>}
             title="GFS 디스크 상태"
             subtitle="Global File System"
             tone="disk"

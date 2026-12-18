@@ -346,7 +346,6 @@ export default function CloudVmStatus({ pollingEnabled = true, readOnly = false,
       >
         <CardTitle>
           <StatusCardHeading
-            icon={<span className="ct-status-card__emoji" aria-hidden="true">🖥</span>}
             title="클라우드센터 가상머신 상태"
             subtitle="Cloud Center VM"
             tone="cloud-vm"

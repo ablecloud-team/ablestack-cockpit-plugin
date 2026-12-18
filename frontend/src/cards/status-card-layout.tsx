@@ -1,5 +1,13 @@
 import React from "react";
 import { CardFooter } from "@patternfly/react-core";
+import {
+  RhStandardClusterIcon,
+  RhStandardStorageIcon,
+  RhStandardStorageStackIcon,
+  RhStandardVirtualServerIcon,
+  RhStandardVirtualStorageIcon,
+  RhStandardVirtualStorageStackIcon,
+} from "@patternfly/react-icons";
 import { STATUS_LOADING_LABEL, STATUS_UNKNOWN_LABEL, StatusLoadingMessage } from "./status-loading";
 
 type StatusMeta = { label: string; color: "green" | "orange" | "red" };
@@ -74,11 +82,20 @@ export function StatusCardFooter({ name, kind, status, isCollecting }: StatusCar
   );
 }
 
+const STATUS_CARD_ICONS = {
+  cloud: RhStandardClusterIcon,
+  "cloud-vm": RhStandardVirtualServerIcon,
+  storage: RhStandardStorageStackIcon,
+  "storage-vm": RhStandardVirtualStorageIcon,
+  gfs: RhStandardStorageStackIcon,
+  disk: RhStandardStorageIcon,
+  powerflex: RhStandardVirtualStorageStackIcon,
+};
+
 interface StatusCardHeadingProps {
-  icon: React.ReactNode;
   title: string;
-  subtitle: string;
-  tone: "storage" | "cloud" | "storage-vm" | "cloud-vm" | "gfs" | "disk" | "local";
+  subtitle?: string;
+  tone: keyof typeof STATUS_CARD_ICONS;
 }
 
 interface InfoItemProps {
@@ -245,19 +262,19 @@ export function compactDiskUsage(value: string): string {
 }
 
 export function StatusCardHeading({
-  icon,
   title,
   subtitle,
   tone,
 }: StatusCardHeadingProps) {
+  const Icon = STATUS_CARD_ICONS[tone];
   return (
     <div className="ct-status-card__title-group">
-      <div className={`ct-status-card__icon ct-status-card__icon--${tone}`}>
-        {icon}
+      <div className={`ct-status-card__icon ct-status-card__icon--${tone}`} aria-hidden="true">
+        <Icon />
       </div>
       <div className="ct-status-card__title-text">
         <span className="ct-status-card__title-main">{title}</span>
-        <span className="ct-status-card__subtitle">{subtitle}</span>
+        {subtitle && <span className="ct-status-card__subtitle">{subtitle}</span>}
       </div>
     </div>
   );

@@ -421,7 +421,6 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
       >
         <CardTitle>
           <StatusCardHeading
-            icon={<span className="ct-status-card__emoji" aria-hidden="true">🗄</span>}
             title="스토리지센터 클러스터 상태"
             subtitle={externalGfs ? "Glue · GFS2" : "Glue Cluster"}
             tone="storage"

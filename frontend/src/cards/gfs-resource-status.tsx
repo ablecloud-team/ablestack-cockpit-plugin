@@ -96,7 +96,10 @@ export function GfsResourceDetails({ data }: { data: GfsResourceStatusData }) {
   );
 }
 
-export default function GfsResourceStatus({ pollingEnabled = true }: { pollingEnabled?: boolean }) {
+export default function GfsResourceStatus({
+  pollingEnabled = true,
+  title = "GFS 리소스 상태",
+}: { pollingEnabled?: boolean; title?: string }) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [isExternalStorageSyncModalOpen, setIsExternalStorageSyncModalOpen] = React.useState(false);
   const [isExternalStorageRescanModalOpen, setIsExternalStorageRescanModalOpen] = React.useState(false);
@@ -304,8 +307,7 @@ export default function GfsResourceStatus({ pollingEnabled = true }: { pollingEn
       >
         <CardTitle>
           <StatusCardHeading
-            icon={<span className="ct-status-card__emoji" aria-hidden="true">⛓</span>}
-            title="GFS 리소스 상태"
+            title={title}
             subtitle="Global File System"
             tone="gfs"
           />
@@ -322,7 +324,7 @@ export default function GfsResourceStatus({ pollingEnabled = true }: { pollingEn
         style={{ color: isCollecting ? "#f0ab00" : data.footerColor }}
       >
         {isCollecting ? (
-          <StatusLoadingMessage>GFS 리소스 상태를 확인하고 있습니다.</StatusLoadingMessage>
+          <StatusLoadingMessage>{title}를 확인하고 있습니다.</StatusLoadingMessage>
         ) : data.footerMessage}
       </CardFooter>
 

@@ -152,7 +152,7 @@ def deployment_status():
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
         infrastructure = {}
         warnings.append({'key': 'infrastructure_status',
-                         'message': '인프라 클러스터 상태를 조회하지 못했습니다. 연결 상태를 확인한 후 새로고침해 주세요.'})
+                         'message': '호스트 클러스터 상태를 조회하지 못했습니다. 연결 상태를 확인한 후 새로고침해 주세요.'})
     ccvm = ''
     if prepared and not external_center:
         if infrastructure.get('ccvm_role') == 'Stopped':

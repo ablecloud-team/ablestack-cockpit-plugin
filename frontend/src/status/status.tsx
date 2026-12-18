@@ -3,7 +3,7 @@ import React from "react";
 import {
     PageSection,
     PageSectionVariants,
-    Button, Card, CardBody, CardHeader, CardTitle, Checkbox, Flex, FlexItem, Title,
+    Alert, Button, Card, CardBody, CardHeader, CardTitle, Checkbox, Flex, FlexItem, Title,
 } from "@patternfly/react-core";
 import { Gallery } from "@patternfly/react-core/dist/esm/layouts/Gallery";
 
@@ -69,7 +69,6 @@ function ExternalCenterCard({ kind, owner }: { kind: "cluster" | "vm"; owner: st
     return <Card className="ct-status-card">
         <CardHeader className="ct-status-card__header">
             <CardTitle><StatusCardHeading
-              icon={<span className="ct-status-card__emoji" aria-hidden="true">{vm ? "🖥" : "☁"}</span>}
               title={vm ? "클라우드센터 가상머신 상태" : "호스트 클러스터 상태"}
               subtitle={vm ? "Cloud Center VM" : "Host Cluster"} tone={vm ? "cloud-vm" : "cloud"} />
             </CardTitle>
@@ -97,7 +96,7 @@ export default function StatusPage() {
     const [isCloudVmWizardOpen, setIsCloudVmWizardOpen] = React.useState(false);
     const [externalCenterModal, setExternalCenterModal] = React.useState<"settings" | "registration" | null>(null);
     const [sharedWallMode, setSharedWallMode] = React.useState<"owner" | "join" | null>(null);
-    const [isMonitoringWizardOpen, setIsMonitoringWizardOpen] = React.useState(false);
+    const [monitoringDialog, setMonitoringDialog] = React.useState<"confirm-reconfigure" | "wizard" | null>(null);
     const [isGfsWizardOpen, setIsGfsWizardOpen] = React.useState(false);
     const [isConfigFileDownloadOpen, setIsConfigFileDownloadOpen] = React.useState(false);
     const [isCaptureReportOpen, setIsCaptureReportOpen] = React.useState(false);
@@ -312,7 +311,7 @@ export default function StatusPage() {
         case "configure_monitoring":
         case "reconfigure_monitoring":
             if (externalCenter) setSharedWallMode("join");
-            else setIsMonitoringWizardOpen(true);
+            else setMonitoringDialog(action === "reconfigure_monitoring" ? "confirm-reconfigure" : "wizard");
             break;
         case "register_shared_wall":
             setSharedWallMode("owner");
@@ -368,6 +367,7 @@ export default function StatusPage() {
             cards.push(
                 <GfsResourceStatus
                   key="gfs-resource"
+                  title="스토리지 클러스터 상태"
                   pollingEnabled={deployStatus.polling.gfsResource.enabled}
                 />
             );
@@ -560,9 +560,21 @@ export default function StatusPage() {
               onConfirm={confirmCenterConfiguration}
             />
 
+            <ConfirmActionModal
+              isOpen={monitoringDialog === "confirm-reconfigure" && !externalCenter}
+              title="모니터링센터 다시 구성 확인"
+              message={
+                  <Alert isInline variant="warning" title="재구성 시 기존 모니터링 수집 데이터가 초기화될 수 있습니다.">
+                      확인을 누르면 모니터링센터 구성 마법사가 열립니다.
+                  </Alert>
+              }
+              confirmLabel="확인"
+              onClose={() => setMonitoringDialog(null)}
+              onConfirm={() => setMonitoringDialog("wizard")}
+            />
             <MonitoringCenterWizardModal
-              isOpen={isMonitoringWizardOpen && !externalCenter}
-              onClose={() => setIsMonitoringWizardOpen(false)}
+              isOpen={monitoringDialog === "wizard" && !externalCenter}
+              onClose={() => setMonitoringDialog(null)}
               onCompleted={refreshDeployOverview}
               clusterType={deployStatus.osType as DeployClusterType}
             />

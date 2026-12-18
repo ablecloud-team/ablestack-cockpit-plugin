@@ -291,7 +291,6 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
       >
         <CardTitle>
           <StatusCardHeading
-            icon={<span className="ct-status-card__emoji" aria-hidden="true">☁</span>}
             title="호스트 클러스터 상태"
             subtitle="Host Cluster"
             tone="cloud"

@@ -51,6 +51,94 @@ const assertReadable = async (locator, description) => {
 };
 let browser;
 const externalCenterOnly = process.argv.includes('--external-cloud-center');
+const monitoringOnly = process.argv.includes('--monitoring');
+
+async function checkMonitoringFlows(page, profile) {
+  const hasScvm = ['ablestack-hci', 'ablestack-hci-filesystem'].includes(profile.type);
+  const healthPath = '/api/v1/cube/cluster/health?option=' + encodeURIComponent(hasScvm ? 'host,scvm,ccvm' : 'host,ccvm');
+  const configPath = '/api/v1/cube/ccvm/monitoring/config';
+  const overview = page.locator('.ct-deploy-details');
+  const summary = overview.locator('summary').filter({hasText: 'ABLESTACK 클러스터 요약'});
+  const confirmation = page.getByRole('dialog', {name: '모니터링센터 다시 구성 확인', exact: true});
+  const wizard = page.getByRole('dialog', {name: 'Wall 모니터링 구성 마법사', exact: true});
+  const deploymentRequests = () => page.evaluate(({healthPath, configPath}) => window.__requests
+    .map(item => item.request).filter(request => [healthPath, configPath].includes(request.path)), {healthPath, configPath});
+  const openReconfigure = async () => {
+    await summary.waitFor();
+    if (!await overview.evaluate(node => node.open)) await summary.click();
+    await overview.getByRole('button', {name: '관리 도구', exact: true}).click();
+    await page.getByRole('menuitem', {name: '모니터링센터 다시 구성', exact: true}).click();
+  };
+
+  await openReconfigure();
+  await confirmation.getByRole('heading', {name: /기존 모니터링 수집 데이터가 초기화/}).waitFor();
+  assert.equal(await wizard.count(), 0);
+  await confirmation.getByRole('button', {name: '취소', exact: true}).click();
+  await confirmation.waitFor({state: 'hidden'});
+  assert.equal(await wizard.count(), 0);
+  await openReconfigure();
+  await confirmation.getByRole('button', {name: '확인', exact: true}).click();
+  await confirmation.waitFor({state: 'hidden'});
+  await wizard.waitFor();
+  assert.deepEqual(await deploymentRequests(), [], 'accepting the warning opens the wizard without starting deployment');
+  await wizard.getByRole('button', {name: 'Close', exact: true}).click();
+  await page.getByRole('dialog', {name: 'Wall 모니터링센터 VM 구성 취소', exact: true})
+    .getByRole('button', {name: '예', exact: true}).click();
+  await wizard.waitFor({state: 'hidden'});
+
+  await page.evaluate(({healthPath, configPath}) => {
+    window.__responses['/api/v1/cube/deploy/status'].data.raw.wall_monitoring_status = 'false';
+    window.__responses[healthPath] = {code: 200};
+    window.__responses[configPath] = {code: 200};
+  }, {healthPath, configPath});
+  await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+  await overview.locator('.ct-deploy-ribbon__actions--primary')
+    .getByRole('button', {name: '모니터링센터 구성', exact: true}).click();
+  const next = wizard.getByRole('button', {name: '다음', exact: true});
+  await next.click();
+  assert.equal(await confirmation.count(), 0, 'initial installation opens the wizard directly');
+  await wizard.locator('.pf-v6-c-alert__title').filter({hasText: '모니터링 대상 IP를 자동으로 적용했습니다.'}).waitFor();
+  assert.equal(await wizard.locator('#monitoring-ccvm-ip').inputValue(), profile.ccvm.ip);
+  await next.click();
+  await next.click();
+  await wizard.getByRole('button', {name: '구성', exact: true}).click();
+  await page.getByRole('dialog', {name: '모니터링센터 대시보드 구성 진행', exact: true})
+    .getByRole('button', {name: '실행', exact: true}).click();
+  await wizard.getByText('Wall 모니터링센터 구성이 완료되었습니다.', {exact: true}).waitFor();
+  const completed = await deploymentRequests();
+  assert.deepEqual(completed.map(request => [request.method, request.path]), [['GET', healthPath], ['POST', configPath]]);
+  assert.deepEqual(completed[1].body, {
+    action: 'configure',
+    ccvm: [profile.ccvm.ip],
+    cube: profile.hosts.map(host => host.ablecube),
+    scvm: hasScvm ? profile.hosts.map(host => host.scvmMngt) : [],
+    smtp: {enabled: false},
+  });
+  const done = wizard.locator('.ct-monitoring-center-wizard__footer')
+    .getByRole('button', {name: '완료', exact: true});
+  await done.click();
+  await done.click();
+  await wizard.waitFor({state: 'hidden'});
+
+  if (['ablestack-hci', 'ablestack-vm'].includes(profile.type)) {
+    await page.evaluate(() => {
+      const status = window.__responses['/api/v1/cube/deploy/status'].data;
+      status.raw.wall_monitoring_status = 'true';
+      status.cloud_center = {mode: 'external', url: 'https://mold.example.test:18443', registered: true};
+      window.__responses['/api/v1/cube/monitoring/shared'] = {code: 200, val: {
+        version: 1, name: 'fixture', wall: 'https://mold.example.test:18081', cube: ['10.10.12.1'], scvm: [],
+      }};
+    });
+    await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+    await openReconfigure();
+    await page.getByRole('dialog', {name: '모니터링센터 구성', exact: true})
+      .getByRole('link', {name: '수집 대상 프로필 다운로드', exact: true}).waitFor();
+    assert.equal(await confirmation.count(), 0);
+    assert.equal(await wizard.count(), 0);
+    assert.deepEqual(await deploymentRequests(), completed, 'shared reconfiguration does not run local Wall deployment');
+  }
+}
+
 try {
   console.log('Launching Chrome for the local React page');
   browser = await chromium.launch({ headless: true,
@@ -60,6 +148,7 @@ try {
   for (const [product, expectedCards] of [['hci', 4], ['filesystem', 6], ['ablestack-vm', 4], ['standalone', 1], ['scvm', 1]]) {
     const supportsExistingCenter = product === 'hci' || product === 'ablestack-vm';
     if (externalCenterOnly && !supportsExistingCenter) continue;
+    if (monitoringOnly && product === 'scvm') continue;
     console.log(product + ': checking dashboard');
     globalThis.window = { location: { search: `?preview=1&product=${product}` } };
     const responses = Object.fromEntries(paths.map((path) => [path, preview.getPreviewCubeApiResponse(path)]));
@@ -183,6 +272,13 @@ try {
       await page.waitForURL(origin + '/index.html#bookmark');
     }
     await page.goto(origin + '/index.html');
+    if (monitoringOnly) {
+      await checkMonitoringFlows(page, responses['/api/v1/cube/cluster/config']);
+      assert.deepEqual(errors, [], 'monitoring flows have no runtime exceptions');
+      console.log(product + ': initial monitoring deployment and reconfiguration confirmation passed');
+      await page.close();
+      continue;
+    }
     await page.waitForFunction((count) => document.querySelectorAll('.ct-status-card').length === count, expectedCards);
     assert.ok(await page.locator('.ct-status-card').evaluateAll((cards) => cards.every((card) => {
       const items = [...card.querySelectorAll('.ct-status-card__info-grid > .ct-status-card__info-item')];
