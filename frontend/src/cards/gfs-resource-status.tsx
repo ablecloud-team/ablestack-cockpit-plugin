@@ -99,7 +99,8 @@ export function GfsResourceDetails({ data }: { data: GfsResourceStatusData }) {
 export default function GfsResourceStatus({
   pollingEnabled = true,
   title = "GFS 리소스 상태",
-}: { pollingEnabled?: boolean; title?: string }) {
+  onClusterStatusChange,
+}: { pollingEnabled?: boolean; title?: string; onClusterStatusChange?: (status: string) => void }) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [isExternalStorageSyncModalOpen, setIsExternalStorageSyncModalOpen] = React.useState(false);
   const [isExternalStorageRescanModalOpen, setIsExternalStorageRescanModalOpen] = React.useState(false);
@@ -124,13 +125,18 @@ export default function GfsResourceStatus({
     message: string;
   }>({ isOpen: false, title: "호스트 제거", phase: "running", message: "" });
 
+  const handleStatusLoad = React.useCallback((status: GfsResourceStatusData) => {
+    onClusterStatusChange?.(status.clusterStatus);
+  }, [onClusterStatusChange]);
   const handleStatusError = React.useCallback((error: unknown) => {
     console.error("gfs resource status API error:", error);
-  }, []);
+    onClusterStatusChange?.(GFS_RESOURCE_STATUS_FALLBACK.clusterStatus);
+  }, [onClusterStatusChange]);
   const { data, isCollecting, refresh } = useStatusPolling({
     fetcher: fetchGfsResourceStatus,
     fallback: GFS_RESOURCE_STATUS_FALLBACK,
     enabled: pollingEnabled,
+    onSuccess: handleStatusLoad,
     onError: handleStatusError,
   });
 

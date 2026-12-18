@@ -119,6 +119,7 @@ export default function StatusPage() {
     const externalCenter = deployStatus.cloudCenter?.mode === "external" ? deployStatus.cloudCenter : undefined;
     const [storageMaintenanceActive, setStorageMaintenanceActive] = React.useState(false);
     const [observedCloudVmStatus, setObservedCloudVmStatus] = React.useState("");
+    const [observedGfsClusterStatus, setObservedGfsClusterStatus] = React.useState<string>();
     const [actionNotice, setActionNotice] = React.useState("");
     const [centerLink, setCenterLink] = React.useState<{ url: string; title: string } | null>(null);
     const actionRequest = React.useRef(0);
@@ -129,6 +130,7 @@ export default function StatusPage() {
     const refreshDeployOverview = React.useCallback(() => {
         setStorageMaintenanceActive(false);
         setObservedCloudVmStatus("");
+        setObservedGfsClusterStatus(undefined);
         setStatusRefreshKey((current) => current + 1);
     }, []);
 
@@ -369,6 +371,7 @@ export default function StatusPage() {
                   key="gfs-resource"
                   title="스토리지 클러스터 상태"
                   pollingEnabled={deployStatus.polling.gfsResource.enabled}
+                  onClusterStatusChange={setObservedGfsClusterStatus}
                 />
             );
             cards.push(cloudClusterCard);
@@ -469,6 +472,7 @@ export default function StatusPage() {
                   isHostClusterReady={isHostClusterReady}
                   storageMaintenanceActive={storageMaintenanceActive}
                   observedCloudVmStatus={observedCloudVmStatus}
+                  observedGfsClusterStatus={observedGfsClusterStatus}
                 />
                 </details>
             </PageSection>

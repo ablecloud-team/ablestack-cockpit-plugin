@@ -464,9 +464,13 @@ try {
         return Math.abs((bounds.top + bounds.bottom - text.top - text.bottom) / 2) < 1;
       })), 'shortcut labels are vertically centered');
       const clusterStatus = overview.locator('.ct-deploy-ribbon__cluster-status');
+      if (product === 'ablestack-vm') {
+        const storage = clusterStatus.locator('div').filter({has: page.getByText('스토리지 클러스터 상태',{exact:true})});
+        await storage.getByText('정상',{exact:true}).waitFor();
+      }
       assert.deepEqual(await clusterStatus.locator('dd').allTextContents(),
         ['hci', 'filesystem'].includes(product) ? ['정상', '정상', '실행 중', '실행 중'] :
-          product === 'standalone' ? ['실행 중'] : ['정상', '실행 중']);
+          product === 'standalone' ? ['실행 중'] : ['정상', '정상', '실행 중']);
       assert.equal(await overview.locator('.ct-deploy-ribbon__stage-list').count(), 0);
       assert.equal(await overview.getByText('실행 가능한 작업', {exact: true}).count(), 0);
       assert.equal(await page.getByLabel('배포·운영 작업', {exact: true}).count(), 0);

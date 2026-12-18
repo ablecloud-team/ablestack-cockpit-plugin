@@ -51,6 +51,7 @@ interface DeploymentOverviewProps {
   isHostClusterReady?: boolean;
     storageMaintenanceActive?: boolean;
     observedCloudVmStatus?: string;
+    observedGfsClusterStatus?: string;
   mode?: "ribbon" | "flow";
 }
 
@@ -843,18 +844,24 @@ function nextStageMessage(currentStage: string, currentStageLabel: string, statu
     return STAGE_WAITING_MESSAGES[currentStage] ?? `다음 작업은 ${currentStageLabel}입니다.`;
 }
 
-function ClusterStatusSummary({ status, storageMaintenanceActive, cloudVmStatus }: {
+function ClusterStatusSummary({ status, storageMaintenanceActive, cloudVmStatus, gfsClusterStatus }: {
     status: DeployStatusData;
     storageMaintenanceActive: boolean;
     cloudVmStatus: string;
+    gfsClusterStatus?: string;
 }) {
     const { raw, osType } = status;
     const hasStorageCenter = STORAGE_CENTER_PRODUCT_TYPES.has(osType);
+    const isVmProduct = osType === "ablestack-vm";
+    const gfsPollingEnabled = status.polling.gfsResource.enabled;
+    const storageMeta = isVmProduct
+        ? clusterStatusMeta(gfsPollingEnabled ? (gfsClusterStatus ?? "") : "",
+            gfsPollingEnabled && gfsClusterStatus === undefined)
+        : storageClusterStatusMeta(raw.storageClusterStatus, storageMaintenanceActive);
     const externalCenter = status.cloudCenter?.mode === "external";
     const centerMeta = { color: "grey", label: "기존 클라우드센터 연결" };
     const rows = [
-        ...(hasStorageCenter ? [{ title: "스토리지 클러스터 상태",
-            ...storageClusterStatusMeta(raw.storageClusterStatus, storageMaintenanceActive) }] : []),
+        ...(hasStorageCenter || isVmProduct ? [{ title: "스토리지 클러스터 상태", ...storageMeta }] : []),
         ...(osType !== "ablestack-standalone" ? [{ title: "호스트 클러스터 상태",
             ...(externalCenter && osType !== "ablestack-vm" ? centerMeta : clusterStatusMeta(raw.cloudClusterStatus)) }] : []),
         ...(hasStorageCenter ? [{ title: "스토리지센터 가상머신 상태", ...vmStatusMeta(raw.storageVmStatus) }] : []),
@@ -862,7 +869,10 @@ function ClusterStatusSummary({ status, storageMaintenanceActive, cloudVmStatus 
     ];
 
     return (
-        <dl className="ct-deploy-ribbon__cluster-status" aria-label="ABLESTACK 클러스터 상태">
+        <dl
+            className={`ct-deploy-ribbon__cluster-status${isVmProduct ? " ct-deploy-ribbon__cluster-status--vm" : ""}`}
+            aria-label="ABLESTACK 클러스터 상태"
+        >
             {rows.map(({ title, label, color }) => (
                 <div key={title}>
                     <dt>{title}</dt>
@@ -949,6 +959,7 @@ export default function DeploymentOverview({
     isHostClusterReady = false,
     storageMaintenanceActive = false,
     observedCloudVmStatus = "",
+    observedGfsClusterStatus,
     mode = "flow",
 }: DeploymentOverviewProps) {
     const [statusError, setStatusError] = React.useState("");
@@ -1396,6 +1407,7 @@ export default function DeploymentOverview({
                                             status={data}
                                             storageMaintenanceActive={storageMaintenanceActive}
                                             cloudVmStatus={cloudVmStatus}
+                                            gfsClusterStatus={observedGfsClusterStatus}
                                         />
                                         : renderStageList("ribbon")}
                             </div>
