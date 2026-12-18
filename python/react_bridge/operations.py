@@ -20,7 +20,7 @@ PATHS = {
     'ccvm/bootstrap', 'ccvm/secondary/resize', 'ccvm/service/control', 'ccvm/snap', 'db/dump',
     'cloudinit/ccvm/generate', 'license/apply', 'pcs/control', 'gluecluster/update',
     'gluecluster/config', 'gluecluster/url', 'gfs/manage', 'clvm/manage', 'hba/manage',
-    'multipath/sync', 'auto-shutdown', 'ccvm/monitoring/config', 'version/update',
+    'multipath/sync', 'auto-shutdown', 'ccvm/monitoring/config', 'monitoring/shared', 'version/update',
     'security/patch', 'security/evidence', 'security/evidence/download', 'url',
     'deploy/jobs', 'deploy/run', 'hosts/remove', 'system/config', 'cluster/registration', 'cloud-center/config',
     'local/manage', 'rbd/manage', 'glue/config/update', '_tasks', 'backup/manage',
@@ -420,7 +420,7 @@ def dispatch(a, request, reporter=None):
                     host = urlsplit(address).hostname
                     if ':' in host:
                         host = f'[{host}]'
-                    address = f'https://{host}:18081'
+                    address = f"https://{host}:18081{center.get('wall_dashboard_path', '')}"
                 return {'code': 200, 'val': {option: address}}
         result = checked(a, 'url/create_address.py', [option])
         value = result.get('val')
@@ -457,6 +457,9 @@ def dispatch(a, request, reporter=None):
     if path == 'ccvm/monitoring/config':
         from workflows import monitoring
         return monitoring(a, body)
+    if path == 'monitoring/shared':
+        from shared_wall import shared_registration
+        return shared_registration(a, body)
     if path == 'version/update':
         update_type = choice(body.get('update_type', 'all'), ('all', 'mold', 'packages', 'tools'))
         args = [choice(action, ('info', 'run', 'log')), '--mount-path',

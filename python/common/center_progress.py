@@ -56,6 +56,13 @@ def center_update(path, operation, identity=''):
                 recorded.pop('scvm_redeploy', None)
         elif operation == 'wall-complete':
             monitoring['wall'] = 'true'
+        elif operation == 'shared-wall-complete':
+            completion = json.loads(identity)
+            center = settings.get('cloud_center', {})
+            if (center.get('mode') != 'external' or center.get('registered') is not True or
+                    center.get('url') != completion.pop('mold_url')):
+                raise ValueError('기존 Mold 설정이 변경되었습니다. 모니터링센터 등록을 다시 확인해 주세요.')
+            monitoring['shared_wall'] = completion
         else:
             raise ValueError('지원하지 않는 센터 상태 변경입니다.')
 

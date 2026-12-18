@@ -20,11 +20,11 @@ export interface MonitoringServiceStatus {
   enabled: boolean;
 }
 
-interface MonitoringActionResponse {
+interface MonitoringActionResponse<T = unknown> {
   code?: number | string;
   message?: string;
   error?: string;
-  val?: unknown;
+  val?: T;
   steps?: MonitoringConfigStep[];
   services?: MonitoringServiceStatus[];
   system_profile?: unknown[];
@@ -41,6 +41,26 @@ export interface MonitoringConfigurePayload {
     user?: string;
     password?: string;
   };
+}
+
+export interface SharedWallProfile {
+  version: number;
+  name: string;
+  wall: string;
+  type: string;
+  cube: string[];
+  scvm: string[];
+}
+
+export async function sharedWall<T>(body: Record<string, unknown>): Promise<T> {
+  const response = await requestCubeApi<MonitoringActionResponse<T>>("/api/v1/cube/monitoring/shared", {
+    method: "POST",
+    body,
+    maxTimeSeconds: 200,
+  });
+  assertSuccess(response, "기존 모니터링센터 등록에 실패했습니다.");
+  if (response.val === undefined) throw new Error("모니터링센터 등록 결과를 읽지 못했습니다.");
+  return response.val;
 }
 
 function responseMessage(response: MonitoringActionResponse, fallback: string): string {

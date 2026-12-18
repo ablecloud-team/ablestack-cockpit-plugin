@@ -21,6 +21,17 @@ def external_url(value):
     return value
 
 
+def wall_dashboard_path(value):
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return ''
+        if (len(value) <= 2048 and value.startswith('/') and not value.startswith('//')
+                and not any(c.isspace() or ord(c) < 32 or c in '\\#' for c in value)):
+            return value
+    raise ValueError('Wall 대시보드 경로는 같은 서버의 경로와 쿼리로 입력해 주세요.')
+
+
 def cloud_center(settings, cluster_type):
     saved = settings.get('cloud_center')
     if cluster_type not in EXISTING_CENTER_TYPES or not isinstance(saved, dict) or saved.get('mode') != 'external':
@@ -30,8 +41,14 @@ def cloud_center(settings, cluster_type):
     except ValueError:
         url = ''
     name = saved.get('name')
-    return {'mode': 'external', 'url': url, 'name': name.strip() if isinstance(name, str) else '',
-            'registered': bool(url) and saved.get('registered') is True}
+    center = {'mode': 'external', 'url': url, 'name': name.strip() if isinstance(name, str) else '',
+              'registered': bool(url) and saved.get('registered') is True}
+    try:
+        if path := wall_dashboard_path(saved.get('wall_dashboard_path', '')):
+            center['wall_dashboard_path'] = path
+    except ValueError:
+        pass
+    return center
 
 
 def require_local_center(adapter):
@@ -44,7 +61,10 @@ def external_configuration(body):
     name = body.get('name', '')
     if not isinstance(name, str) or len(name.strip()) > 80 or any(ord(c) < 32 for c in name.strip()):
         raise ValueError('운영 클러스터 이름은 80자 이내로 입력해 주세요.')
-    return {'mode': 'external', 'url': url, 'name': name.strip(), 'registered': False}
+    center = {'mode': 'external', 'url': url, 'name': name.strip(), 'registered': False}
+    if path := wall_dashboard_path(body.get('wall_dashboard_path', '')):
+        center['wall_dashboard_path'] = path
+    return center
 
 
 def configure_cloud_center(adapter, body):
@@ -60,6 +80,8 @@ def configure_cloud_center(adapter, body):
     if action == 'set-external':
         config = external_configuration(body)
         config['registered'] = current['url'] == config['url'] and current['registered']
+        if config['url'] == current['url'] and 'wall_dashboard_path' not in body and 'wall_dashboard_path' in current:
+            config['wall_dashboard_path'] = current['wall_dashboard_path']
     elif action == 'confirm-registration':
         if current['mode'] != 'external' or not current['url'] or current['url'] != body.get('url'):
             raise ValueError('기존 Mold 주소를 다시 확인해 주세요.')

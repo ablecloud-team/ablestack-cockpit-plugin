@@ -42,6 +42,7 @@ import TaskProgress from "../components/common/TaskProgress";
 import VmBackupModal from "./vm-backup-modal";
 import SharedStorageModal from "./shared-storage-modal";
 import LocalStorageModal from "./local-storage-modal";
+import SharedWallModal from "./shared-wall-modal";
 import PowerflexStatus from "../cards/powerflex-status";
 import { requestCubeApi } from "../services/api/client";
 import { fetchCurrentHostname } from "../services/host";
@@ -95,6 +96,7 @@ export default function StatusPage() {
     const [isStorageVmRecoveryRequested, setStorageVmRecoveryRequested] = React.useState(false);
     const [isCloudVmWizardOpen, setIsCloudVmWizardOpen] = React.useState(false);
     const [externalCenterModal, setExternalCenterModal] = React.useState<"settings" | "registration" | null>(null);
+    const [sharedWallMode, setSharedWallMode] = React.useState<"owner" | "join" | null>(null);
     const [isMonitoringWizardOpen, setIsMonitoringWizardOpen] = React.useState(false);
     const [isGfsWizardOpen, setIsGfsWizardOpen] = React.useState(false);
     const [isConfigFileDownloadOpen, setIsConfigFileDownloadOpen] = React.useState(false);
@@ -309,7 +311,11 @@ export default function StatusPage() {
             break;
         case "configure_monitoring":
         case "reconfigure_monitoring":
-            setIsMonitoringWizardOpen(true);
+            if (externalCenter) setSharedWallMode("join");
+            else setIsMonitoringWizardOpen(true);
+            break;
+        case "register_shared_wall":
+            setSharedWallMode("owner");
             break;
         case "open_monitoring_center":
             openCenterUrl("wallCenter", "모니터링센터 연결");
@@ -555,11 +561,13 @@ export default function StatusPage() {
             />
 
             <MonitoringCenterWizardModal
-              isOpen={isMonitoringWizardOpen}
+              isOpen={isMonitoringWizardOpen && !externalCenter}
               onClose={() => setIsMonitoringWizardOpen(false)}
               onCompleted={refreshDeployOverview}
               clusterType={deployStatus.osType as DeployClusterType}
             />
+            {sharedWallMode && <SharedWallModal owner={sharedWallMode === "owner"}
+              onClose={() => setSharedWallMode(null)} onCompleted={refreshDeployOverview} />}
 
             <GfsStorageConfigureWizardModal
               diskInventoryAction={gfsInventory}

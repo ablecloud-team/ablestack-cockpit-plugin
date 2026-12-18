@@ -20,6 +20,7 @@ TASK_LOG = None
 
 from processes import run as run_local
 from cloud_center import cloud_center
+from shared_wall import shared_wall_configured
 from scvm_recovery import saved_scvm_xml
 from center_state import (GLUE_TYPES, MISSING, QUERY_ERRORS, UNKNOWN, ccvm_evidence, fresh_ccvm, fresh_scvms,
                           local_vm, ready_scvms, vm_inventory, vm_query)
@@ -219,7 +220,9 @@ def deployment_status():
     ccvm_changed = bool(live_ccvm_id and identity.get('ccvm') and live_ccvm_id != identity['ccvm'])
     if ccvm == MISSING or ccvm_fresh or ccvm_changed:
         raw['ccvm_bootstrap_status'] = 'false'
-    if raw['ccvm_bootstrap_status'] != 'true' and prepared:
+    if external_center:
+        raw['wall_monitoring_status'] = str(shared_wall_configured(config, settings, center)).lower()
+    elif raw['ccvm_bootstrap_status'] != 'true' and prepared:
         raw['wall_monitoring_status'] = 'false'
     actions = ['manage_license', 'download_config_file', 'ablestack_update', 'security_evidence']
     stage, message, order = 'license_register', 'license_required', 0
@@ -262,7 +265,11 @@ def deployment_status():
             actions.append('configure_local_storage')
         elif external_center:
             if center['registered']:
-                stage, message, order = 'ready', 'ready', 9
+                if raw['wall_monitoring_status'] == 'true':
+                    stage, message, order = 'ready', 'ready', 9
+                else:
+                    stage, message, order = 'monitoring_center_configure', 'shared_wall_registration_required', 7
+                    actions.append('configure_monitoring')
             else:
                 stage, message, order = 'external_cloud_center_register', 'external_cloud_center_registration_required', 5
                 actions.append('register_external_cloud_center')
@@ -288,9 +295,10 @@ def deployment_status():
                 actions.append('configure_monitoring')
         if has_storage and raw['scvm_bootstrap_status'] == 'true':
             actions.append('open_storage_center')
-        if raw['wall_monitoring_status'] == 'true':
+        if raw['wall_monitoring_status'] == 'true' and not external_center:
             actions.append('open_monitoring_center')
-        if stage == 'ready' and raw['wall_monitoring_status'] == 'true':
+            actions.append('register_shared_wall')
+        if stage == 'ready' and raw['wall_monitoring_status'] == 'true' and not external_center:
             actions.append('run_security_patch')
         if external_center and prepared and center['url']:
             actions.extend(['open_cloud_center', 'open_monitoring_center'])

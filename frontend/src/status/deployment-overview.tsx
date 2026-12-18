@@ -111,7 +111,7 @@ const MANAGEMENT_GROUPS = [
     { label: "보안", actions: ["run_security_patch", SECURITY_EVIDENCE_ACTION, SSH_PORT_CHANGE_ACTION] },
     { label: "업데이트", actions: [VERSION_UPDATE_ACTION] },
     { label: "스토리지", actions: [HCI_EXTERNAL_GFS_ACTION] },
-    { label: "모니터링", actions: [MONITORING_CONFIG_UPDATE_ACTION, MONITORING_RECONFIGURE_ACTION] },
+    { label: "모니터링", actions: [MONITORING_CONFIG_UPDATE_ACTION, "register_shared_wall", MONITORING_RECONFIGURE_ACTION] },
     { label: "시스템 관리", actions: SYSTEM_MANAGEMENT_ACTIONS },
 ];
 const MANAGEMENT_ACTIONS = new Set(MANAGEMENT_GROUPS.flatMap((group) => group.actions));
@@ -190,6 +190,7 @@ const MESSAGE_LABELS: Record<string, string> = {
     cloud_cluster_not_configured: "클라우드센터 PCS 클러스터 구성이 필요합니다.",
     cloud_resource_not_configured: "클라우드센터 리소스 구성이 필요합니다.",
     monitoring_not_configured: "모니터링센터 구성이 필요합니다.",
+    shared_wall_registration_required: "기존 모니터링센터에 이 클러스터의 수집 대상을 등록해 주세요.",
     ready: "배포 단계가 완료되었습니다.",
     product_flow_pending: "제품 타입을 선택하면 제품별 설치 흐름이 표시됩니다.",
     unsupported_cluster_type: "지원하지 않는 클러스터 타입입니다.",
@@ -218,6 +219,7 @@ const ACTION_LABELS: Record<string, string> = {
     configure_cloud_cluster: "클라우드 PCS 구성",
     configure_cloud_resource: "클라우드 리소스 구성",
     configure_monitoring: "모니터링센터 구성",
+    register_shared_wall: "모니터링 대상 클러스터 추가",
     open_cloud_center: "클라우드센터",
     open_monitoring_center: "모니터링센터",
     run_security_patch: "취약점 조치",
@@ -393,7 +395,11 @@ const STANDALONE_STAGES: StageItem[] = [
 export function stageItemsFor(osType: string, externalCenter = false): StageItem[] {
     if (externalCenter && supportsExistingCloudCenter(osType)) {
         const localStages = osType === "ablestack-vm" ? VM_STAGES : HCI_STAGES;
-        return [...localStages.slice(0, -3), { id: EXTERNAL_CLOUD_CENTER_STAGE, label: STAGE_LABELS[EXTERNAL_CLOUD_CENTER_STAGE] }];
+        return [
+            ...localStages.slice(0, -3),
+            { id: EXTERNAL_CLOUD_CENTER_STAGE, label: STAGE_LABELS[EXTERNAL_CLOUD_CENTER_STAGE] },
+            localStages[localStages.length - 1],
+        ];
     }
     switch (osType) {
     case "powerflex":
@@ -661,7 +667,8 @@ function rawStatusRows(status: DeployStatusData, storageMaintenanceActive: boole
         { label: "GFS 구성", value: raw.gfsConfigureStatus },
         { label: "로컬 스토리지", value: raw.localConfigureStatus },
         ...(status.cloudCenter?.mode === "external"
-            ? [{ label: "기존 Mold에 클러스터 등록", value: status.cloudCenter.registered ? "등록 확인" : "등록 확인 대기" }]
+            ? [{ label: "기존 Mold에 클러스터 등록", value: status.cloudCenter.registered ? "등록 확인" : "등록 확인 대기" },
+               { label: "기존 모니터링센터", value: raw.monitoringStatus }]
             : [{ label: "클라우드센터 가상머신", value: cloudVmStatus, meta: vmStatusMeta(cloudVmStatus) },
                { label: "클라우드센터 구성", value: raw.cloudVmBootstrapStatus },
                { label: "클라우드 PCS", value: raw.cloudClusterStatus },
@@ -705,7 +712,8 @@ function managementActionsFor(status: DeployStatusData, isFlowComplete: boolean)
         ...(isClusterPrepared && supportsExistingCloudCenter(status.osType) ? [EXTERNAL_CLOUD_CENTER_SETTINGS] : []),
         ...(isClusterPrepared && status.osType === "ablestack-hci" && !externalCenter &&
             isTrueStatus(status.raw.cloudVmBootstrapStatus) ? [HCI_EXTERNAL_GFS_ACTION] : []),
-        ...(isTrueStatus(status.raw.monitoringStatus) && isRunningStatus(status.raw.cloudVmStatus)
+        ...(status.availableActions.includes("register_shared_wall") ? ["register_shared_wall"] : []),
+        ...(isTrueStatus(status.raw.monitoringStatus) && (externalCenter || isRunningStatus(status.raw.cloudVmStatus))
             ? [MONITORING_RECONFIGURE_ACTION] : []),
         ...(hasStorageCluster ? [GLUE_CONFIG_UPDATE_ACTION, ...SYSTEM_MANAGEMENT_ACTIONS] : []),
     ];

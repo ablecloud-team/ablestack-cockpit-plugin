@@ -52,6 +52,46 @@ class OperationTests(unittest.TestCase):
                 self.assertEqual(result['val']['wallCenter'], expected)
         a.tool.assert_not_called()
 
+    def test_wall_shortcut_uses_the_saved_dashboard_and_selection_in_external_mode(self):
+        a = adapter()
+        mold_url = 'https://mold.example.test:18443/client'
+        path = '/d/site-monitoring/overview?var-cluster=remote-glue'
+        a.props.return_value = {'cloud_center': {'mode': 'external', 'url': mold_url, 'wall_dashboard_path': path}}
+        self.assertEqual(operations.dispatch(a, request('url?option=wallCenter', method='GET'))['val']['wallCenter'],
+                         'https://mold.example.test:18081' + path)
+        self.assertEqual(operations.dispatch(a, request('url?option=cloudCenter', method='GET'))['val']['cloudCenter'],
+                         mold_url)
+        a.props.return_value['cloud_center']['mode'] = 'local'
+        operations.dispatch(a, request('url?option=wallCenter', method='GET'))
+        self.assertEqual(a.tool.call_args.args[:2], ('url/create_address.py', ['wallCenter']))
+
+    def test_invalid_wall_path_uses_the_default_shortcut_and_cannot_be_saved(self):
+        a = adapter()
+        url = 'https://mold.example.test'
+        for bad in ('https://other.example.test/', '//other.example.test/', '/\\other.example.test', '/d/#anchor'):
+            with self.subTest(path=bad):
+                a.props.return_value = {'cloud_center': {'mode': 'external', 'url': url, 'wall_dashboard_path': bad}}
+                result = operations.dispatch(a, request('url?option=wallCenter', method='GET'))
+                self.assertEqual(result['val']['wallCenter'], url + ':18081')
+                with self.assertRaisesRegex(ValueError, 'Wall 대시보드'):
+                    operations.dispatch(a, request('cloud-center/config', {
+                        'action': 'set-external', 'url': url, 'wall_dashboard_path': bad}))
+
+    def test_external_center_keeps_the_dashboard_path_when_editing_the_same_mold(self):
+        a = adapter()
+        url = 'https://mold.example.test:18443'
+        path = '/d/site-monitoring/overview?var-cluster=remote-glue'
+        body = {'action': 'set-external', 'url': url, 'wall_dashboard_path': path}
+        configuration = operations.dispatch(a, request('cloud-center/config', body))['val']
+        self.assertEqual(configuration['wall_dashboard_path'], path)
+        a.props.return_value = {'cloud_center': dict(configuration, registered=True)}
+        confirm = {'action': 'confirm-registration', 'url': url, 'confirmed': True}
+        self.assertEqual(operations.dispatch(a, request('cloud-center/config', confirm))['val']['wall_dashboard_path'], path)
+        edit = {'action': 'set-external', 'url': url, 'name': '운영 클러스터'}
+        self.assertEqual(operations.dispatch(a, request('cloud-center/config', edit))['val']['wall_dashboard_path'], path)
+        edit['url'] = 'https://new-mold.example.test'
+        self.assertNotIn('wall_dashboard_path', operations.dispatch(a, request('cloud-center/config', edit))['val'])
+
     def test_external_center_config_is_synced_and_registration_requires_explicit_confirmation(self):
         a = adapter()
         a.cluster.return_value['hosts'].extend([{'hostname': 'cube2'}, {'hostname': 'cube3'}])

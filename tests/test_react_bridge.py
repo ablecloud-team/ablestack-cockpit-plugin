@@ -253,14 +253,15 @@ class ReactBridgeTests(unittest.TestCase):
                  patch.object(bridge, 'tool', return_value={'code': 200, 'val': {'cluster_status': 'HEALTH_OK'}}), \
                  patch.object(bridge, 'vm_query') as query, patch.object(bridge, 'pcs_status') as pcs:
                 response = self.request('/api/v1/cube/deploy/status')['data']
-                self.assertEqual(response['stage'], 'ready' if registered else 'external_cloud_center_register')
+                self.assertEqual(response['stage'], 'monitoring_center_configure' if registered else 'external_cloud_center_register')
                 self.assertEqual(response['cloud_center'], settings['cloud_center'])
                 self.assertFalse(response['polling']['cloud_vm']['enabled'])
                 self.assertFalse(response['polling']['cloud_cluster']['enabled'])
                 self.assertEqual(response['raw']['ccvm_bootstrap_status'], 'false')
                 self.assertEqual(response['raw']['wall_monitoring_status'], 'false')
                 self.assertEqual('register_external_cloud_center' in response['available_actions'], not registered)
-                self.assertFalse({'deploy_cloud_vm', 'configure_cloud_vm', 'configure_monitoring'}.intersection(response['available_actions']))
+                self.assertFalse({'deploy_cloud_vm', 'configure_cloud_vm'}.intersection(response['available_actions']))
+                self.assertEqual('configure_monitoring' in response['available_actions'], registered)
                 self.assertIn('open_cloud_center', response['available_actions'])
                 self.assertIn('open_monitoring_center', response['available_actions'])
                 self.assertEqual(self.request('/api/v1/cube/url?option=cloudCenter')['val']['cloudCenter'], url)
@@ -277,7 +278,7 @@ class ReactBridgeTests(unittest.TestCase):
         config = {'type': 'ablestack-vm', 'hosts': [{'hostname': 'cube1'}, {'hostname': 'cube2'}]}
         infrastructure = {'code': 200, 'val': {'health': 'ok', 'fencing': {'enabled': True}}}
         for gfs, registered, stage in ((False, False, 'gfs_storage_configure'),
-                                       (True, False, 'external_cloud_center_register'), (True, True, 'ready')):
+                                       (True, False, 'external_cloud_center_register'), (True, True, 'monitoring_center_configure')):
             settings = {'bootstrap': {'gfs_configure': str(gfs).lower(), 'ccvm': 'true'},
                         'cloud_center': {'mode': 'external', 'url': url, 'registered': registered}}
             with self.subTest(gfs=gfs, registered=registered), patch.object(bridge, 'cluster', return_value=config), \
@@ -292,7 +293,8 @@ class ReactBridgeTests(unittest.TestCase):
                 for name in ('cloud_cluster', 'gfs_resource', 'gfs_disk'):
                     self.assertTrue(response['polling'][name]['enabled'])
                 self.assertFalse(response['polling']['cloud_vm']['enabled'])
-                self.assertFalse({'deploy_cloud_vm', 'configure_cloud_vm', 'configure_monitoring'} & set(response['available_actions']))
+                self.assertFalse({'deploy_cloud_vm', 'configure_cloud_vm'} & set(response['available_actions']))
+                self.assertEqual('configure_monitoring' in response['available_actions'], gfs and registered)
                 self.assertIn('open_monitoring_center', response['available_actions'])
                 self.assertEqual(self.request('/api/v1/cube/url?option=cloudCenter')['val']['cloudCenter'], url)
                 self.assertEqual(self.request('/api/v1/cube/infrastructure/status'), infrastructure)
