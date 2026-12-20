@@ -1,0 +1,6 @@
+#!/bin/sh
+
+if [ "$1" = scvm ] && [ "$2" = prepare ] && [ "$3" = begin ]; then
+    exec /usr/bin/python3 -B /usr/share/cockpit/ablestack/python/vm/scvm_numa.py
+fi
+exit 0

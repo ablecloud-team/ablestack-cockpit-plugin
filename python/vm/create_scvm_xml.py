@@ -15,8 +15,8 @@ import fileinput
 import random
 import os
 import uuid
+import subprocess
 from pathlib import Path
-import sh
 
 from ablestack import *
 from scvm_numa import configure_storage_numa, storage_pci_address
@@ -398,47 +398,11 @@ def createScvmXml(args):
     except Exception as error:
         return createReturn(code=500, val=f"SCVM XML을 생성하지 못했습니다. {error}")
 
-def createHugePageConfig(args):
-    try:
-
-        # limits
-        template_file = pluginpath + '/tools/vmconfig/scvm/limits-template.conf'
-        os.system("yes|cp -f " + pluginpath + "/tools/xml-template/limits-template.conf " + template_file)
-
-        with open(template_file, mode="rt") as fi:
-            file=fi.read()
-
-        file = file.replace('{memory}', str(args.memory * 1024 * 1024))
-
-        with open(template_file, mode="wt") as fi:
-            fi.write(file)
-
-        os.system("mv " + template_file + " /etc/security/limits.conf")
-
-        # sysctl
-        template_file = pluginpath + '/tools/vmconfig/scvm/sysctl-template.conf'
-        os.system("yes|cp -f " + pluginpath + "/tools/xml-template/sysctl-template.conf " + template_file)
-
-        with open(template_file, mode="rt") as fi:
-            file=fi.read()
-
-        file = file.replace('{memory}', str(args.memory * 1024))
-
-        with open(template_file, mode="wt") as fi:
-            fi.write(file)
-
-        os.system("mv " + template_file + " /etc/sysctl.conf")
-        sysctl = sh.Command("/usr/sbin/sysctl")
-        sysctl("-p")
-        sysctl("-a")
-
-        # 결과값 리턴
-        return createReturn(code=200, val={})
-
-    except Exception as e:
-        # 결과값 리턴
-        # print(e)
-        return createReturn(code=500, val={})
+def configure_scvm_sysctls():
+    template = Path(pluginpath) / "tools/xml-template/sysctl-template.conf"
+    config = Path("/etc/sysctl.d/90-ablestack-scvm.conf")
+    config.write_text(template.read_text(encoding="utf-8"), encoding="utf-8")
+    subprocess.run(["/usr/sbin/sysctl", "-e", "-p", str(config)], stdout=subprocess.DEVNULL, check=False)
 
 # Press the green button in the gutter to run the script.
 if __name__ == '__main__':
@@ -453,6 +417,10 @@ if __name__ == '__main__':
     logger = createLogger(verbosity=logging.CRITICAL, file_log_level=logging.ERROR, log_file='test.log')
 
     # 실제 로직 부분 호출 및 결과 출력
-    ret = createHugePageConfig(args)
     ret = createScvmXml(args)
+    if json.loads(ret)["code"] in (200, "200"):
+        try:
+            configure_scvm_sysctls()
+        except OSError as error:
+            logging.warning("SCVM 호스트 커널 설정을 적용하지 못했습니다. %s", error)
     print(ret)

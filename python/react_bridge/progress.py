@@ -85,6 +85,8 @@ def report_scvm_placement(adapter, result, target=None):
         emit(adapter, prefix + placement['numa_warning'])
     elif placement.get('numa_nodes') and placement.get('numa_cpus'):
         emit(adapter, prefix + f"SCVM NUMA 노드 {placement['numa_nodes']}, CPU {placement['numa_cpus']}에 배치했습니다.")
+    elif placement.get('numa_nodes'):
+        emit(adapter, prefix + f"SCVM 메모리를 NUMA 노드 {placement['numa_nodes']}에 배치했습니다.")
     if placement.get('hugepages_required'):
         emit(adapter, prefix + f"SCVM 메모리에 필요한 {placement['hugepage_size_kib']}KiB HugePage "
                      f"{placement['hugepages_required']}개를 확보했습니다.")

@@ -105,6 +105,8 @@ install -m 0644 tools/node-agent/cube-agent.service tools/node-agent/cube-agent-
 install -d "$RPM_BUILD_ROOT/usr/lib/systemd/system/pacemaker.service.d"
 install -m 0644 tools/makerpm/systemd/gfs-writesame.conf \
     "$RPM_BUILD_ROOT/usr/lib/systemd/system/pacemaker.service.d/50-ablestack-gfs-writesame.conf"
+install -d "$RPM_BUILD_ROOT/etc/libvirt/hooks/qemu.d"
+install -m 0755 tools/makerpm/libvirt/50-ablestack-scvm-hugepages "$RPM_BUILD_ROOT/etc/libvirt/hooks/qemu.d/"
 install -d "$RPM_BUILD_ROOT/etc/NetworkManager/dispatcher.d"
 install -m 0755 tools/node-agent/90-cube-agent-setup "$RPM_BUILD_ROOT/etc/NetworkManager/dispatcher.d/"
 
@@ -146,6 +148,8 @@ rm -rf "$RPM_BUILD_ROOT"
 %defattr(-,root,root,0755)
 %dir /usr/lib/systemd/system/pacemaker.service.d
 /usr/lib/systemd/system/pacemaker.service.d/50-ablestack-gfs-writesame.conf
+%dir /etc/libvirt/hooks/qemu.d
+/etc/libvirt/hooks/qemu.d/50-ablestack-scvm-hugepages
 
 %files agent
 %defattr(-,root,root,0755)
