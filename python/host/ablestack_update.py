@@ -43,12 +43,15 @@ UPDATE_LOG_PATHS = {
     "packages": Path("/var/log/ablestack-rpm-update.log"),
 }
 MOLD_PACKAGES = (
-    "cloudstack-common",
-    "cloudstack-agent",
-    "cloudstack-management",
-    "cloudstack-usage",
-    "cloudstack-ui",
+    "mold-common",
+    "mold-agent",
+    "mold-management",
+    "mold-usage",
+    "mold-ui",
 )
+LEGACY_MOLD_PACKAGES = tuple("cloudstack-" + name.removeprefix("mold-") for name in MOLD_PACKAGES)
+MOLD_COMMON_PACKAGES = ("mold-common", "cloudstack-common")
+MOLD_PREFIXES = ("mold-", "cloudstack-")
 MOLD_RPM_QUERY_FORMAT = "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"
 UPDATE_SCRIPT_MAP = {
     "all": {
@@ -281,6 +284,17 @@ def detect_rpm_command():
     raise RuntimeError("Mold RPM을 확인할 수 있는 rpm/aspkg 명령이 없습니다.")
 
 
+def installed_mold_version(rpm_command):
+    for name in MOLD_COMMON_PACKAGES:
+        result = subprocess.run(
+            [rpm_command, "-q", "--qf", "%{VERSION}-%{RELEASE}\n", "--", name],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    return "N/A"
+
+
 def read_mold_iso_info(mount):
     # update-mold.sh의 검색 순서와 일치시킨다. ks/config/저장소 메타데이터는 불필요하다.
     rpm_dir = mount
@@ -308,28 +322,22 @@ def read_mold_iso_info(mount):
         if len(fields) != 3 or not all(fields) or "\n" in proc.stdout.strip():
             raise ValueError(f"RPM 정보 형식이 잘못되었습니다: {rpm_path}")
         name, version, arch = fields
-        if name not in MOLD_PACKAGES:
+        if name not in MOLD_PACKAGES and name not in LEGACY_MOLD_PACKAGES:
             continue
         if name in packages:
             raise ValueError(f"{name} RPM이 중복되었습니다. 패키지별 하나씩만 준비하세요.")
         packages[name] = {"name": name, "version": version, "arch": arch, "path": str(rpm_path)}
 
-    missing = [name for name in MOLD_PACKAGES if name not in packages]
+    required = MOLD_PACKAGES if not packages or any(name in packages for name in MOLD_PACKAGES) else LEGACY_MOLD_PACKAGES
+    missing = [name for name in required if name not in packages]
     if missing:
         raise FileNotFoundError(f"필수 Mold RPM이 없습니다: {', '.join(missing)}")
 
-    # 호스트의 cloudstack-common에서 VERSION-RELEASE만 읽는다 (패키지명, epoch, 아키텍처 제외).
-    # 설치 가능 여부/CCVM 상태 검사는 실행 스크립트가 담당한다.
-    current = subprocess.run(
-        [rpm_command, "-q", "--qf", "%{VERSION}-%{RELEASE}\n", "--", "cloudstack-common"],
-        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-    )
-    current_version = current.stdout.strip() if current.returncode == 0 else ""
     return {
         "mold_rpm_dir": str(rpm_dir),
-        "mold_packages": [packages[name] for name in MOLD_PACKAGES],
-        "current_mold_version": current_version or "N/A",
-        "target_mold_version": packages["cloudstack-common"]["version"],
+        "mold_packages": [packages[name] for name in required],
+        "current_mold_version": installed_mold_version(rpm_command),
+        "target_mold_version": packages[required[0]]["version"],
     }
 
 
@@ -395,16 +403,15 @@ def read_update_info(mount_path, update_type="all"):
             role_packages = {role: [row['name'] + '.' + row['arch'] for row in rows] for role, rows in scoped_plan.items()}
             unique = {(row['name'], row['arch']): row for rows in scoped_plan.values() for row in rows}
             records = list(unique.values())
-        mold_records = [row for row in records if row['name'] in MOLD_PACKAGES]
+        mold_records = [row for row in records if row['name'] in MOLD_PACKAGES or row['name'] in LEGACY_MOLD_PACKAGES]
         selected = (mold_records if update_type == 'mold' else
-                    [row for row in records if not row['name'].startswith('cloudstack')] if update_type == 'packages' else records)
-        current = subprocess.run([command, '-q', '--qf', '%{VERSION}-%{RELEASE}\n', '--', 'cloudstack-common'],
-                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-        common = next((row['version'] for row in mold_records if row['name'] == 'cloudstack-common'), '포함 안 됨')
+                    [row for row in records if not row['name'].startswith(MOLD_PREFIXES)] if update_type == 'packages' else records)
+        versions = {row['name']: row['version'] for row in mold_records}
+        common = next((versions[name] for name in MOLD_COMMON_PACKAGES if name in versions), '포함 안 됨')
         mold_info = dict(rpm_only=True, package_count=len(selected), packages=selected,
                          role_packages=role_packages,
                          mold_package_count=len(mold_records), mold_packages=mold_records,
-                         current_mold_version=current.stdout.strip() if current.returncode == 0 else 'N/A',
+                         current_mold_version=installed_mold_version(command),
                          target_mold_version=common)
         target_ablestack_version = current_ablestack_version
     elif update_type == "mold":
@@ -424,8 +431,8 @@ def read_update_info(mount_path, update_type="all"):
             if proc.returncode or len(fields) != 3:
                 raise ValueError("기타 패키지 RPM 정보 형식 또는 헤더 조회 오류")
             name, version, arch = fields
-            if name.startswith('cloudstack') or arch in ('src', 'nosrc') or (name, arch) in keys:
-                raise ValueError("기타 패키지 ISO에 CloudStack/소스/중복 RPM이 포함되어 있습니다.")
+            if name.startswith(MOLD_PREFIXES) or arch in ('src', 'nosrc') or (name, arch) in keys:
+                raise ValueError("기타 패키지 ISO에 Mold/소스/중복 RPM이 포함되어 있습니다.")
             keys.add((name, arch))
             packages.append(dict(name=name, version=version, arch=arch))
         if not packages:
