@@ -85,14 +85,22 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         for package in update.MOLD_PACKAGES:
             self.add_rpm(package, directory=directory)
 
-    def full_iso(self):
+    def full_iso(self, guarded=True):
         ks = self.mount / update.TARGET_KS_PATH
         ks.parent.mkdir(parents=True, exist_ok=True)
         ks.write_text('ABLESTACK_VERSION="ABLESTACK Next"\n')
         (self.script_dir / "update-all.sh").write_text(
             '#!/bin/bash\nset -eu\ntest -f ks/ablestack-ks.cfg\n'
             'case "${1:-}" in\n--no-maintenance) shift ;;\nesac\n'
-            'printf "all:%s:%s" "$PWD" "$ABLESTACK_UPDATE_TYPE"\n')
+            'printf "all:%s:%s\\n" "$PWD" "$ABLESTACK_UPDATE_TYPE"\n'
+            'printf "ABLESTACK_UPDATE_STARTED_JOB=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n"\n')
+
+        if guarded:
+            for entry in ('full-update-job.py', 'guest-update-service.sh', 'dnf-plugins/ablestack_guard.py'):
+                path = self.script_dir / entry
+                path.parent.mkdir(exist_ok=True)
+                path.touch()
+            (self.script_dir / 'mold-ha.py').write_text(update.HA_HELPER_PATH.read_text())
 
     def unified_iso(self):
         (self.script_dir / 'manifest.json').write_text(json.dumps({'format': 'ablestack-rpm-update', 'version': 2}))
@@ -361,6 +369,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         with patch.object(update.subprocess, 'run', wraps=self.run_command) as execute:
             update.run_update(str(self.mount), 'all')
         call = next(call for call in execute.call_args_list if '--credentials-stdin' in call.args[0])
+        self.assertIn('--require-europa-origin', call.args[0])
         self.assertNotIn('private-test-password', str(call.args[0]))
         self.assertNotIn('private-test-password', str(call.kwargs['env']))
         self.assertEqual(json.loads(call.kwargs['input'])['password'], 'private-test-password')
@@ -384,7 +393,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.assertEqual(info['cluster_type'], 'ablestack-standalone')
         self.assertTrue(info['standalone'])
         with patch.object(update, 'prepare_update_work_dir', return_value=self.mount), \
-                patch.object(update.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as execute:
+                patch.object(update.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'ABLESTACK_UPDATE_STARTED_JOB=' + 'a' * 32 + '\n', '')) as execute:
             self.real_update(str(self.mount), no_maintenance=False)
         self.assertIn('--no-maintenance', execute.call_args.args[0])
         self.assertIn('--no-ha', execute.call_args.args[0])
@@ -395,7 +404,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.full_iso()
         update.CLUSTER_PROFILE.write_text('{"clusterConfig":{"type":"ablestack-hci"}}')
         with patch.object(update, 'prepare_update_work_dir', return_value=self.mount), \
-                patch.object(update.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as execute:
+                patch.object(update.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'ABLESTACK_UPDATE_STARTED_JOB=' + 'a' * 32 + '\n', '')) as execute:
             self.real_update(str(self.mount), no_maintenance=True, no_ha=True)
         command = execute.call_args.args[0]
         self.assertIn('--no-maintenance', command)
@@ -403,13 +412,14 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.assertNotIn('--credentials-stdin', command)
         self.assertIsNone(execute.call_args.kwargs['input'])
 
-    def test_old_iso_can_run_with_maintenance_disabled(self):
-        self.full_iso()
+    def test_maintenance_option_does_not_bypass_legacy_os_protection(self):
+        self.full_iso(guarded=False)
         (self.script_dir / 'update-all.sh').write_text('#!/bin/bash\nprintf "legacy update"\n')
         self.assertFalse(update.read_update_info(str(self.mount))['maintenance_supported'])
         with self.assertRaisesRegex(ValueError, '호스트 유지보수를 지원하지 않습니다'):
             update.run_update(str(self.mount))
-        self.assertEqual(update.run_update(str(self.mount), no_maintenance=True)['stdout'], 'legacy update')
+        with self.assertRaisesRegex(ValueError, '관리 RPM 보호'):
+            update.run_update(str(self.mount), no_maintenance=True)
 
     def test_missing_credentials_do_not_replace_work(self):
         self.full_iso()
@@ -458,7 +468,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.work.mkdir()
         (self.work / "previous-file").write_text("old")
         result = update.run_update(str(self.mount), "all")
-        self.assertEqual(result["stdout"], f"all:{self.work}:all")
+        self.assertEqual(result["stdout"].splitlines()[0], f"all:{self.work}:all")
         self.assertTrue((self.work / update.TARGET_KS_PATH).is_file())
         self.assertFalse((self.work / "previous-file").exists())
         self.assertFalse(any(command[0] in ("rpm", "aspkg") for command in self.commands))
@@ -502,13 +512,20 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
 
     def test_background_start_is_not_reported_as_completed_update(self):
         self.full_iso()
-        (self.script_dir / "update-all.sh").write_text('printf "ABLESTACK_UPDATE_STARTED_PID=9876\\n"\n')
+        job_id = 'a' * 32
+        (self.script_dir / "update-all.sh").write_text('printf "ABLESTACK_UPDATE_STARTED_JOB=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n"\n')
         result = update.run_update(str(self.mount), "all", no_maintenance=True)
         self.assertTrue(result["background"])
-        self.assertEqual(result["pid"], 9876)
+        self.assertIsNone(result["pid"])
+        self.assertEqual(result["job_id"], job_id)
         self.assertIn("백그라운드에서 시작", result["message"])
         self.assertNotIn("실행이 완료", result["message"])
         self.assertIn("Tools", result["message"])
+
+    def test_legacy_os_iso_cannot_bypass_the_guard(self):
+        self.full_iso(guarded=False)
+        with self.assertRaisesRegex(ValueError, '관리 RPM 보호'):
+            update.run_update(str(self.mount), 'all', no_maintenance=True)
 
     def test_busy_update_prevents_replacing_active_work(self):
         self.full_iso()

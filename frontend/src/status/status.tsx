@@ -30,6 +30,7 @@ import GfsStorageConfigureWizardModal from "../wizard/gfs-storage-configure-wiza
 import MonitoringCenterWizardModal from "../wizard/monitoring-center-wizard.tsx";
 import StorageVmDeployWizardModal from "../wizard/storage-vm-deploy-wizard.tsx";
 
+import { fetchVersionUpdateLog } from "../services/api/version-update.ts";
 import AblestackUpdateModal from "./ablestack-update-modal.tsx";
 import AllInOneControlModal from "./all-in-one-control-modal.tsx";
 import CloudResourceConfigureModal from "./cloud-resource-configure-modal.tsx";
@@ -104,6 +105,15 @@ export default function StatusPage() {
     const [isAllInOneControlOpen, setIsAllInOneControlOpen] = React.useState(false);
     const [isSecurityPatchOpen, setIsSecurityPatchOpen] = React.useState(false);
     const [isAblestackUpdateOpen, setIsAblestackUpdateOpen] = React.useState(false);
+    React.useEffect(() => {
+        let disposed = false;
+        void fetchVersionUpdateLog("all").then(({ job }) => {
+            if (disposed || !job) return;
+            const seen = sessionStorage.getItem("ablestack-os-update-seen");
+            if (seen !== `${job.id}:${job.state}`) setIsAblestackUpdateOpen(true);
+        }).catch(() => { /* The update panel can still load logs when opened manually. */ });
+        return () => { disposed = true; };
+    }, []);
     const [isSecurityEvidenceOpen, setIsSecurityEvidenceOpen] = React.useState(false);
     const [systemManagementAction, setSystemManagementAction] = React.useState<SystemManagementAction | null>(null);
     const [isHostClusterReady, setIsHostClusterReady] = React.useState(false);

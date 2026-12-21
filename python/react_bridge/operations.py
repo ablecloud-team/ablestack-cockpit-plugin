@@ -464,6 +464,8 @@ def dispatch(a, request, reporter=None):
         update_type = choice(body.get('update_type', 'all'), ('all', 'mold', 'packages', 'tools'))
         args = [choice(action, ('info', 'run', 'log')), '--mount-path',
                 atom(body.get('mount_path', '/') if action == 'log' else body['mount_path']), '--update-type', update_type]
+        if action == 'log' and body.get('job_id'):
+            args += ['--job-id', atom(body['job_id'])]
         if action == 'run' and update_type != 'tools':
             no_maintenance = body.get('no_maintenance', False)
             if type(no_maintenance) is not bool:
