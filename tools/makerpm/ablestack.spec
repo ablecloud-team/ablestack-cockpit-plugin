@@ -14,6 +14,7 @@ BuildRequires: /usr/bin/python3
 Requires: /bin/bash
 Requires: /usr/bin/python3
 Requires: python3-cryptography
+Requires: sg3_utils
 Requires(pre): /usr/bin/python3
 Requires(post): /usr/bin/python3
 Requires: ablecube-agent = %{version}-%{release}
