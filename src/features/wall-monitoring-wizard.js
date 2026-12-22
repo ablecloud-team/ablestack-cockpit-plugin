@@ -979,7 +979,7 @@ function setWallIpInput(host_count){
 
 function autoConfigWallIP(){
     // cluster.json 읽어 오기
-    cockpit.spawn(["cat", pluginpath + "/tools/properties/cluster.json"])
+    ablestack.file(pluginpath + "/tools/properties/cluster.json").read()
     .then(function(data){
         var clusterJsonConf = JSON.parse(data);
         // node 수를 확인하여 입력 박스 만들기
