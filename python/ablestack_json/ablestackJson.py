@@ -12,8 +12,13 @@ import argparse
 import shlex
 import socket
 import subprocess
+import sys
+from pathlib import Path
 
 from ablestack import *
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
+from center_progress import update_properties
 
 file_path = '/usr/share/cockpit/ablestack/tools/properties/ablestack.json'
 cluster_json_file_path = pluginpath + "/tools/properties/cluster.json"
@@ -94,9 +99,10 @@ def jsonUpdate():
             ret_val = res
 
         else:
-            json_data[args.depth1][args.depth2] = args.value
-            with open(file_path, 'w') as outfile:
-                json.dump(json_data, outfile, indent=4)
+            def update(data):
+                data[args.depth1][args.depth2] = args.value
+
+            ret_val = update_properties(file_path, update)
             ret = createReturn(code=200, val=ret_val)
 
     except Exception as e:

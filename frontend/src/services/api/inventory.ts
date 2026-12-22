@@ -57,7 +57,7 @@ export interface StorageVmDiskInventory {
 }
 
 type RecordValue = Record<string, unknown>;
-type DiskInventoryAction = "list" | "gfs" | "rbd" | "detail";
+type DiskInventoryAction = "list" | "gfs" | "rbd" | "detail" | "external-gfs";
 
 function isRecord(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -244,11 +244,34 @@ export async function fetchDiskInventory(action: DiskInventoryAction = "list"): 
   const inventory = unwrapApiValue(raw);
   const record = isRecord(inventory) ? inventory : {};
   const rawDevices = readRecordArray(record, "blockdevices");
-  const sourceDevices = action === "gfs" || action === "detail"
-    ? rawDevices
-    : flattenDisks(rawDevices);
+  let sourceDevices = rawDevices;
+  if (action === "gfs") {
+    // lsblk can list a multipath map under each of its physical paths.
+    sourceDevices = rawDevices.flatMap((device) => [
+      device,
+      ...flattenDisks(readRecordArray(device, "children"))
+        .filter((child) => readOptionalString(child, "type") === "mpath"),
+    ]);
+  } else if (action !== "detail" && action !== "external-gfs") {
+    sourceDevices = flattenDisks(rawDevices);
+  }
   const devices = sourceDevices
-    .map((device) => diskOption(device, action === "gfs"))
+    .map((device) => {
+      const option = diskOption(device, action === "gfs" || action === "external-gfs");
+      if (action !== "gfs" || option.type !== "mpath" || option.inUse) return option;
+      const mountpoints = device.mountpoints;
+      const hasData = readRecordArray(device, "children").length > 0 ||
+        readOptionalString(device, "fstype") ||
+        readOptionalString(device, "mountpoint") ||
+        (Array.isArray(mountpoints) && mountpoints.some(Boolean));
+      if (hasData) {
+        return { ...option, inUse: true, inUseReason: "파티션 또는 파일시스템이 존재합니다." };
+      }
+      if (readBoolean(device, "ro")) {
+        return { ...option, inUse: true, inUseReason: "읽기 전용 장치입니다." };
+      }
+      return option;
+    })
     .filter((disk) => disk.value);
   const seen = new Set<string>();
 

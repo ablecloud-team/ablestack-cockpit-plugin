@@ -1,6 +1,6 @@
 """Temporary files and sleeper/fixture processes only; no real images, RBD or PCS commands."""
-import ast
 from contextlib import redirect_stderr, redirect_stdout
+import importlib.util
 import io
 import json
 import os
@@ -122,29 +122,37 @@ print(str(len(data))+' bytes copied',file=sys.stderr,flush=True)
 
 class GfsImageTests(unittest.TestCase):
     def setUp(self):
-        tree = ast.parse((ROOT / 'python/gfs/gfs_manage.py').read_text())
-        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'create_ccvm_cluster')
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.image = self.root / 'ccvm.qcow2'
+        properties = self.root / 'tools/properties'
+        properties.mkdir(parents=True)
+        (properties / 'cluster.json').write_text(json.dumps({'clusterConfig': {'type': 'ablestack-vm'}}))
+        spec = importlib.util.spec_from_file_location('gfs_deployment_progress', ROOT / 'python/gfs/gfs_manage.py')
+        self.module = importlib.util.module_from_spec(spec)
+        ablestack = SimpleNamespace(pluginpath=str(self.root), createReturn=lambda **value: json.dumps(value))
+        with patch.dict(sys.modules, {'ablestack': ablestack, 'remote_session': SimpleNamespace(RemoteHost=Mock())}):
+            spec.loader.exec_module(self.module)
+
         self.copy = Mock(side_effect=lambda _source, target, _label: Path(target).write_bytes(b'complete image'))
         self.step = Mock()
         self.mounted = Mock(return_value=subprocess.CompletedProcess([], 0, 'gfs2\n', ''))
-        self.namespace = {'copy_image': self.copy, 'run_step': self.step, 'progress': Mock(),
-            'subprocess': SimpleNamespace(run=self.mounted, PIPE=subprocess.PIPE),
-            'os': os, 'tempfile': tempfile, 'time': Mock(),
-            'pluginpath': '/fixture/plugin', 'json': json, 'createReturn': lambda **value: json.dumps(value)}
-        exec(compile(ast.Module(body=[function], type_ignores=[]), 'gfs_manage.py', 'exec'), self.namespace)
+        self.module.copy_image = self.copy
+        self.module.run_step = self.step
+        self.module.progress = Mock()
+        self.module.subprocess = SimpleNamespace(run=self.mounted, PIPE=subprocess.PIPE)
+        self.module.time = Mock()
 
     def run_gfs(self):
         output = io.StringIO()
         with redirect_stdout(output):
-            self.namespace['create_ccvm_cluster']('glue-gfs', str(self.root), 'cloudcenter_res', [])
+            self.module.create_ccvm_cluster('glue-gfs', str(self.root), 'cloudcenter_res', [])
         return json.loads(output.getvalue())
 
     def test_gfs_copy_finishes_before_resize_and_resource_creation(self):
-        self.assertEqual(self.run_gfs()['code'], 200)
+        result = self.run_gfs()
+        self.assertEqual(result['code'], 200, result)
         staged_image = self.copy.call_args.args[1]
         self.copy.assert_called_once_with('/var/lib/libvirt/images/ablestack-template.qcow2',
                                          staged_image, 'CCVM 이미지 GFS2 복사')

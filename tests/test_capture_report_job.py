@@ -36,6 +36,10 @@ output.mkdir()
 report = output / "구축 결과.pptx"
 with ZipFile(report, "w") as pptx:
     pptx.writestr("ppt/presentation.xml", "<presentation/>")
+word = output / "구축 결과.docx"
+with ZipFile(word, "w") as docx:
+    docx.writestr("word/document.xml", "<document/>")
+print(word)
 print(report)
 sys.exit({status})
 ''', encoding='utf-8')
@@ -48,6 +52,9 @@ sys.exit({status})
                 result = report_job.generate_report(request, executable=launcher)
                 self.assertEqual(Path(result['path']).parent.parent, output.resolve())
                 self.assertEqual(result['filename'], '구축 결과.pptx')
+                self.assertEqual(result['word']['filename'], '구축 결과.docx')
+                self.assertEqual(Path(result['word']['path']).parent, Path(result['path']).parent)
+                self.assertGreater(result['word']['size'], 0)
                 self.assertEqual(result['partial'], status == 1)
                 temp_config = Path((output / 'run-123/config-path-for-test').read_text())
                 self.assertFalse(temp_config.exists())
@@ -91,6 +98,7 @@ print(report)
             }, executable=launcher)
             self.assertEqual(result['filename'], 'report.pptx')
             self.assertFalse(result['partial'])
+            self.assertNotIn('word', result)
             self.assertEqual(site.read_text(encoding='utf-8'), setup)
 
     def test_invalid_host_counts_are_rejected_in_both_configuration_modes(self):
@@ -127,6 +135,26 @@ print(report)
             report.write_text(json.dumps({'test': 'fixture'}), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, '올바른 PPTX'):
                 report_job.report_result(str(report), root.resolve(), 0)
+
+    def test_invalid_word_path_or_content_preserves_powerpoint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            run = root / 'run'
+            run.mkdir()
+            pptx = run / 'report.pptx'
+            with report_job.ZipFile(pptx, 'w') as archive:
+                archive.writestr('ppt/presentation.xml', '<presentation/>')
+            external = root / 'other.docx'
+            with report_job.ZipFile(external, 'w') as archive:
+                archive.writestr('word/document.xml', '<document/>')
+            corrupt = run / 'corrupt.docx'
+            corrupt.write_text('not an Office file')
+            for candidate in (external, corrupt):
+                with self.subTest(candidate=candidate.name):
+                    result = report_job.report_result(str(pptx), root, 0, str(candidate))
+                    self.assertEqual(result['path'], str(pptx))
+                    self.assertNotIn('word', result)
+                    self.assertIn('Word 보고서', result['word_error'])
 
 
 if __name__ == '__main__':

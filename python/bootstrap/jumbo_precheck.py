@@ -83,9 +83,9 @@ def storage_mtu(role, profiles):
     except FileNotFoundError:
         return DEFAULT_MTU
     except (ConfigError, ValueError) as error:
-        raise ValueError(f'{role.upper()} 본드 설정에서 MTU를 읽을 수 없습니다.') from error
+        raise ValueError(f'{role.upper()} 네트워크 설정에서 MTU를 읽을 수 없습니다.') from error
     if mtu is None or not 68 <= mtu <= 65535:
-        raise ValueError(f'{role.upper()} 본드의 MTU 설정을 확인해 주세요.')
+        raise ValueError(f'{role.upper()} 네트워크의 MTU 설정을 확인해 주세요.')
     return mtu
 
 

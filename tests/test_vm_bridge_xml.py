@@ -129,6 +129,14 @@ class VmBridgeXmlTests(unittest.TestCase):
         self.assertTrue(first.findtext("os/nvram").startswith("/var/lib/libvirt/qemu/nvram/scvm-"))
         self.assertNotEqual(first.findtext("os/nvram"), second.findtext("os/nvram"))
 
+    def test_deployment_xml_requests_unversioned_q35(self):
+        for vm, cluster in (("scvm", "ablestack-hci"), ("scvm", "powerflex"),
+                            ("ccvm", "ablestack-hci"), ("ccvm", "ablestack-vm"),
+                            ("ccvm", "ablestack-standalone")):
+            with self.subTest(vm=vm, cluster=cluster):
+                domain = self.render(vm, cluster_type=cluster, gfs_mount_point="/mnt/glue-gfs-1")
+                self.assertEqual(domain.find("os/type").get("machine"), "q35")
+
     def test_scvm_bonding_pci_mapping_matches_the_nocloud_member_names(self):
         for kind in ('ablestack-hci', 'powerflex'):
             with self.subTest(kind=kind):
@@ -398,14 +406,37 @@ class VmBridgeXmlTests(unittest.TestCase):
                 self.assertEqual(int(pool.read_text()), 18192)
         self.assertEqual(writes, [(pool, 18192), (pool, 10000), (pool, 18192)])
 
-    def test_resource_cli_uses_one_validated_definition_only_for_a_stopped_scvm(self):
+    def test_resource_cli_resizes_cpu_memory_and_numa_hugepages_only_while_stopped(self):
         source = REPO / "python/scvm_status/scvm_status_update.py"
         tree = ast.parse(source.read_text())
         commands = []
-        domain_xml = '<domain><name>scvm</name><memory unit="KiB">16777216</memory><vcpu>8</vcpu></domain>'
+        domain_xml = ('<domain><name>scvm</name><memory unit="KiB">16777216</memory>'
+                      '<currentMemory unit="KiB">16777216</currentMemory>'
+                      '<vcpu>8</vcpu><memoryBacking><hugepages/></memoryBacking></domain>')
+        initial_domain = domain_xml
         state = "running"
+        failure = None
+        target_cpu, target_memory = 16, 32
+        pool_path = "devices/system/node/node0/hugepages/hugepages-2048kB"
+        pool = self.host_sysfs / pool_path
+        for counter in ("nr_hugepages", "free_hugepages"):
+            self.sysfs_value(f"{pool_path}/{counter}", 8192)
+        meminfo = self.root / "meminfo"
+        meminfo.write_text("HugePages_Free: 8192\nHugePages_Rsvd: 0\nHugepagesize: 2048 kB\n")
+        writes = []
+        write_text = Path.write_text
+
+        def write_sysfs(path, content, *args, **kwargs):
+            if path == pool / "nr_hugepages":
+                writes.append(int(content))
+                if failure == "capacity":
+                    return len(content)
+                write_text(pool / "free_hugepages", content)
+                write_text(meminfo, f"HugePages_Free: {content}\nHugePages_Rsvd: 0\nHugepagesize: 2048 kB\n")
+            return write_text(path, content, *args, **kwargs)
 
         def virsh(*args):
+            nonlocal domain_xml
             commands.append(args[0])
             if args[0] == "domstate":
                 return state
@@ -414,30 +445,67 @@ class VmBridgeXmlTests(unittest.TestCase):
                 return domain_xml
             self.assertEqual(args[:2], ("define", "--validate"))
             candidate = ET.parse(args[2]).getroot()
-            self.assertEqual(candidate.findtext("vcpu"), "16")
-            self.assertEqual(candidate.findtext("memory"), "32")
+            self.assertEqual(candidate.findtext("vcpu"), str(target_cpu))
+            self.assertEqual(candidate.findtext("memory"), str(target_memory))
+            self.assertEqual(candidate.findtext("currentMemory"), str(target_memory))
+            self.assertEqual(candidate.find("numatune/memory").attrib, {"mode": "strict", "nodeset": "0"})
+            self.assertEqual(int((pool / "nr_hugepages").read_text()), 16384)
+            if failure == "define":
+                raise RuntimeError("define failed")
+            domain_xml = Path(args[2]).read_text()
             return ""
 
         namespace = {
             "Path": Path, "ParseError": ET.ParseError, "json": json, "tempfile": tempfile,
             "virsh": virsh, "parse_domain": numa.parse_domain, "write_domain": numa.write_domain,
             "resize_scvm_domain": partial(numa.resize_scvm_domain, sysfs=self.host_sysfs),
-            "reserve_scvm_hugepages": lambda _domain: nullcontext({"hugepages_required": 16384}),
+            "reserve_scvm_hugepages": partial(numa.reserve_scvm_hugepages, sysfs=self.host_sysfs, meminfo_path=meminfo),
             "createReturn": lambda **result: json.dumps(result),
         }
         functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                      and node.name in ("require_stopped_scvm", "updateStorageVM")]
         exec(compile(ast.Module(body=functions, type_ignores=[]), str(source), "exec"), namespace)
-        with redirect_stdout(io.StringIO()) as output:
-            namespace["updateStorageVM"](16, 32)
-        self.assertEqual(json.loads(output.getvalue())["code"], 500)
+        def resize():
+            commands.clear()
+            writes.clear()
+            with patch.object(Path, "write_text", write_sysfs), redirect_stdout(io.StringIO()) as output:
+                namespace["updateStorageVM"](target_cpu, target_memory)
+            return json.loads(output.getvalue())
+
+        self.assertEqual(resize()["code"], 500)
         self.assertEqual(commands, ["domstate"])
+        self.assertEqual(writes, [])
         state = "shut off"
-        commands.clear()
-        with redirect_stdout(io.StringIO()) as output:
-            namespace["updateStorageVM"](16, 32)
-        self.assertEqual(json.loads(output.getvalue())["code"], 200)
+
+        failure = "capacity"
+        result = resize()
+        self.assertEqual(result["code"], 500)
+        self.assertIn("필요 16384개, 사용 가능 8192개", result["val"])
+        self.assertEqual(commands, ["domstate", "dumpxml"])
+        self.assertEqual(domain_xml, initial_domain)
+
+        failure = "define"
+        result = resize()
+        self.assertEqual(result["code"], 500)
+        self.assertEqual(result["val"], "define failed")
+        self.assertEqual(writes, [16384, 8192])
+        self.assertEqual(domain_xml, initial_domain)
+
+        failure = None
+        result = resize()
+        self.assertEqual(result["code"], 200)
+        self.assertEqual(result["val"], {"numa_nodes": "0", "hugepage_size_kib": 2048, "hugepages_required": 16384})
         self.assertEqual(commands, ["domstate", "dumpxml", "domstate", "define"])
+        self.assertEqual(writes, [16384])
+
+        self.assertEqual(resize()["code"], 200)
+        self.assertEqual(writes, [])
+
+        target_cpu, target_memory = 8, 16
+        result = resize()
+        self.assertEqual(result["code"], 200)
+        self.assertEqual(result["val"]["hugepages_required"], 8192)
+        self.assertEqual(writes, [])
 
     def test_custom_numa_policy_in_template_is_preserved(self):
         template = self.root / "tools/xml-template/scvm-xml-template.xml"
@@ -447,43 +515,72 @@ class VmBridgeXmlTests(unittest.TestCase):
         self.assertEqual(root.find("numatune/memory").attrib, {"mode": "preferred", "nodeset": "1"})
         self.assertIsNone(root.find("cputune"))
 
-    def test_strict_numa_requires_enough_default_hugepages_on_the_selected_node(self):
-        self.pci('0000:43:00.0', 2)
-        self.sysfs_value("devices/system/cpu/online", "0-15")
-        self.sysfs_value("devices/system/node/node2/cpulist", "8-15")
-        self.render("scvm", disk_type="raid_passthrough", raid_passthrough_list=["43:00.0"])
+    def test_scvm_deployment_reserves_only_the_local_deficit_using_each_host_page_size(self):
         xml_path = self.root / "tools/vmconfig/scvm/scvm.xml"
         meminfo = self.root / "meminfo"
-        meminfo.write_text("HugePages_Free: 16384\nHugePages_Rsvd: 0\nHugepagesize: 2048 kB\n")
-        free_pages = "devices/system/node/node2/hugepages/hugepages-2048kB/free_hugepages"
-        self.sysfs_value(free_pages, 4096)
-        with self.assertRaisesRegex(ValueError, "노드 2.*필요 8192개, 사용 가능 4096개"):
-            numa.check_numa_hugepages(xml_path, self.host_sysfs, meminfo)
 
-        # The normal deployment entry point must stop before copying or starting the VM.
         setup_tree = ast.parse((REPO / "python/vm/setup_storage_vm.py").read_text())
         setup_function = next(node for node in setup_tree.body
                               if isinstance(node, ast.FunctionDef) and node.name == "setupStorageVm")
-        copy_image = Mock()
-        domain_command = Mock()
+        deploy = Mock()
         namespace = {
             "Path": Path,
             "ParseError": ET.ParseError,
             "pluginpath": str(self.root),
-            "check_numa_hugepages": partial(numa.check_numa_hugepages, sysfs=self.host_sysfs, meminfo_path=meminfo),
-            "copy_image": copy_image,
-            "subprocess": domain_command,
+            "read_domain": numa.read_domain,
+            "reserve_scvm_hugepages": partial(numa.reserve_scvm_hugepages, sysfs=self.host_sysfs, meminfo_path=meminfo),
+            "progress": Mock(),
+            "deploy_storage_vm": deploy,
             "createReturn": lambda **result: result,
         }
         exec(compile(ast.Module(body=[setup_function], type_ignores=[]), "setup_storage_vm.py", "exec"), namespace)
-        result = namespace["setupStorageVm"](None)
-        self.assertEqual(result["code"], 500)
-        self.assertIn("필요 8192개, 사용 가능 4096개", result["val"])
-        copy_image.assert_not_called()
-        domain_command.run.assert_not_called()
+        for size, required in ((2048, 8192), (1048576, 16)):
+            with self.subTest(page_kib=size):
+                relative = f"devices/system/node/node0/hugepages/hugepages-{size}kB"
+                initial = required // 2
+                self.sysfs_value(f"{relative}/free_hugepages", initial)
+                self.sysfs_value(f"{relative}/nr_hugepages", initial)
+                pool = self.host_sysfs / relative / "nr_hugepages"
+                self.sysfs_value(f"devices/system/node/node1/hugepages/hugepages-{size}kB/nr_hugepages", required)
+                meminfo.write_text(f"HugePages_Free: {2 * required}\nHugePages_Rsvd: 0\nHugepagesize: {size} kB\n")
+                domain = self.render("scvm", disk_type="none")
+                self.assertEqual(domain.find("numatune/memory").attrib, {"mode": "strict", "nodeset": "0"})
+                deploy.reset_mock()
 
-        self.sysfs_value(free_pages, 8192)
-        numa.check_numa_hugepages(xml_path, self.host_sysfs, meminfo)
+                # The reported free count stays unchanged when the kernel can't allocate the deficit.
+                result = namespace["setupStorageVm"](None)
+                self.assertEqual(result["code"], 500)
+                self.assertIn(f"필요 {required}개, 사용 가능 {initial}개", result["val"])
+                deploy.assert_not_called()
+                self.assertEqual(int(pool.read_text()), initial)
+
+                write_text = Path.write_text
+
+                def allocate(path, value, *args, **kwargs):
+                    result = write_text(path, value, *args, **kwargs)
+                    if path == pool:
+                        write_text(path.with_name("free_hugepages"), value)
+                    return result
+
+                with patch.object(Path, "write_text", allocate):
+                    result = namespace["setupStorageVm"](None)
+                self.assertEqual(result["code"], 200, result)
+                deploy.assert_called_once_with(xml_path, False)
+                self.assertEqual(int(pool.read_text()), required)
+                other_pool = self.host_sysfs / f"devices/system/node/node1/hugepages/hugepages-{size}kB/nr_hugepages"
+                self.assertEqual(int(other_pool.read_text()), required)
+
+    def test_explicit_page_size_uses_its_own_free_and_reserved_counts(self):
+        meminfo = self.root / "meminfo"
+        meminfo.write_text("HugePages_Free: 0\nHugePages_Rsvd: 0\nHugepagesize: 2048 kB\n")
+        self.sysfs_value("kernel/mm/hugepages/hugepages-1048576kB/free_hugepages", 17)
+        self.sysfs_value("kernel/mm/hugepages/hugepages-1048576kB/resv_hugepages", 1)
+        self.sysfs_value("devices/system/node/node0/hugepages/hugepages-1048576kB/free_hugepages", 16)
+        domain = ET.fromstring("""<domain><memory unit="GiB">16</memory>
+            <memoryBacking><hugepages><page size="1" unit="GiB"/></hugepages></memoryBacking>
+            <numatune><memory mode="strict" nodeset="0"/></numatune></domain>""")
+        with numa.reserve_scvm_hugepages(domain, self.host_sysfs, meminfo) as pages:
+            self.assertEqual(pages, {"hugepage_size_kib": 1048576, "hugepages_required": 16})
 
     def test_ovs_management_interfaces_keep_their_virtualport_configuration(self):
         self.ovs = True

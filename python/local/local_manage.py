@@ -3,7 +3,7 @@ import argparse
 import re
 import sys
 import time
-import sys
+from pathlib import Path
 sys.path.insert(0, "/usr/libexec/ablestack/node-agent")
 from remote_session import RemoteHost
 import subprocess
@@ -13,6 +13,9 @@ import concurrent.futures
 
 from sh import python3
 from ablestack import *
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
+from local_storage import configure_local_storage
 
 json_file_path = pluginpath + "/tools/properties/cluster.json"
 def openClusterJson():
@@ -84,31 +87,11 @@ def connect_to_host(ip):
 
 def create_local_disk(disks):
     try:
-        # 디스크마다 물리 볼륨 및 볼륨 그룹 생성
-        for disk in disks:
-            partition = f"{disk}1"
-            vg = "vg_glue"
-            lv_glue = "lv_glue"
-            fstab_line = f"/dev/{vg}/{lv_glue} /mnt/glue xfs defaults 0 0"
-
-            run_command(f"parted -s {disk} mklabel gpt mkpart primary 0% 100% set 1 lvm on")
-            run_command(f"pvcreate {partition} -y")
-            run_command(f"vgcreate {vg} {partition}")
-            run_command(f"lvcreate -n {lv_glue} {vg} -l +100%FREE -y")
-            run_command("mkdir -p /mnt/glue")
-            run_command(f"mkfs.xfs -K /dev/{vg}/{lv_glue}")
-            run_command(f"printf '\\n{fstab_line}\\n' >> /etc/fstab")
-            run_command("systemctl daemon-reload")
-            run_command("mount -a")
-
-        # 성공 응답 반환
-        ret = createReturn(code=200, val="Create Local Disk Success")
-        return print(json.dumps(json.loads(ret), indent=4))
-
-    except Exception as e:
-        # 에러 발생 시 실패 응답 반환
-        ret = createReturn(code=500, val=f"Create Local Disk Failure: {str(e)}")
-        return print(json.dumps(json.loads(ret), indent=4))
+        configure_local_storage(disks)
+        result = createReturn(code=200, val='로컬 스토리지 구성이 완료되었습니다.')
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+        result = createReturn(code=500, val=str(error))
+    print(result)
 
 def local_disk_status():
     try:
@@ -193,12 +176,7 @@ def main():
         sys.exit(1)
 
     if args.create_local_disk:
-        if not all([args.disks]):
-            print("Please provide both '--disks' when using '--create-local-disk'.")
-            parser.print_help()
-        else:
-            disks = args.disks.split(',')
-            create_local_disk(disks)
+        return create_local_disk(args.disks.split(',') if args.disks else [])
 
     if args.local_disk_status:
         local_disk_status()

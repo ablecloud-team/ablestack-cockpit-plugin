@@ -91,13 +91,45 @@ def prepareCcvmDisk():
     return None
 
 
+def verifyPcsHosts(host_names):
+    for host in host_names:
+        try:
+            status = run_step(host + ' 호스트의 pcsd 실행 상태를 확인합니다.', [
+                '/usr/libexec/ablestack/node-remote', 'exec', '--target', host,
+                '--argv-json', json.dumps(['systemctl', 'show', '--property=LoadState,ActiveState', 'pcsd.service']),
+                '--timeout', '10',
+            ], timeout=15).stdout.splitlines()
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            return createReturn(code=500, val=f'{host} 호스트의 pcsd 상태 조회에 실패했습니다. {error}')
+        if 'LoadState=not-found' in status:
+            return createReturn(code=500, val=f'{host} 호스트에서 pcsd 서비스를 찾을 수 없습니다.')
+        active_state = next((line.partition('=')[2] for line in status if line.startswith('ActiveState=')), '')
+        if not active_state:
+            return createReturn(code=500, val=f'{host} 호스트의 pcsd 실행 상태를 확인할 수 없습니다.')
+        if active_state != 'active':
+            return createReturn(code=500, val=f'{host} 호스트의 pcsd 서비스가 실행 중이 아닙니다 ({active_state}).')
+
+    progress('클라우드센터 고가용성 클러스터의 호스트 인증을 확인합니다.')
+    result = json.loads(python3(pluginpath + '/python/pcs/main.py', 'auth', '--hosts', *host_names))
+    if result['code'] != 200:
+        return createReturn(code=500, val=result['val'])
+    return None
+
+
 def setupPcsCluster(args):
 
     success_bool = True
+    host_names = ' '.join(args.host_names).split()
+    if os_type == 'ablestack-hci':
+        if len(set(host_names[:3])) != 3:
+            return createReturn(code=500, val='클라우드센터 고가용성에 사용할 PCS 호스트 3대를 확인해 주세요.')
+        pcs_error = verifyPcsHosts(host_names[:3])
+        if pcs_error is not None:
+            return pcs_error
     progress('각 호스트에 클라우드센터 백업 예약을 등록합니다.')
 
     # psc 구성한 3대의 호스트 crontab에 ccvm 스냅샷 기능 추가
-    for host in args.host_names[0].split():
+    for host in host_names:
         progress('클라우드센터 백업 예약을 등록합니다: ' + host)
         check_err = 0
 
@@ -138,13 +170,13 @@ def setupPcsCluster(args):
     if disk_error is not None:
         return disk_error
 
-    host_names = args.host_names[0].split()
     # 클러스터 구성
     if os_type == "ablestack-hci":
         progress('클라우드센터 고가용성 클러스터를 설정합니다.')
-        result = json.loads(python3(pluginpath + '/python/pcs/main.py', 'config', '--cluster', 'cloudcenter_cluster', '--hosts', host_names[0], host_names[1], host_names[2] ))
+        result = json.loads(python3(pluginpath + '/python/pcs/main.py', 'config', '--preauthenticated',
+                                    '--cluster', 'cloudcenter_cluster', '--hosts', *host_names[:3]))
         if result['code'] not in [200]:
-            return createReturn(code=500, val='클라우드센터 고가용성 클러스터 설정에 실패했습니다.')
+            return createReturn(code=500, val=result.get('val') or '클라우드센터 고가용성 클러스터 설정에 실패했습니다.')
 
     # 리소스 생성
     progress('클라우드센터 가상머신을 고가용성 리소스에 등록합니다. 다음으로 VM의 실행 상태를 확인합니다.')

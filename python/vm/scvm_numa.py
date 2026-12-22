@@ -5,6 +5,7 @@ from itertools import groupby
 import logging
 from pathlib import Path
 import re
+import sys
 import xml.etree.ElementTree as ET
 
 
@@ -106,22 +107,37 @@ def write_domain(domain, path):
     ET.ElementTree(domain).write(path, encoding="utf-8")
 
 
-def configure_storage_numa(xml_path, args, sysfs=Path("/sys")):
-    if args.disk_type not in ("raid_passthrough", "disk_passthrough"):
-        return {}
-
-    # Preserve administrator-provided CPU and guest/host NUMA policies at deployment.
-    domain = read_domain(xml_path).getroot()
+def has_numa_policy(domain):
     vcpu = domain.find("vcpu")
-    if (domain.find("numatune") is not None or domain.find("cpu/numa") is not None
+    return (domain.find("numatune") is not None or domain.find("cpu/numa") is not None
             or (vcpu is not None and vcpu.get("cpuset") is not None)
             or domain.find("cputune/vcpupin") is not None
-            or domain.find("cputune/iothreadpin") is not None):
+            or domain.find("cputune/iothreadpin") is not None)
+
+
+def apply_default_hugepage_numa(domain, sysfs):
+    if (domain.find("memoryBacking/hugepages") is None
+            or not (sysfs / "devices/system/node/node0/hugepages").is_dir()):
+        return {}
+    ET.SubElement(ET.SubElement(domain, "numatune"), "memory", mode="strict", nodeset="0")
+    domain.find("vcpu").set("placement", "static")
+    return {"numa_nodes": "0"}
+
+
+def configure_storage_numa(xml_path, args, sysfs=Path("/sys")):
+    # Preserve administrator-provided CPU and guest/host NUMA policies at deployment.
+    domain = read_domain(xml_path).getroot()
+    if has_numa_policy(domain):
         return {"numa_warning": "SCVM XML에 기존 CPU 고정 또는 NUMA 정책이 있어 해당 설정을 유지했습니다."}
 
-    devices = (args.raid_passthrough_list if args.disk_type == "raid_passthrough"
-               else args.disk_passthrough_list)
-    placement = apply_storage_numa(domain, args.cpu, args.disk_type, devices, sysfs)
+    placement = {}
+    if args.disk_type in ("raid_passthrough", "disk_passthrough"):
+        devices = (args.raid_passthrough_list if args.disk_type == "raid_passthrough"
+                   else args.disk_passthrough_list)
+        placement = apply_storage_numa(domain, args.cpu, args.disk_type, devices, sysfs)
+
+    if not placement:
+        placement = apply_default_hugepage_numa(domain, sysfs)
     if "numa_nodes" in placement:
         write_domain(domain, xml_path)
     return placement
@@ -221,6 +237,8 @@ def resize_scvm_domain(domain, cpu, memory_gib, sysfs=Path("/sys")):
         placement = apply_storage_numa(domain, cpu, disk_type, devices, sysfs) if disk_type else {}
     except (OSError, ValueError) as error:
         placement = {"numa_warning": f"SCVM NUMA 위치를 다시 확인하지 못했습니다. {error}"}
+    if not placement and not has_numa_policy(domain):
+        placement = apply_default_hugepage_numa(domain, sysfs)
     if "numa_nodes" not in placement:
         cputune = domain.find("cputune")
         if cputune is not None:
@@ -232,20 +250,15 @@ def resize_scvm_domain(domain, cpu, memory_gib, sysfs=Path("/sys")):
             if previous_cpus:
                 for index in range(old_cpu, cpu):
                     ET.SubElement(cputune, "vcpupin", vcpu=str(index), cpuset=format_list(previous_cpus))
+        memory_policy = domain.find("numatune/memory")
+        if memory_policy is not None and memory_policy.get("mode") == "strict" and memory_policy.get("nodeset"):
+            placement["numa_nodes"] = memory_policy.get("nodeset")
     return placement
 
 
-def check_numa_hugepages(xml_path, sysfs=Path("/sys"), meminfo_path=Path("/proc/meminfo")):
-    domain = ET.parse(xml_path).getroot()
-    requirement = hugepage_requirement(domain, sysfs, meminfo_path, strict_only=True)
-    if requirement:
-        required, page_kib, nodeset, pools = requirement
-        check_capacity(required, page_kib, nodeset, pools, meminfo_path)
-
-
-def xml_kib(element):
-    unit = element.get("unit", "KiB").lower()
-    size = int(element.text)
+def xml_kib(value, unit):
+    unit = unit.lower()
+    size = int(value)
     if unit in ("b", "bytes"):
         return (size + 1023) // 1024
     for index, prefix in enumerate("kmgt"):
@@ -260,32 +273,39 @@ def meminfo_values(path):
     return dict(line.split(":", 1) for line in read_ascii(path).splitlines() if ":" in line)
 
 
-def hugepage_requirement(domain, sysfs, meminfo_path, strict_only=False):
+def hugepage_requirement(domain, sysfs, meminfo_path):
     policy = domain.find("numatune/memory")
     hugepages = domain.find("memoryBacking/hugepages")
     memory = domain.find("memory")
     nodeset = policy.get("nodeset") if policy is not None and policy.get("mode") == "strict" else None
-    if hugepages is None or memory is None or (strict_only and not nodeset):
+    if hugepages is None or memory is None:
         return None
-    if hugepages.findall("page") or domain.find("numatune/memnode") is not None:
+    pages = hugepages.findall("page")
+    if len(pages) > 1 or (pages and pages[0].get("nodeset")) or domain.find("numatune/memnode") is not None:
         return None
 
-    page_kib = int(meminfo_values(meminfo_path)["Hugepagesize"].split()[0])
-    memory_kib = xml_kib(memory)
+    default_page_kib = int(meminfo_values(meminfo_path)["Hugepagesize"].split()[0])
+    page_kib = xml_kib(pages[0].get("size"), pages[0].get("unit", "KiB")) if pages else default_page_kib
+    if page_kib <= 0:
+        raise ValueError("SCVM HugePage 크기를 확인해 주세요.")
+    memory_kib = xml_kib(memory.text, memory.get("unit", "KiB"))
     required = (memory_kib + page_kib - 1) // page_kib
     pool_name = f"hugepages-{page_kib}kB"
+    global_pool = sysfs / "kernel/mm/hugepages" / pool_name
     if nodeset:
         pools = [sysfs / "devices/system/node" / f"node{node}" / "hugepages" / pool_name
                  for node in sorted(parse_list(nodeset))]
     else:
-        pools = [sysfs / "kernel/mm/hugepages" / pool_name]
-    return required, page_kib, nodeset, pools
+        pools = [global_pool]
+    return required, page_kib, nodeset, pools, global_pool if page_kib != default_page_kib else None
 
 
-def free_hugepages(nodeset, pools, meminfo_path):
-    meminfo = meminfo_values(meminfo_path)
-    global_free = int(meminfo["HugePages_Free"])
-    unreserved = global_free - int(meminfo["HugePages_Rsvd"])
+def free_hugepages(nodeset, pools, meminfo_path, global_pool):
+    if global_pool is None:
+        meminfo = meminfo_values(meminfo_path)
+        unreserved = int(meminfo["HugePages_Free"]) - int(meminfo["HugePages_Rsvd"])
+    else:
+        unreserved = int(read_ascii(global_pool / "free_hugepages")) - int(read_ascii(global_pool / "resv_hugepages"))
     if not nodeset:
         return max(0, unreserved)
     local_free = 0
@@ -297,16 +317,6 @@ def free_hugepages(nodeset, pools, meminfo_path):
     return max(0, min(local_free, unreserved))
 
 
-def check_capacity(required, page_kib, nodeset, pools, meminfo_path):
-    available = free_hugepages(nodeset, pools, meminfo_path)
-    if available < required:
-        location = f"NUMA 노드 {nodeset}" if nodeset else "호스트"
-        raise ValueError(
-            f"SCVM {location}에서 {page_kib}KiB HugePage가 부족합니다. "
-            f"필요 {required}개, 사용 가능 {available}개."
-        )
-
-
 @contextmanager
 def reserve_scvm_hugepages(domain, sysfs=Path("/sys"), meminfo_path=Path("/proc/meminfo")):
     requirement = hugepage_requirement(domain, sysfs, meminfo_path)
@@ -314,11 +324,11 @@ def reserve_scvm_hugepages(domain, sysfs=Path("/sys"), meminfo_path=Path("/proc/
         yield {}
         return
 
-    required, page_kib, nodeset, pools = requirement
+    required, page_kib, nodeset, pools, global_pool = requirement
     changes = []
     try:
         for pool in pools:
-            missing = required - free_hugepages(nodeset, pools, meminfo_path)
+            missing = required - free_hugepages(nodeset, pools, meminfo_path, global_pool)
             if missing <= 0:
                 break
             path = pool / "nr_hugepages"
@@ -329,7 +339,13 @@ def reserve_scvm_hugepages(domain, sysfs=Path("/sys"), meminfo_path=Path("/proc/
             changes.append((pool, original, original + missing))
             path.write_text(str(original + missing), encoding="ascii")
 
-        check_capacity(required, page_kib, nodeset, pools, meminfo_path)
+        available = free_hugepages(nodeset, pools, meminfo_path, global_pool)
+        if available < required:
+            location = f"NUMA 노드 {nodeset}" if nodeset else "호스트"
+            raise ValueError(
+                f"SCVM {location}에서 {page_kib}KiB HugePage가 부족합니다. "
+                f"필요 {required}개, 사용 가능 {available}개."
+            )
         yield {"hugepage_size_kib": page_kib, "hugepages_required": required}
     except BaseException:
         # Roll back only pages this operation added and which are still free.
@@ -343,3 +359,12 @@ def reserve_scvm_hugepages(domain, sysfs=Path("/sys"), meminfo_path=Path("/proc/
             except (OSError, ValueError):
                 logging.warning("SCVM HugePage 복구 중 오류가 발생했습니다. %s", pool, exc_info=True)
         raise
+
+
+if __name__ == "__main__":
+    # The libvirt prepare hook also covers autostart after a reboot.
+    try:
+        with reserve_scvm_hugepages(parse_domain(sys.stdin.read())):
+            pass
+    except (OSError, ValueError, KeyError, ET.ParseError) as error:
+        sys.exit(f"SCVM HugePage 할당 실패: {error}")

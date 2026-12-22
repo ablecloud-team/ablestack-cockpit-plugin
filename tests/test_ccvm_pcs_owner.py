@@ -1,10 +1,13 @@
 """Deployment completion must find the one CCVM on any PCS candidate."""
 import ast
+import ipaddress
 import json
 from pathlib import Path
+import socket
 import subprocess
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -36,6 +39,30 @@ class CcvmOwnerTests(unittest.TestCase):
     def test_no_running_ccvm_is_not_reported_as_success(self):
         with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "shut off\n")):
             self.assertFalse(self.running(["cube1", "cube2", "cube3"]))
+
+
+class StoragePcsStatusTests(unittest.TestCase):
+    def test_without_ccvm_storage_status_uses_real_members_and_fencing(self):
+        script = REPO / "python/cloud_cluster_status/card-cloud-cluster-status.py"
+        tree = ast.parse(script.read_text())
+        functions = {"xml_flag", "node_display", "fencing_detail", "infrastructureDetail"}
+        namespace = {"json": json, "ET": ET, "ipaddress": ipaddress, "socket": socket, "subprocess": subprocess,
+                     "read_host_profile": dict, "service_states": dict,
+                     "createReturn": lambda **result: result}
+        exec(compile(ast.Module(body=[node for node in tree.body if isinstance(node, ast.FunctionDef)
+                                      and node.name in functions], type_ignores=[]), str(script), "exec"), namespace)
+        xml = """<crm_mon><summary><stack type="corosync" pacemakerd-state="running"/>
+            <current_dc name="cube1"/><cluster_options stonith-enabled="true"/></summary>
+            <nodes><node name="cube1" online="true"/><node name="cube2" online="true"/></nodes>
+            <resources><resource id="fence-cube1" resource_agent="stonith:fence_ipmilan" role="Started">
+            <node name="cube2"/></resource></resources></crm_mon>"""
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, xml)):
+            local = namespace["infrastructureDetail"]()["val"]
+            storage = namespace["infrastructureDetail"](storage_only=True)["val"]
+        self.assertEqual(local["health"], "warn")
+        self.assertEqual(storage["health"], "ok")
+        self.assertEqual(storage["online_nodes"], ["cube1", "cube2"])
+        self.assertEqual(storage["fencing"]["devices"][0]["running_nodes"], ["cube2"])
 
 
 if __name__ == "__main__":

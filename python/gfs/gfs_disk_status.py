@@ -15,6 +15,11 @@ from ablestack import *
 import os
 import sh
 import distro
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
+from gfs_devices import gfs_mount_capacities
 
 lsblk_cmd = sh.Command('/usr/bin/lsblk')
 lspci_cmd = sh.Command('/usr/sbin/lspci')
@@ -120,6 +125,24 @@ def filter_gfs2_mounted_devices(blockdevices, gfs2_mounts):
     - LVM 경로, 외부 스토리지 경로, 마운트 경로만 반환합니다.
     """
     filtered_devices = []
+
+    if os_type == 'ablestack-hci':
+        mounts = {os.path.realpath(device): folder for device, folder in gfs2_mounts}
+        for disk in blockdevices:
+            pending = [(disk, '')]
+            while pending:
+                entry, mpath = pending.pop()
+                if entry.get('type') == 'mpath':
+                    mpath = entry['path']
+                pending.extend((child, mpath) for child in entry.get('children') or [])
+                if entry.get('type') != 'lvm' or not entry.get('path'):
+                    continue
+                mount = mounts.get(os.path.realpath(entry['path']))
+                if mount:
+                    filtered_devices.append({'lvm': entry['path'], 'multipath': mpath or disk['path'],
+                                             'device': disk['path'], 'mountpoint': mount, 'size': entry['size'],
+                                             'disk_id': mpath or disk['path']})
+        return filtered_devices
 
     multipath_check = os.popen("multipath -l -v 1").read().strip()
 
@@ -251,6 +274,9 @@ def listDiskInterface(H=False, classify=None):
     filtered_devices = filter_gfs2_mounted_devices(bd, gfs2_mounts)
     # mountpoint 기준으로 그룹화
     grouped_devices = group_by_mountpoint(filtered_devices)
+    capacities = gfs_mount_capacities([disk['mountpoint'] for disk in grouped_devices])
+    for disk in grouped_devices:
+        disk.update(capacities.get(disk['mountpoint'], {}))
 
     # 결과 구성
     result = OrderedDict([

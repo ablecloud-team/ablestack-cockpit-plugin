@@ -20,8 +20,11 @@ def main():
     pcs = Pacemaker()
     args = parseArgs()
 
-    if (args.action) == 'config':
-        pcs.configCluster(args.cluster, args.hosts)
+    if args.action == 'auth':
+        error = pcs.authenticateHosts(*(args.hosts or []))
+        print(createReturn(code=500, val=error) if error else createReturn(code=200, val='PCS 호스트 인증 완료'))
+    elif (args.action) == 'config':
+        pcs.configCluster(args.cluster, *(args.hosts or []), preauthenticated=args.preauthenticated)
     elif (args.action) == 'create':
         pcs.createResource(args.resource, args.xml)
     elif (args.action) == 'enable':

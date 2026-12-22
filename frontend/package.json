@@ -17,7 +17,7 @@
     "test:cluster-profile-browser": "node tests/cluster-profile-browser-check.mjs",
     "test:disk-initialize-browser": "node tests/disk-initialize-browser-check.mjs",
     "test:deployment-progress-browser": "node tests/deployment-progress-browser-check.mjs",
-    "test:gfs-browser": "node tests/gfs-stripe-browser-check.mjs"
+    "test:gfs-browser": "node tests/gfs-install-browser-check.mjs"
   },
   "devDependencies": {
     "@types/react": "18.3.12",

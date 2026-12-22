@@ -18,11 +18,11 @@ import xml.etree.ElementTree as ET
 CONFIRMATION = '확인했습니다'
 DEVICE = re.compile(r'^/dev/[A-Za-z0-9._-]+$')
 LSBLK = ['lsblk', '--json', '--bytes', '--paths', '--output',
-         'NAME,KNAME,PATH,MAJ:MIN,TYPE,SIZE,MODEL,SERIAL,WWN,FSTYPE,MOUNTPOINTS,RO,RM']
+         'NAME,KNAME,PATH,MAJ:MIN,TYPE,SIZE,MODEL,SERIAL,WWN,FSTYPE,PTTYPE,MOUNTPOINTS,RO,RM']
 
 
-def run(argv, timeout=30):
-    result = subprocess.run(argv, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+def run(argv, timeout=30, input_data=None):
+    result = subprocess.run(argv, input=input_data, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             timeout=timeout, env=dict(os.environ, LC_ALL='C'))
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout or '명령 실행 실패').strip()[-1600:])
@@ -33,6 +33,12 @@ def nodes(device):
     yield device
     for child in device.get('children') or []:
         yield from nodes(child)
+
+
+def is_lvm_member(device):
+    return device.get('fstype') == 'LVM2_member' or any(
+        child.get('type') == 'lvm' for child in device.get('children') or []
+    )
 
 
 def real(path):
@@ -46,11 +52,12 @@ def device_stamp(path):
     return dict(device=info.st_rdev, inode=info.st_ino)
 
 
-def vm_disks():
+def vm_disks(include_inactive=False):
     if not shutil.which('virsh'):
         raise RuntimeError('가상머신의 디스크 사용 현황을 확인할 수 없습니다.')
     sources = set()
-    for name in run(['virsh', '-c', 'qemu:///system', 'list', '--state-running', '--name']).splitlines():
+    state = '--all' if include_inactive else '--state-running'
+    for name in run(['virsh', '-c', 'qemu:///system', 'list', state, '--name']).splitlines():
         if name.strip():
             document = ET.fromstring(run(['virsh', '-c', 'qemu:///system', 'dumpxml', '--domain', name.strip()]))
             for source in document.findall('./devices/disk//source'):
@@ -68,6 +75,7 @@ def inventory():
         busy, vm_error = set(), '가상머신의 디스크 사용 현황을 확인할 수 없습니다.'
     tools_ready = bool(shutil.which('ceph-volume') and shutil.which('udevadm')
                        and (shutil.which('partprobe') or shutil.which('blockdev')))
+    partition_tool_ready = bool(shutil.which('parted') or shutil.which('fdisk'))
     result, seen = [], set()
     for device in raw:
         if device.get('type') != 'disk':
@@ -92,6 +100,8 @@ def inventory():
             reason = vm_error
         elif not tools_ready:
             reason = '초기화 도구(ceph-volume, udevadm, partprobe/blockdev)가 필요합니다.'
+        elif not partition_tool_ready and any(node.get('type') == 'part' for node in family):
+            reason = '파티션을 삭제하려면 parted 또는 fdisk가 필요합니다.'
         try:
             stamp = device_stamp(path)
         except (OSError, ValueError):
@@ -102,7 +112,7 @@ def inventory():
         size = int(device.get('size') or 0)
         size_label = '{:.1f} GiB'.format(size / 1024 ** 3)
         model = ' '.join(str(device.get('model') or '').split())
-        has_configuration = len(family) > 1 or any(node.get('fstype') for node in family)
+        has_configuration = len(family) > 1 or device.get('pttype') or any(node.get('fstype') for node in family)
         result.append(dict(path=path, identity=fingerprint, size_bytes=size,
                            label=' · '.join(filter(None, [path, size_label, model])),
                            can_initialize=not reason, reason=reason,
@@ -140,16 +150,70 @@ def validate_targets(request, current):
 
 def validate_volume_groups(selected):
     # A zap must not remove a volume group containing an unselected physical disk.
-    if not any(node.get('fstype') == 'LVM2_member' for row in selected for node in row['_nodes']):
-        return
+    members = {real(node.get('path') or node.get('name', '')) for row in selected for node in row['_nodes']
+               if node.get('type') in ('disk', 'part') and is_lvm_member(node)}
+    if not members:
+        return {}
     allowed = {real(node.get('path') or node.get('name', '')) for row in selected for node in row['_nodes']}
     report = json.loads(run(['pvs', '--readonly', '--reportformat', 'json', '-o', 'pv_name,vg_name']))
-    volumes = [pv for section in report.get('report', []) for pv in section.get('pv', [])]
-    if not volumes:
+    volumes = [(real(pv['pv_name'].strip()), pv.get('vg_name', '').strip())
+               for section in report.get('report', []) for pv in section.get('pv', [])]
+    selected_volumes = {path: group for path, group in volumes if path in allowed}
+    if not members.issubset(selected_volumes):
         raise ValueError('LVM 볼륨그룹의 디스크 구성을 확인할 수 없습니다.')
-    groups = {pv.get('vg_name', '').strip() for pv in volumes if real(pv['pv_name'].strip()) in allowed}
-    if any(pv.get('vg_name', '').strip() in groups - {''} and real(pv['pv_name'].strip()) not in allowed for pv in volumes):
+    groups = set(selected_volumes.values()) - {''}
+    if any(group in groups and path not in allowed for path, group in volumes):
         raise ValueError('선택하지 않은 디스크와 LVM 볼륨그룹을 공유합니다. 같은 볼륨그룹의 디스크를 모두 확인하세요.')
+    return selected_volumes
+
+
+def refresh_partitions(path):
+    # Re-read the partition table before consuming lsblk and udev metadata.
+    run(['partprobe', path] if shutil.which('partprobe') else ['blockdev', '--rereadpt', path])
+    run(['udevadm', 'trigger', '--action=change', '/sys/class/block/' + Path(path).name])
+    run(['udevadm', 'settle', '--timeout=30'], timeout=40)
+
+
+def reset_partition_table(path):
+    # Start with an empty table. The final whole-disk zap removes the label itself.
+    if shutil.which('parted'):
+        run(['parted', '--script', path, 'mklabel', 'gpt'])
+    elif shutil.which('fdisk'):
+        run(['fdisk', path], input_data='g\nw\n')
+    else:
+        raise RuntimeError('파티션을 삭제하려면 parted 또는 fdisk가 필요합니다.')
+
+
+def revalidate_disk(request, path):
+    selected = validate_targets(request, inventory())
+    volumes = validate_volume_groups(selected)
+    return next(row for row in selected if row['path'] == path), volumes
+
+
+def clear_partitions(request, row, volumes):
+    path = row['path']
+    # Remove LVM metadata while its partitions are accessible. Every PV in these VGs was checked above.
+    partition_paths = [node.get('path') or node.get('name', '') for node in row['_nodes'] if node.get('type') == 'part']
+    lvm_partitions = [partition for partition in partition_paths if real(partition) in volumes]
+    for partition in lvm_partitions:
+        if not DEVICE.fullmatch(partition) or real(partition) != partition:
+            raise ValueError('LVM 파티션의 블록 장치 경로를 확인할 수 없습니다.')
+        device_stamp(partition)
+    groups = dict.fromkeys(volumes[partition] for partition in lvm_partitions if volumes[partition])
+    for group in groups:
+        run(['vgremove', '--yes', '--', group], timeout=900)
+    for partition in lvm_partitions:
+        run(['pvremove', '--yes', '--', partition], timeout=900)
+        run(['udevadm', 'trigger', '--action=change', '/sys/class/block/' + Path(partition).name])
+    if lvm_partitions:
+        run(['udevadm', 'settle', '--timeout=30'], timeout=40)
+        revalidate_disk(request, path)
+
+    reset_partition_table(path)
+    refresh_partitions(path)
+    row, _ = revalidate_disk(request, path)
+    if len(row['_nodes']) != 1:
+        raise RuntimeError('파티션 테이블 초기화 후에도 하위 장치가 남아 있습니다.')
 
 
 def initialize(request):
@@ -161,19 +225,20 @@ def initialize(request):
         path = expected['path']
         started, erased = False, False
         try:
-            fresh = validate_targets(request, inventory())
-            validate_volume_groups(fresh)
-            row = next(value for value in fresh if value['path'] == path)
+            row, volumes = revalidate_disk(request, path)
             started = True
+            if any(node.get('type') == 'part' for node in row['_nodes']):
+                try:
+                    clear_partitions(request, row, volumes)
+                except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+                    raise RuntimeError('파티션 정리에 실패했습니다: ' + str(error)) from error
             run(['ceph-volume', 'lvm', 'zap', '--destroy', path], timeout=900)
             erased = True
-            # Invalidate the kernel partition table and udev's filesystem metadata.
-            run(['partprobe', path] if shutil.which('partprobe') else ['blockdev', '--rereadpt', path])
-            run(['udevadm', 'trigger', '--action=change', '/sys/class/block/' + Path(path).name])
-            run(['udevadm', 'settle', '--timeout=30'], timeout=40)
+            refresh_partitions(path)
             current = next((value for value in inventory() if value['path'] == path), None)
             if (current is None or current['identity'] != row['identity'] or len(current['_nodes']) != 1
-                    or current['_nodes'][0].get('fstype') or not current['can_initialize']):
+                    or current['_nodes'][0].get('fstype') or current['_nodes'][0].get('pttype')
+                    or not current['can_initialize']):
                 raise RuntimeError('초기화 후 파티션·파일시스템·장치 사용 상태가 해제되지 않았습니다. 사용 중인 프로세스를 확인하세요.')
             results.append(dict(path=path, status='completed', message='초기화 및 디스크 상태 재조회 완료'))
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:

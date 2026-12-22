@@ -33,6 +33,17 @@ import {
     type VersionInfo,
 } from "../services/api/version.ts";
 
+const JOB_LABELS: Record<string, string> = {
+    starting: "시작 중",
+    running: "진행 중",
+    waiting_network: "네트워크 복구 대기",
+    reboot_required: "재부팅 대기",
+    rebooted: "재부팅 확인",
+    completed: "완료",
+    failed: "실패",
+    interrupted: "중단",
+};
+
 interface AblestackUpdateModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -123,6 +134,7 @@ export default function AblestackUpdateModal({
     const [message, setMessage] = React.useState("");
     const [logText, setLogText] = React.useState("");
     const [logFile, setLogFile] = React.useState("");
+    const [job, setJob] = React.useState<Awaited<ReturnType<typeof fetchVersionUpdateLog>>["job"]>();
     const [logError, setLogError] = React.useState("");
     const [moldUsername, setMoldUsername] = React.useState("admin");
     const [moldPassword, setMoldPassword] = React.useState("");
@@ -144,6 +156,7 @@ export default function AblestackUpdateModal({
         if (!isOpen) return;
         let disposed = false;
         let pending = false;
+        setJob(undefined);
         setLogText("");
         setLogFile("");
         setLogError("");
@@ -153,6 +166,7 @@ export default function AblestackUpdateModal({
             try {
                 const result = await fetchVersionUpdateLog(updateType);
                 if (!disposed) {
+                    setJob(result.job);
                     setLogText(result.text);
                     setLogFile(result.logFile);
                     setLogError("");
@@ -202,6 +216,9 @@ export default function AblestackUpdateModal({
 
     const closeModal = () => {
         if (submitState === "checking" || submitState === "running") return;
+        if (job && !["starting", "running", "waiting_network"].includes(job.state)) {
+            sessionStorage.setItem("ablestack-os-update-seen", `${job.id}:${job.state}`);
+        }
         setMoldPassword("");
         onClose();
     };
@@ -283,7 +300,8 @@ export default function AblestackUpdateModal({
     const currentOsVersion = updateInfo?.currentOsVersion || versionInfo.osVersion;
     const currentMoldVersion = updateInfo?.currentMoldVersion || versionInfo.moldVersion;
     const canCheck = mountPath.trim() !== "" && submitState !== "checking" && submitState !== "running";
-    const canExecute = Boolean(updateInfo) && confirmed && submitState !== "running" && submitState !== "checking"
+    const jobActive = job && ["starting", "running", "waiting_network"].includes(job.state);
+    const canExecute = !jobActive && Boolean(updateInfo) && confirmed && submitState !== "running" && submitState !== "checking"
         && !unsupportedMaintenance
         && (!requiresCredentials || Boolean(moldUsername.trim() && moldPassword));
     const isBusy = submitState === "checking" || submitState === "running";
@@ -490,6 +508,13 @@ export default function AblestackUpdateModal({
                     )}
                     <section className="ct-ablestack-update-modal__log" aria-label="업데이트 로그">
                         <strong>업데이트 로그</strong>
+                        {job && (
+                            <div role="status">
+                                <strong>{JOB_LABELS[job.state] || job.state}</strong>
+                                <div>작업 ID {job.id}</div>
+                                <div>{job.stage}{job.detail && ` · ${job.detail}`}</div>
+                            </div>
+                        )}
                         <small>{logFile} · 5초마다 갱신</small>
                         {logError && <p role="status">{logError}</p>}
                         <pre tabIndex={0}>{logText || "아직 기록된 업데이트 로그가 없습니다."}</pre>

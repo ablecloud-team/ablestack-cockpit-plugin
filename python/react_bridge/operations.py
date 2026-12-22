@@ -11,6 +11,7 @@ import socket
 import tempfile
 import zipfile
 from urllib.parse import parse_qs, urlsplit
+from cloud_center import cloud_center, configure_cloud_center, require_local_center
 from progress import report_scvm_placement, run, tool_label
 
 PATHS = {
@@ -19,9 +20,9 @@ PATHS = {
     'ccvm/bootstrap', 'ccvm/secondary/resize', 'ccvm/service/control', 'ccvm/snap', 'db/dump',
     'cloudinit/ccvm/generate', 'license/apply', 'pcs/control', 'gluecluster/update',
     'gluecluster/config', 'gluecluster/url', 'gfs/manage', 'clvm/manage', 'hba/manage',
-    'multipath/sync', 'auto-shutdown', 'ccvm/monitoring/config', 'version/update',
+    'multipath/sync', 'auto-shutdown', 'ccvm/monitoring/config', 'monitoring/shared', 'version/update',
     'security/patch', 'security/evidence', 'security/evidence/download', 'url',
-    'deploy/jobs', 'deploy/run', 'hosts/remove', 'system/config', 'cluster/registration',
+    'deploy/jobs', 'deploy/run', 'hosts/remove', 'system/config', 'cluster/registration', 'cloud-center/config',
     'local/manage', 'rbd/manage', 'glue/config/update', '_tasks', 'backup/manage',
     'powerflex/status', 'powerflex/manage', 'glue/catalog', 'glue/service', 'system/context',
 }
@@ -51,8 +52,6 @@ def should_queue(request):
         body = request.get('body', {})
         return operation(body['service'], body.get('action', 'list'))['method'] != 'GET'
     action = (request.get('body') or {}).get('action', '')
-    if path == 'gfs/manage' and action in ('get-gfs-settings', 'set-gfs-settings'):
-        return False
     # The updater detaches itself. Never persist its credential-bearing request in request.json.
     if path == 'version/update':
         return False
@@ -107,6 +106,17 @@ def flag(a, section, key, value='true', all_hosts=False):
                       target=target, timeout=3600))
         return {'code': 200}
     return run(a, '클러스터 호스트의 구성 상태 저장' if all_hosts else '현재 호스트의 구성 상태 저장', update)
+
+
+def configure_local_storage(a, disks):
+    if not isinstance(disks, list) or not disks:
+        raise ValueError('구성할 로컬 스토리지 디스크를 선택해 주세요.')
+    paths = list(map(atom, disks))
+    if not all(path.startswith('/dev/') and ',' not in path for path in paths):
+        raise ValueError('로컬 스토리지 디스크 경로를 확인해 주세요.')
+    result = checked(a, 'local/local_manage.py', ['--create-local-disk', '--disks', ','.join(paths)])
+    flag(a, 'bootstrap', 'local_configure')
+    return result
 
 
 def authorize_ssh_key(root, public_key):
@@ -212,6 +222,7 @@ def download(a, body):
 def dispatch(a, request, reporter=None):
     if request.get('path', '').startswith('/api/v1/mold/'):
         from mold import handle
+        require_local_center(a)
         return handle(a, request, reporter)
     path, query = split_request(request)
     body = request.get('body') or {}
@@ -224,6 +235,8 @@ def dispatch(a, request, reporter=None):
            'system/context', 'glue/catalog'} or
            path.startswith(('_tasks/', 'hosts/remove/jobs/')) or request['path'] == '/api/v1/version'):
         raise ValueError('이 작업에는 실행 요청이 필요합니다.')
+    if path.startswith('ccvm/') or path in {'cloudinit/ccvm/generate', 'db/dump', 'backup/manage', 'pcs/control'}:
+        require_local_center(a)
     if path == '_tasks':
         from tasks import list_tasks
         return {'code': 200, 'jobs': list_tasks()}
@@ -275,8 +288,16 @@ def dispatch(a, request, reporter=None):
         return result
     if path == 'disk':
         source = query.get('action', ['list'])[0]
+        if source == 'external-gfs':
+            from hci_gfs import LUN_TOOL, members
+            members(a)
+            return checked(a, LUN_TOOL, ['inventory'], timeout=90)
         return a.tool('disk/disk_action.py', [{'gfs': 'gfs-list', 'detail': 'gfs-list', 'rbd': 'hci-shared-file-list'}.get(source, 'list')])
     if path == 'disk/initialize':
+        scope = choice(query.get('scope', [body.get('scope', 'local')])[0], ('local', 'gfs'))
+        if scope == 'gfs':
+            import gfs_initialize
+            return gfs_initialize.inventory(a) if method == 'GET' else gfs_initialize.initialize(a, body)
         if method == 'GET':
             return a.success(a.tool('disk/disk_initialize.py', ['list']))
         return a.success(a.tool('disk/disk_initialize.py', ['initialize'],
@@ -304,7 +325,11 @@ def dispatch(a, request, reporter=None):
         if action == 'gfs-configure':
             return flag(a, 'bootstrap', 'gfs_configure', all_hosts=True)
         raise ValueError('지원하지 않는 설정 변경입니다.')
+    if path == 'cloud-center/config':
+        return configure_cloud_center(a, body)
     if path == 'scvm/lifecycle':
+        if action == 'restore' and a.props().get('deployment_identity', {}).get('scvm_redeploy') is True:
+            raise ValueError('전체 SCVM을 새로 배포하는 중입니다. 미등록 호스트에는 새 VM을 배포해 주세요.')
         args = [choice(action, ('start', 'stop', 'delete', 'resource', 'restore'))]
         if action == 'resource':
             args += ['--cpu', number(body['cpu']), '--memory', number(body['memory'])]
@@ -372,12 +397,32 @@ def dispatch(a, request, reporter=None):
             args += ['--target', atom(body['target'])]
         return checked(a, 'pcs/main.py', args, target=a.pcs_target())
     if path == 'gluecluster/update':
-        return checked(a, 'scc_status/scc_status_update.py', [choice(action, ('set_noout', 'unset_noout'))])
+        from storage_maintenance import set_ui_maintenance
+        action = choice(action, ('set_noout', 'unset_noout'))
+        result = checked(a, 'scc_status/scc_status_update.py', [action])
+        if action == 'unset_noout' or body.get('source') == 'manual':
+            set_ui_maintenance(a, action == 'set_noout')
+        return result
     if path in ('gluecluster/config', 'glue/config/update'):
         return checked(a, 'glue/update_glue_config.py', ['update'], target='scvm')
     if path in ('url', 'gluecluster/url'):
-        option = query.get('option', ['storageCenter' if path.startswith('glue') else 'cloudCenter'])[0]
-        result = checked(a, 'url/create_address.py', [choice(option, ('storageCenter', 'cloudCenter', 'wallCenter', 'cloudCenterVm', 'storageCenterVm'))])
+        option = choice(query.get('option', ['storageCenter' if path.startswith('glue') else 'cloudCenter'])[0],
+                        ('storageCenter', 'cloudCenter', 'wallCenter', 'cloudCenterVm', 'storageCenterVm'))
+        if option in ('cloudCenter', 'cloudCenterVm', 'wallCenter'):
+            center = cloud_center(a.props(), a.cluster().get('type'))
+            if center['mode'] == 'external':
+                if option == 'cloudCenterVm':
+                    raise ValueError('연결한 클라우드센터는 운영 클러스터에서 관리합니다.')
+                address = center['url']
+                if not address:
+                    raise ValueError('기존 클라우드센터의 HTTPS 주소를 설정해 주세요.')
+                if option == 'wallCenter':
+                    host = urlsplit(address).hostname
+                    if ':' in host:
+                        host = f'[{host}]'
+                    address = f"https://{host}:18081{center.get('wall_dashboard_path', '')}"
+                return {'code': 200, 'val': {option: address}}
+        result = checked(a, 'url/create_address.py', [option])
         value = result.get('val')
         if isinstance(value, str):
             return {'code': 200, 'val': {option: value}}
@@ -385,9 +430,9 @@ def dispatch(a, request, reporter=None):
     if path in ('clvm/manage', 'hba/manage', 'gfs/manage'):
         return storage_action(a, path, body)
     if path == 'local/manage':
-        return checked(a, 'local/local_manage.py',
-                       ['--' + choice(action, ('create-local-disk', 'local-disk-status', 'reset'))] +
-                       (['--disks', ','.join(map(atom, body['disks']))] if body.get('disks') else []))
+        if action == 'create-local-disk':
+            return configure_local_storage(a, body.get('disks'))
+        return checked(a, 'local/local_manage.py', ['--' + choice(action, ('local-disk-status', 'reset'))])
     if path == 'rbd/manage':
         args = ['--' + choice(action, ('create-rbd-image', 'delete-rbd-image')), '--list-ip', host_list(a)]
         for key in ('size', 'image_name'):
@@ -395,9 +440,15 @@ def dispatch(a, request, reporter=None):
                 args += ['--' + key.replace('_', '-'), atom(body[key])]
         return checked(a, 'rbd/rbd_manage.py', args)
     if path == 'multipath/sync':
-        run(a, '외부 스토리지 연결 정보 동기화' if action == 'sync' else '외부 스토리지 디스크 재검색',
-            lambda: a.command(['bash', str(a.ROOT / 'shell/host/multipath_sync.sh'),
-                               choice(action, ('sync', 'rescan'))], timeout=900))
+        mode = choice(action, ('sync', 'rescan'))
+        if body.get('hci_gfs') is True:
+            from hci_gfs import LUN_TOOL, members
+            for host in members(a):
+                run(a, f'{host} 외부 스토리지 디스크 검색',
+                    lambda: checked(a, LUN_TOOL, [mode], target=host, timeout=90))
+        else:
+            run(a, '외부 스토리지 연결 정보 동기화' if action == 'sync' else '외부 스토리지 디스크 재검색',
+                lambda: a.command(['bash', str(a.ROOT / 'shell/host/multipath_sync.sh'), mode], timeout=900))
         return {'code': 200, 'action': action, 'message': '외부 스토리지 작업이 완료되었습니다.', 'results': []}
     if path == 'auto-shutdown':
         return checked(a, 'host/auto-shutdown.py', [choice(action, ('check_mount', 'stop_scvms', 'shutdown_hosts'))])
@@ -406,10 +457,15 @@ def dispatch(a, request, reporter=None):
     if path == 'ccvm/monitoring/config':
         from workflows import monitoring
         return monitoring(a, body)
+    if path == 'monitoring/shared':
+        from shared_wall import shared_registration
+        return shared_registration(a, body)
     if path == 'version/update':
         update_type = choice(body.get('update_type', 'all'), ('all', 'mold', 'packages', 'tools'))
         args = [choice(action, ('info', 'run', 'log')), '--mount-path',
                 atom(body.get('mount_path', '/') if action == 'log' else body['mount_path']), '--update-type', update_type]
+        if action == 'log' and body.get('job_id'):
+            args += ['--job-id', atom(body['job_id'])]
         if action == 'run' and update_type != 'tools':
             no_maintenance = body.get('no_maintenance', False)
             if type(no_maintenance) is not bool:
@@ -489,15 +545,28 @@ def dispatch(a, request, reporter=None):
 
 def storage_action(a, path, body):
     action = body.get('action', 'list-hba-wwn' if path == 'hba/manage' else '')
-    if path == 'gfs/manage' and action in ('get-gfs-settings', 'set-gfs-settings'):
-        args = ['--' + action]
-        if action == 'set-gfs-settings':
-            args += ['--stripe-size-kib', choice(str(body.get('stripe_size_kib')), ('64', '128', '256', '512'))]
-        return checked(a, 'gfs/gfs_manage.py', args)
+    if path == 'gfs/manage' and action == 'add-hci-gfs':
+        from hci_gfs import add
+        return run(a, 'HCI 외부 GFS2 스토리지 추가', lambda: add(a, body))
     gfs_actions = {'init-pcs-cluster', 'create-gfs', 'configure-stonith', 'check-ipmi', 'set-alert',
                    'check-host', 'check-stonith', 'remove-host', 'create-ccvm-cluster'}
     clvm_actions = {'list-hba-wwn', 'list-clvm', 'create-clvm', 'delete-clvm', 'delete-gfs', 'extend', 'add-extend', 'rescan', 'scan', 'list-gfs'}
     choice(action, gfs_actions | clvm_actions)
+    if action == 'create-ccvm-cluster':
+        require_local_center(a)
+    if action in ('init-pcs-cluster', 'configure-stonith', 'create-gfs'):
+        profile = a.cluster()
+        if profile.get('type') == 'ablestack-vm':
+            import gfs_cluster
+            nodes = gfs_cluster.nodes_for(profile)
+            if action == 'init-pcs-cluster':
+                return run(a, 'Pacemaker 클러스터 시작 및 호스트 상태 확인',
+                           lambda: gfs_cluster.prepare(a, nodes))
+            if action == 'configure-stonith':
+                return run(a, '호스트별 IPMI 펜싱 구성 및 확인',
+                           lambda: gfs_cluster.configure_fencing(a, nodes, body.get('stonith', [])))
+            run(a, 'GFS2 생성 전 펜싱 및 잠금 상태 확인',
+                lambda: gfs_cluster.wait_for_storage(a, nodes, gfs_cluster.cib(a), check_locking=True))
     module = 'gfs/gfs_manage.py' if action in gfs_actions else 'clvm/disk_manage.py'
     args = ['--' + action]
     if action in ('configure-stonith', 'check-ipmi'):
@@ -532,6 +601,4 @@ def storage_action(a, path, body):
         args += ['--list-ip', host_list(a)]
         if action == 'create-gfs':
             args += ['--journal-nums', str(len(hosts(a)) + 1)]
-            if body.get('stripe_size_kib') is not None:
-                args += ['--stripe-size-kib', choice(str(body['stripe_size_kib']), ('64', '128', '256', '512'))]
     return checked(a, module, args)

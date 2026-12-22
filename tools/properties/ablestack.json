@@ -9,6 +9,12 @@
     "monitoring": {
         "wall": "false"
     },
+    "cloud_center": {
+        "mode": "local",
+        "url": "",
+        "name": "",
+        "registered": false
+    },
     "license": {
         "status": "false",
         "type": ""
@@ -18,6 +24,7 @@
     },
     "ui": {
         "scvm_lun_passthrough": false,
+        "vm_storage_single_path": false,
         "cluster_type_powerflex": false,
         "cluster_type_hci_filesystem": false
     },
@@ -25,8 +32,6 @@
         "journal_size_mb": 512,
         "journal_size_mb_description": "Journal size in MB; set to a power of two from 8MB to 1024MB (for example, 128MB, 256MB, or 512MB).",
         "resource_group_size_mb": 1024,
-        "resource_group_size_mb_description": "Resource group size in MB; set from 32MB to 2048MB.",
-        "stripe_size_kib": 128,
-        "stripe_size_kib_description": "LVM stripe size in KiB; choose 64, 128, 256 or 512. Default: 128 KiB."
+        "resource_group_size_mb_description": "Resource group size in MB; set from 32MB to 2048MB."
     }
 }

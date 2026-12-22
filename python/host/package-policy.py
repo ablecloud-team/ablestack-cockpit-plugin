@@ -8,8 +8,10 @@ import subprocess
 import sys
 
 ROLES = ('host', 'scvm', 'ccvm')
-HOST_PACKAGES = ('cloudstack-common', 'cloudstack-agent')
-CCVM_PACKAGES = ('cloudstack-common', 'cloudstack-management', 'cloudstack-usage', 'cloudstack-ui')
+MOLD_PREFIXES = ('mold-', 'cloudstack-')
+HOST_PACKAGES = tuple(prefix + component for prefix in MOLD_PREFIXES for component in ('common', 'agent'))
+CCVM_PACKAGES = tuple(prefix + component for prefix in MOLD_PREFIXES
+                      for component in ('common', 'management', 'usage', 'ui'))
 NAME = re.compile(r'^[A-Za-z0-9_+.-]+$')
 
 
@@ -72,7 +74,7 @@ def resolve(config, records):
                 raise PolicyError('{}은 여러 아키텍처가 있습니다. 이름.아키텍처로 지정하세요.'.format(spec))
             row = matches[0]
             allowed = HOST_PACKAGES if role == 'host' else CCVM_PACKAGES if role == 'ccvm' else ()
-            if row['name'].startswith('cloudstack') and row['name'] not in allowed:
+            if row['name'].startswith(MOLD_PREFIXES) and row['name'] not in allowed:
                 raise PolicyError('{}에는 {} 패키지를 설치할 수 없습니다.'.format(role, row['name']))
             key = (row['name'], row['arch'])
             if key in seen:
@@ -85,7 +87,7 @@ def resolve(config, records):
 
 def scoped(plan, role, scope):
     return [row for row in plan[role] if scope == 'all'
-            or (scope == 'mold') == row['name'].startswith('cloudstack')]
+            or (scope == 'mold') == row['name'].startswith(MOLD_PREFIXES)]
 
 
 def main():

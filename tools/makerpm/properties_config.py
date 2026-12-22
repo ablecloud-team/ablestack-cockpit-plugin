@@ -153,6 +153,10 @@ def merge(properties, defaults, state):
         else:
             value = new_defaults
             metadata = dict(mode=0o644, uid=os.geteuid(), gid=os.getegid())
+        if relative == Path('ablestack.json') and isinstance(value, dict) and isinstance(value.get('gfs'), dict):
+            for key in ('stripe_size_kib', 'stripe_size_kib_description',
+                        'max_filesystem_size_tb', 'max_filesystem_size_tb_description'):
+                value['gfs'].pop(key, None)
         plan.append((target, value, metadata))
     if not plan:
         raise ConfigError('Packaged property defaults are missing; merge state retained.')

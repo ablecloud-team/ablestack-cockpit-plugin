@@ -1,12 +1,8 @@
 import { requestCubeApi } from "./client.ts";
 
-export const GFS_STRIPE_SIZES_KIB = [64, 128, 256, 512] as const;
-export type GfsStripeSizeKib = typeof GFS_STRIPE_SIZES_KIB[number];
-
 export type GfsManageAction =
-  | "get-gfs-settings"
-  | "set-gfs-settings"
   | "init-pcs-cluster"
+  | "add-hci-gfs"
   | "create-gfs"
   | "configure-stonith"
   | "check-ipmi"
@@ -127,7 +123,8 @@ function resultMessage(result: GfsManageResult, fallback: string): string {
 async function runGfsManage(
     action: GfsManageAction,
     body: Record<string, unknown>,
-    fallbackMessage: string
+    fallbackMessage: string,
+    maxTimeSeconds = 900
 ): Promise<GfsManageResult> {
     const parsed = await requestCubeApi<GfsManageResponse>(
         "/api/v1/cube/gfs/manage",
@@ -137,7 +134,7 @@ async function runGfsManage(
                 action,
                 ...body,
             },
-            maxTimeSeconds: 900,
+            maxTimeSeconds,
         }
     );
     const result = normalizeResponse(parsed);
@@ -165,6 +162,10 @@ export function initGfsPcsCluster(disks: string[]): Promise<GfsManageResult> {
     );
 }
 
+export function addHciGfsStorage(disks: string[], stonith: GfsManageStonithDevice[]): Promise<GfsManageResult> {
+    return runGfsManage("add-hci-gfs", { disks, stonith }, "외부 GFS2 스토리지 추가에 실패했습니다.", 1800);
+}
+
 export function configureGfsStonith(stonith: GfsManageStonithDevice[]): Promise<GfsManageResult> {
     return runGfsManage(
         "configure-stonith",
@@ -173,28 +174,11 @@ export function configureGfsStonith(stonith: GfsManageStonithDevice[]): Promise<
     );
 }
 
-function stripeSizeFromResult(result: GfsManageResult): GfsStripeSizeKib {
-    const value = isRecord(result.val) ? Number(result.val.stripe_size_kib) : NaN;
-    if (!GFS_STRIPE_SIZES_KIB.some((size) => size === value)) {
-        throw new Error("GFS Stripe 크기 설정을 확인할 수 없습니다.");
-    }
-    return value as GfsStripeSizeKib;
-}
-
-export async function fetchGfsStripeSize(): Promise<GfsStripeSizeKib> {
-    return stripeSizeFromResult(await runGfsManage("get-gfs-settings", {}, "GFS Stripe 설정을 불러오지 못했습니다."));
-}
-
-export async function saveGfsStripeSize(stripeSizeKib: GfsStripeSizeKib): Promise<GfsStripeSizeKib> {
-    return stripeSizeFromResult(await runGfsManage("set-gfs-settings", { stripe_size_kib: stripeSizeKib }, "GFS Stripe 설정 저장에 실패했습니다."));
-}
-
-export function createGfsStorage(disks: string[], stripeSizeKib: GfsStripeSizeKib = 128): Promise<GfsManageResult> {
+export function createGfsStorage(disks: string[]): Promise<GfsManageResult> {
     return runGfsManage(
         "create-gfs",
         {
             disks,
-            stripe_size_kib: stripeSizeKib,
             cluster_name: "cloudcenter_cluster",
             vg_name: "vg_glue",
             lv_name: "lv_glue",

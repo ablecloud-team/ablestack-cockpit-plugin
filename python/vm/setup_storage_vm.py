@@ -20,8 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
 from deployment_progress import copy_image, progress
 
 from ablestack import *
-from sh import python3
-from scvm_numa import check_numa_hugepages
+from scvm_numa import read_domain, reserve_scvm_hugepages
 from scvm_recovery import SCVM_IMAGE
 
 def createArgumentParser():
@@ -65,18 +64,22 @@ json_data = openClusterJson()
 os_type = json_data["clusterConfig"]["type"]
 
 def setupStorageVm(args):
-
-    success_bool = True
     xml_path = Path(pluginpath) / "tools/vmconfig/scvm/scvm.xml"
     missing_only = getattr(args, 'missing_only', False)
     try:
         if missing_only:
             require_missing_scvm()
-        check_numa_hugepages(xml_path)
+        domain = read_domain(xml_path).getroot()
+        with reserve_scvm_hugepages(domain) as pages:
+            if pages:
+                progress(f"SCVM {pages['hugepage_size_kib']}KiB HugePage {pages['hugepages_required']}개를 확보했습니다.")
+            deploy_storage_vm(xml_path, missing_only)
     except (OSError, ValueError, KeyError, RuntimeError, ParseError) as error:
-        return createReturn(code=500, val=f"SCVM 배포 조건을 확인하지 못했습니다. {error}")
+        return createReturn(code=500, val=f"SCVM 배포 실패. {error}")
+    return createReturn(code=200, val="storage center setup success")
 
-    # 스토리지 가상머신용 qcow2 이미지 생성
+
+def deploy_storage_vm(xml_path, missing_only):
     source = ('/var/lib/libvirt/images/powerflex-scvm-template.qcow2' if os_type == 'powerflex' else
               '/var/lib/libvirt/images/ablestack-template-back.qcow2')
     try:
@@ -86,34 +89,20 @@ def setupStorageVm(args):
             progress(f"이전 SCVM 시스템 디스크를 보존했습니다. {backup}")
         copy_image(source, SCVM_IMAGE, 'SCVM 이미지 로컬 디스크 복사')
     except (OSError, RuntimeError, ValueError) as error:
-        return createReturn(code=500, val='SCVM 이미지 복사 실패: ' + str(error))
+        raise RuntimeError(f"SCVM 이미지 복사 실패: {error}") from error
     progress('SCVM 이미지 복사가 완료되었습니다. 파일 권한 설정과 가상머신 등록 및 시작을 진행합니다.')
-    # scvm.qcow2 파일 권한 설정
-    check_err = os.system("chmod 666 /var/lib/libvirt/images/scvm.qcow2")
-    if check_err != 0 :
-        success_bool = False
+    SCVM_IMAGE.chmod(0o666)
+    if os.system("/usr/bin/cp -rf /usr/share/cockpit/ablestack/tools/vmconfig/ /usr/share/ablestack/"):
+        raise RuntimeError("SCVM 설정 백업 실패")
 
-    # vmconfig/scvm 설정 파일 백업
-    check_err = os.system("/usr/bin/cp -rf /usr/share/cockpit/ablestack/tools/vmconfig/ /usr/share/ablestack/")
-    if check_err != 0 :
-        success_bool = False
-
-    try:
-        if missing_only:
-            require_missing_scvm()
-        for command in (("define", str(xml_path)), ("start", "scvm"), ("autostart", "scvm")):
+    if missing_only:
+        require_missing_scvm()
+    for command in (("define", str(xml_path)), ("start", "scvm"), ("autostart", "scvm")):
+        try:
             subprocess.run(["virsh", *command], check=True, text=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    except subprocess.CalledProcessError as error:
-        return createReturn(code=500, val=f"SCVM {command[0]} 실패: {error.stderr.strip() or error}")
-    except (OSError, RuntimeError) as error:
-        return createReturn(code=500, val=f"SCVM을 시작하지 못했습니다. {error}")
-
-    # 결과값 리턴
-    if success_bool:
-        return createReturn(code=200, val="storage center setup success")
-    else:
-        return createReturn(code=500, val="storage center setup fail")
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"SCVM {command[0]} 실패: {(error.stderr or '').strip() or error}") from error
 
 
 def require_missing_scvm():

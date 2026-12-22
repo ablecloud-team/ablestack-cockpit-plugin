@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'python/react_bridge'))
 sys.path.insert(0, str(ROOT / 'python/vm'))
 import operations
+import guest_ssh
 import tasks
 import workflows
 import mold
@@ -30,6 +31,7 @@ def adapter():
          'scvm': '100.100.0.11', 'scvmCn': '100.200.0.11'}], 'ccvm': {'ip': '10.0.0.10'}}
     a.tool.return_value = {'code': 200, 'val': 'done'}
     a.success.side_effect = lambda value: value
+    a.props.return_value = {}
     return a
 
 
@@ -38,28 +40,124 @@ def request(path, body=None, method='POST'):
 
 
 class OperationTests(unittest.TestCase):
-    def test_gfs_stripe_settings_are_synchronous_and_do_not_run_cluster_commands(self):
+    def test_existing_wall_shortcut_uses_the_mold_hostname_and_wall_port(self):
         a = adapter()
-        for action in ('get-gfs-settings', 'set-gfs-settings'):
-            body = {'action': action, 'stripe_size_kib': 256}
-            req = request('gfs/manage', body)
-            self.assertFalse(operations.should_queue(req))
-            operations.dispatch(a, req)
-            args = a.tool.call_args.args[1]
-            self.assertEqual(args, ['--get-gfs-settings'] if action.startswith('get') else
-                             ['--set-gfs-settings', '--stripe-size-kib', '256'])
+        for url, expected in (
+            ('https://192.0.2.10:18443/client', 'https://192.0.2.10:18081'),
+            ('https://[2001:db8::10]:18443/client', 'https://[2001:db8::10]:18081'),
+        ):
+            with self.subTest(url=url):
+                a.props.return_value = {'cloud_center': {'mode': 'external', 'url': url}}
+                result = operations.dispatch(a, request('url?option=wallCenter', method='GET'))
+                self.assertEqual(result['val']['wallCenter'], expected)
+        a.tool.assert_not_called()
 
-    def test_gfs_creation_forwards_selected_stripe_size_and_rejects_other_sizes(self):
+    def test_wall_shortcut_uses_the_saved_dashboard_and_selection_in_external_mode(self):
         a = adapter()
-        for size in (64, 128, 256, 512):
-            operations.dispatch(a, request('gfs/manage', {'action': 'create-gfs',
-                'disks': ['/dev/sdb', '/dev/sdc'], 'stripe_size_kib': size}))
-            args = a.tool.call_args.args[1]
-            self.assertEqual(args[args.index('--stripe-size-kib') + 1], str(size))
-            self.assertEqual(args[args.index('--disks') + 1], '/dev/sdb,/dev/sdc')
-        for value in (0, 129, True, 128.5, '128;echo bad'):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                operations.dispatch(a, request('gfs/manage', {'action': 'create-gfs', 'stripe_size_kib': value}))
+        mold_url = 'https://mold.example.test:18443/client'
+        path = '/d/site-monitoring/overview?var-cluster=remote-glue'
+        a.props.return_value = {'cloud_center': {'mode': 'external', 'url': mold_url, 'wall_dashboard_path': path}}
+        self.assertEqual(operations.dispatch(a, request('url?option=wallCenter', method='GET'))['val']['wallCenter'],
+                         'https://mold.example.test:18081' + path)
+        self.assertEqual(operations.dispatch(a, request('url?option=cloudCenter', method='GET'))['val']['cloudCenter'],
+                         mold_url)
+        a.props.return_value['cloud_center']['mode'] = 'local'
+        operations.dispatch(a, request('url?option=wallCenter', method='GET'))
+        self.assertEqual(a.tool.call_args.args[:2], ('url/create_address.py', ['wallCenter']))
+
+    def test_invalid_wall_path_uses_the_default_shortcut_and_cannot_be_saved(self):
+        a = adapter()
+        url = 'https://mold.example.test'
+        for bad in ('https://other.example.test/', '//other.example.test/', '/\\other.example.test', '/d/#anchor'):
+            with self.subTest(path=bad):
+                a.props.return_value = {'cloud_center': {'mode': 'external', 'url': url, 'wall_dashboard_path': bad}}
+                result = operations.dispatch(a, request('url?option=wallCenter', method='GET'))
+                self.assertEqual(result['val']['wallCenter'], url + ':18081')
+                with self.assertRaisesRegex(ValueError, 'Wall 대시보드'):
+                    operations.dispatch(a, request('cloud-center/config', {
+                        'action': 'set-external', 'url': url, 'wall_dashboard_path': bad}))
+
+    def test_external_center_keeps_the_dashboard_path_when_editing_the_same_mold(self):
+        a = adapter()
+        url = 'https://mold.example.test:18443'
+        path = '/d/site-monitoring/overview?var-cluster=remote-glue'
+        body = {'action': 'set-external', 'url': url, 'wall_dashboard_path': path}
+        configuration = operations.dispatch(a, request('cloud-center/config', body))['val']
+        self.assertEqual(configuration['wall_dashboard_path'], path)
+        a.props.return_value = {'cloud_center': dict(configuration, registered=True)}
+        confirm = {'action': 'confirm-registration', 'url': url, 'confirmed': True}
+        self.assertEqual(operations.dispatch(a, request('cloud-center/config', confirm))['val']['wall_dashboard_path'], path)
+        edit = {'action': 'set-external', 'url': url, 'name': '운영 클러스터'}
+        self.assertEqual(operations.dispatch(a, request('cloud-center/config', edit))['val']['wall_dashboard_path'], path)
+        edit['url'] = 'https://new-mold.example.test'
+        self.assertNotIn('wall_dashboard_path', operations.dispatch(a, request('cloud-center/config', edit))['val'])
+
+    def test_external_center_config_is_synced_and_registration_requires_explicit_confirmation(self):
+        a = adapter()
+        a.cluster.return_value['hosts'].extend([{'hostname': 'cube2'}, {'hostname': 'cube3'}])
+        url = 'https://mold.example.test:18443/client'
+        with patch.object(workflows.socket, 'gethostname', return_value='cube1.example'):
+            response = operations.dispatch(a, request('cloud-center/config', {'action': 'set-external', 'url': url,
+                                                                              'name': '운영 클러스터'}))
+            config = {'mode': 'external', 'url': url, 'name': '운영 클러스터', 'registered': False}
+            self.assertEqual(response['val'], config)
+            self.assertEqual([call.kwargs['target'] for call in a.tool.call_args_list], ['cube2', 'cube3', 'cube1'])
+            self.assertTrue(all(call.args[0] == 'common/center_progress.py' and json.loads(call.args[1][1]) == config
+                                for call in a.tool.call_args_list))
+            a.tool.reset_mock()
+            a.props.return_value = {'cloud_center': config}
+            for body in ({'confirmed': False, 'url': url}, {'confirmed': True, 'url': 'https://old-mold.example.test'}):
+                with self.assertRaises(ValueError):
+                    operations.dispatch(a, request('cloud-center/config', {'action': 'confirm-registration', **body}))
+            a.tool.assert_not_called()
+            registered = operations.dispatch(a, request('cloud-center/config', {'action': 'confirm-registration',
+                                                                                 'confirmed': True, 'url': url}))
+            self.assertTrue(registered['val']['registered'])
+
+    def test_invalid_external_urls_and_local_ccvm_commands_are_rejected(self):
+        a = adapter()
+        for url in ('javascript:alert(1)', 'http://mold.example.test', 'https://user:pw@mold.example.test',
+                    'https://mold.example.test\\@other.example.test', 'https://mold.example.test:bad'):
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, 'HTTPS'):
+                operations.dispatch(a, request('cloud-center/config', {'action': 'set-external', 'url': url}))
+        a.props.return_value = {'cloud_center': {'mode': 'external', 'url': 'https://mold.example.test'}}
+        for endpoint in ('ccvm/lifecycle', 'ccvm/bootstrap', 'cloudinit/ccvm/generate', 'pcs/control', 'backup/manage'):
+            with self.subTest(endpoint=endpoint), self.assertRaisesRegex(ValueError, '기존 클라우드센터'):
+                operations.dispatch(a, request(endpoint, {'action': 'initialize'}))
+        with self.assertRaisesRegex(ValueError, '기존 클라우드센터'):
+            workflows.deploy(a, {'only': ['cluster_apply', 'ccvm_prepare']}, Mock())
+        a.tool.assert_not_called()
+
+    def test_vm_can_switch_to_existing_mold_while_local_gfs_command_stays_available(self):
+        a = adapter()
+        a.cluster.return_value['type'] = 'ablestack-vm'
+        response = operations.dispatch(a, request('cloud-center/config', {
+            'action': 'set-external', 'url': 'https://mold.example:18443'}))
+        a.props.return_value['cloud_center'] = response['val']
+        with self.assertRaisesRegex(ValueError, '기존 클라우드센터'):
+            operations.dispatch(a, request('gfs/manage', {'action': 'create-ccvm-cluster'}))
+        with patch('gfs_cluster.prepare', return_value={'code': 200}) as prepare:
+            self.assertEqual(operations.dispatch(a, request('gfs/manage', {'action': 'init-pcs-cluster'}))['code'], 200)
+        prepare.assert_called_once()
+        confirm = request('cloud-center/config', {'action': 'confirm-registration',
+                                                 'url': response['val']['url'], 'confirmed': True})
+        with self.assertRaisesRegex(ValueError, 'GFS2 공유 스토리지'):
+            operations.dispatch(a, confirm)
+        a.props.return_value['bootstrap'] = {'gfs_configure': 'true'}
+        self.assertTrue(operations.dispatch(a, confirm)['val']['registered'])
+
+    def test_gfs_creation_forwards_all_selected_disks_and_retires_settings_actions(self):
+        a = adapter()
+        operations.dispatch(a, request('gfs/manage', {'action': 'create-gfs',
+                            'disks': ['/dev/sdb', '/dev/sdc']}))
+        args = a.tool.call_args.args[1]
+        self.assertEqual(args[args.index('--disks') + 1], '/dev/sdb,/dev/sdc')
+        self.assertNotIn('--stripe-size-kib', args)
+        a.tool.reset_mock()
+        for action in ('get-gfs-settings', 'set-gfs-settings', 'check-gfs-capacity'):
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                operations.dispatch(a, request('gfs/manage', {'action': action}))
+        a.tool.assert_not_called()
 
     def test_nic_and_disk_inventory_reuse_current_collectors(self):
         a = adapter()
@@ -227,6 +325,30 @@ class OperationTests(unittest.TestCase):
         self.assertNotIn('vm/reset_cloud_center.py', called)
         self.assertNotIn('gfs/gfs_manage.py', called)
 
+    def test_ccvm_initialization_resets_only_its_center_state_on_every_supported_product(self):
+        for kind in ('ablestack-hci', 'ablestack-hci-filesystem', 'ablestack-vm', 'ablestack-standalone'):
+            with self.subTest(kind=kind):
+                a = adapter()
+                a.cluster.return_value['type'] = kind
+                a.cluster.return_value['hosts'].append({'hostname': 'cube2'})
+                a.vm_state.return_value = 'not deployed'
+                a.pcs_status.return_value = {'code': 400 if kind == 'ablestack-hci' else 200}
+                a.command.return_value = ''
+                workflows.ccvm_lifecycle(a, 'initialize')
+                updates = [entry for entry in a.tool.call_args_list if entry.args[0] == 'common/center_progress.py']
+                self.assertEqual([entry.args[1] for entry in updates],
+                                 [['ccvm-redeploy']] * (1 if kind == 'ablestack-standalone' else 2))
+                self.assertEqual([entry.kwargs['target'] for entry in updates],
+                                 [None] if kind == 'ablestack-standalone' else ['cube1', 'cube2'])
+                self.assertEqual(a.tool.call_args_list[0], updates[0])
+
+    def test_unreachable_ccvm_host_blocks_initialization_and_flag_updates(self):
+        a = adapter()
+        a.vm_state.side_effect = RuntimeError('query failed')
+        with self.assertRaisesRegex(RuntimeError, 'cube1'):
+            workflows.ccvm_lifecycle(a, 'initialize')
+        a.tool.assert_not_called()
+
     def test_existing_gfs_cluster_without_ccvm_resource_creates_the_right_resource(self):
         a = adapter()
         a.cluster.return_value['type'] = 'ablestack-vm'
@@ -251,13 +373,57 @@ class OperationTests(unittest.TestCase):
             license_file = Path(directory) / 'license'
             license_file.write_bytes(b'fixture')
             a.tool.return_value = {'code': '200', 'val': {'status': 'active', 'file_path': str(license_file)}}
-            with patch.object(workflows, 'wait_ready') as wait:
+            with patch.object(workflows, 'wait_ready') as wait, patch.object(workflows, 'sync_known_hosts') as sync:
                 self.assertEqual(workflows.apply_license(a, ['ccvm']), {'code': 200})
         wait.assert_called_once_with(a, 'ccvm-mngt')
+        sync.assert_called_once_with(a, required=('ccvm',))
         a.tool.assert_called_once_with('license/register_license.py', ['--status'], target=None, timeout=3600)
         a.command.assert_called_once_with(
             ['python3', '-', '--license-content', 'Zml4dHVyZQ==', '--original-filename', 'license'],
             target='ccvm-mngt', timeout=3600, stdin=(ROOT / 'python/license/register_license.py').read_bytes())
+
+    def test_scvm_deployment_waits_for_the_guest_before_registering_ssh_keys(self):
+        a = adapter()
+        reporter = Mock()
+        reporter.step.side_effect = lambda _name, _label, action: action()
+        with patch.multiple(workflows, scvm_prepare=Mock(return_value={'code': 200}),
+                            wait_ready=Mock(), sync_known_hosts=Mock()):
+            order = Mock()
+            for name in ('scvm_prepare', 'wait_ready', 'sync_known_hosts'):
+                order.attach_mock(getattr(workflows, name), name)
+            workflows.deploy(a, {'only': ['scvm_prepare'], 'scvm_by_host': {'cube1': {}}}, reporter)
+        self.assertEqual([entry[0] for entry in order.mock_calls], ['scvm_prepare', 'wait_ready', 'sync_known_hosts'])
+        self.assertEqual(order.mock_calls[1].args, (a, 'scvm1'))
+        self.assertEqual(order.mock_calls[2].kwargs, {'required': ('scvm1',)})
+
+    def test_vm_ssh_host_key_rotation_preserves_unrelated_entries_and_contextual_aliases(self):
+        from base64 import b64encode
+
+        kind = 'ssh-ed25519'
+        def identity(port, tag):
+            key = b64encode(len(kind).to_bytes(4, 'big') + kind.encode() + tag).decode()
+            return {'ports': [port], 'keys': [(kind, key)]}
+
+        addresses = {'scvm1': ['192.0.2.11', '198.51.100.11'], 'scvm2': ['192.0.2.12']}
+        prior = 'unrelated.example ' + kind + ' independent-key\n'
+        hosts = '192.0.2.11 scvm1-mngt\n198.51.100.11 scvm scvm1\n192.0.2.12 scvm2\n'
+        first = identity(22, b'first')
+        second = identity(2222, b'second')
+        registered = guest_ssh.merge_known_hosts(prior, hosts, addresses, {'scvm1': first, 'scvm2': second})
+        self.assertIn(',scvm,scvm1,scvm1-mngt ', registered)
+        self.assertIn('[scvm2]:2222 ', registered)
+        self.assertEqual(guest_ssh.merge_known_hosts(registered, hosts, addresses, {}), registered)
+
+        rotated = identity(2222, b'rotated')
+        new_hosts = hosts.replace('scvm scvm1', 'scvm1').replace('scvm2\n', 'scvm scvm2\n')
+        result = guest_ssh.merge_known_hosts(registered, new_hosts, addresses, {'scvm2': rotated})
+        self.assertTrue(result.startswith(prior))
+        self.assertIn(first['keys'][0][1], result)
+        self.assertNotIn(',scvm,', result)
+        new_entry = next(line for line in result.splitlines() if line.endswith('ablestack-vm:scvm2'))
+        self.assertIn('[scvm]:2222', new_entry.split()[0].split(','))
+        self.assertNotIn(second['keys'][0][1], result)
+        self.assertIn(rotated['keys'][0][1], result)
 
     def test_internal_time_servers_never_point_to_the_current_host(self):
         result = workflows.chrony_settings('server old.pool iburst\nrtcsync\n', ['10.0.0.1', '10.0.0.2', '10.0.0.2'], ['10.0.0.1'], 'master')
@@ -316,7 +482,10 @@ class OperationTests(unittest.TestCase):
                       'server_network_bridge': 'storage0', 'replication_network_bridge': 'replica0'}
         with patch.object(workflows.socket, 'gethostname', return_value='cube1.example'), \
              patch.object(workflows, 'cloudinit') as cloudinit:
-            workflows.scvm_prepare(a, {'cube1': definition}, {'cube1': {'hostname': 'scvm2'}}, missing_only=True)
+            phases = Mock()
+            workflows.scvm_prepare(a, {'cube1': definition}, {'cube1': {'hostname': 'scvm2'}}, missing_only=True,
+                                   report_phase=phases)
+            self.assertEqual([call.args[0] for call in phases.call_args_list], ['initialize', 'cloudinit', 'configure', 'deploy'])
             cloudinit.assert_called_once_with(a, 'scvm', {}, 'cube1')
             a.vm_state.assert_called_once_with('scvm')
             xml, setup = a.tool.call_args_list
@@ -365,6 +534,81 @@ class OperationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '새 스토리지센터 VM'):
             workflows.deploy(a, {'only': ['scvm_prepare', 'scvm_bootstrap'], 'scvm_missing_only': True}, Mock())
         a.tool.assert_not_called()
+
+    def test_fresh_scvm_only_resets_completion_if_all_hosts_are_missing(self):
+        definition = {'cpu': 8, 'memory': 16, 'disk_type': 'none', 'management_network_bridge': 'bridge0',
+                      'storage_traffic_network_type': 'bridge'}
+        for other_state in ('not deployed', 'running', 'shut off', 'unknown'):
+            with self.subTest(other_state=other_state):
+                a = adapter()
+                a.props.return_value = {'bootstrap': {'scvm': 'true'}}
+                a.cluster.return_value['hosts'].append({'hostname': 'cube2'})
+                a.vm_state.return_value = 'not deployed'
+                with patch.object(workflows.socket, 'gethostname', return_value='cube1'), \
+                     patch.object(workflows, 'vm_inventory', return_value={'cube1': 'not deployed', 'cube2': other_state}), \
+                     patch.object(workflows, 'cloudinit'):
+                    if other_state == 'unknown':
+                        with self.assertRaisesRegex(RuntimeError, 'cube2'):
+                            workflows.scvm_prepare(a, {'cube1': definition}, missing_only=True)
+                        a.tool.assert_not_called()
+                        continue
+                    workflows.scvm_prepare(a, {'cube1': definition}, missing_only=True)
+                calls = a.tool.call_args_list
+                if other_state == 'not deployed':
+                    self.assertEqual([call.args[1] for call in calls[:2]], [['scvm-redeploy'], ['scvm-redeploy']])
+                    self.assertEqual([call.kwargs['target'] for call in calls[:2]], ['cube1', 'cube2'])
+                else:
+                    self.assertFalse(any(call.args[0] == 'common/center_progress.py' for call in calls))
+                self.assertFalse(any(call.args[0] == 'vm/reset_storage_center.py' for call in calls))
+
+    def test_scvm_restore_and_stop_leave_the_cluster_completion_file_alone(self):
+        for action in ('restore', 'stop', 'delete'):
+            a = adapter()
+            operations.dispatch(a, request('scvm/lifecycle', {'action': action}))
+            a.tool.assert_called_once_with('scvm_status/scvm_status_update.py', [action], target=None, timeout=3600)
+
+    def test_old_scvm_restore_is_unavailable_once_full_redeployment_begins(self):
+        a = adapter()
+        a.props.return_value = {'deployment_identity': {'scvm_redeploy': True}}
+        with self.assertRaisesRegex(ValueError, '새 VM을 배포'):
+            operations.dispatch(a, request('scvm/lifecycle', {'action': 'restore'}))
+        a.tool.assert_not_called()
+
+    def test_scvm_redeployment_does_not_touch_vm_files_if_flag_sync_fails(self):
+        a = adapter()
+        a.props.return_value = {'bootstrap': {'scvm': 'true'}}
+        a.cluster.return_value['hosts'].extend([{'hostname': 'cube2'}, {'hostname': 'cube3'}])
+        a.vm_state.return_value = 'not deployed'
+        a.tool.side_effect = [{'code': 200}, RuntimeError('agent unavailable'), {'code': 200}]
+        states = dict.fromkeys(('cube1', 'cube2', 'cube3'), 'not deployed')
+        definition = {'cpu': 8, 'memory': 16, 'disk_type': 'none', 'management_network_bridge': 'bridge0',
+                      'storage_traffic_network_type': 'bridge'}
+        with patch.object(workflows.socket, 'gethostname', return_value='cube1'), \
+             patch.object(workflows, 'vm_inventory', return_value=states):
+            with self.assertRaisesRegex(RuntimeError, 'cube2'):
+                workflows.scvm_prepare(a, {'cube1': definition}, missing_only=True)
+        self.assertTrue(all(call.args[0] == 'common/center_progress.py' for call in a.tool.call_args_list))
+        a.command.assert_not_called()
+
+    def test_scvm_single_passthrough_uses_pci_bound_cloudinit_profiles_and_selected_pci_devices(self):
+        definition = {'cpu': 8, 'memory': 16, 'disk_type': 'disk_passthrough',
+                      'disk_passthrough_list': ['/dev/disk/by-id/fixture'], 'management_network_bridge': 'bridge0',
+                      'storage_traffic_network_type': 'nic_passthrough',
+                      'server_nic_passthrough': '0000:b1:00.0', 'replication_nic_passthrough': '0000:b1:00.1'}
+        for missing_only in (False, True):
+            with self.subTest(missing_only=missing_only):
+                a = adapter()
+                a.vm_state.return_value = 'not deployed'
+                a.command.return_value = 'fixture /etc/hosts'
+                with patch.object(workflows.socket, 'gethostname', return_value='cube1'), \
+                     patch.object(Path, 'read_text', side_effect=('fixture private key', 'fixture public key')):
+                    workflows.scvm_prepare(a, {'cube1': definition}, missing_only=missing_only)
+                calls = {call.args[0]: call.args[1] for call in a.tool.call_args_list}
+                self.assertIn('--storage-passthrough', calls['vm/create_scvm_cloudinit.py'])
+                xml = calls['vm/create_scvm_xml.py']
+                for role in ('server', 'replication'):
+                    offset = xml.index(f'--{role}-nic-passthrough') + 1
+                    self.assertEqual(xml[offset], definition[f'{role}_nic_passthrough'])
 
     def test_scvm_bonds_are_forwarded_to_cloudinit_and_all_four_pci_devices_go_to_libvirt(self):
         definition = {'cpu': 8, 'memory': 16, 'disk_type': 'disk_passthrough',
@@ -521,6 +765,36 @@ class ProgressTests(unittest.TestCase):
         self.a.command.assert_called_with(['systemctl', 'restart', 'chronyd.service'])
         self.assertNotIn('private-enrollment-key', self.logs())
 
+    def test_cluster_preparation_with_existing_mold_omits_local_ccvm_and_pcs(self):
+        config = {'mode': 'external', 'url': 'https://mold.example:18443', 'name': '관리 HCI'}
+        payload = {'cluster': {'type': 'ablestack-hci', 'hosts': self.a.cluster()['hosts'],
+                               'cloud_center': config, 'ccvm': {'ip': '192.0.2.9'},
+                               'pcs_cluster_list': ['192.0.2.1']}}
+        workflows.cluster_apply(self.a, payload)
+        enrollment = json.loads(self.a.command.call_args.kwargs['stdin'])['cluster']['clusterConfig']
+        self.assertEqual(enrollment['ccvm'], {'ip': ''})
+        self.assertEqual(enrollment['pcsCluster'], {})
+        self.assertEqual(enrollment['cloud_center'], dict(config, registered=False))
+        insert, save = self.a.tool.call_args_list
+        self.assertIn('--existing-cloud-center', insert.args[1])
+        self.assertNotIn('--ccvm-mngt-ip', insert.args[1])
+        self.assertNotIn('--pcs-cluster-list', insert.args[1])
+        self.assertEqual(json.loads(save.args[1][1]), dict(config, registered=False))
+
+    def test_vm_preparation_with_existing_mold_writes_storage_pcs_hosts_only(self):
+        config = {'mode': 'external', 'url': 'https://mold.example:18443'}
+        for count in (1, 2, 3):
+            self.a.reset_mock()
+            rows = [{'index': str(i), 'hostname': f'vm{i}', 'ablecube': f'192.0.2.{i}'} for i in range(1, count + 1)]
+            workflows.cluster_apply(self.a, {'cluster': {'type': 'ablestack-vm', 'hosts': rows, 'cloud_center': config}})
+            prepared = json.loads(self.a.command.call_args.kwargs['stdin'])['cluster']['clusterConfig']
+            self.assertEqual(prepared['ccvm'], {'ip': ''})
+            addresses = [row['ablecube'] for row in rows]
+            self.assertEqual(list(prepared['pcsCluster'].values()), addresses)
+            insert = self.a.tool.call_args_list[0].args[1]
+            self.assertNotIn('--ccvm-mngt-ip', insert)
+            self.assertEqual(insert[insert.index('--pcs-cluster-list') + 1:], addresses)
+
     def test_monitoring_reports_services_settings_and_optional_email_in_order(self):
         for email in (False, True):
             with self.subTest(email=email):
@@ -555,6 +829,12 @@ class ProgressTests(unittest.TestCase):
         self.assertNotIn('모니터링 대상 및 지표 수집 설정 적용 작업이 완료되었습니다.', self.logs())
         self.assertNotIn('모니터링 서비스 시작 작업', self.logs())
         self.assertNotIn('private-command-error', self.logs())
+        self.a.tool.assert_called_once_with('common/center_progress.py', ['wall-reconfigure'], target='cube1', timeout=30)
+
+    def test_unreachable_wall_guest_keeps_all_completion_flags(self):
+        self.a.command.side_effect = RuntimeError('guest unavailable')
+        with self.assertRaisesRegex(RuntimeError, 'guest unavailable'):
+            workflows.monitoring(self.a, {})
         self.a.tool.assert_not_called()
 
     def test_synchronous_operations_do_not_pollute_json_stdout_with_progress(self):
@@ -597,6 +877,21 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(snapshot['status'], 'failed')
         self.assertEqual(snapshot['steps'][0]['status'], 'failed')
         self.assertFalse((self.directory / state['job_id'] / 'request.json').exists())
+
+    def test_failed_deployment_keeps_the_phase_that_was_running(self):
+        state, _ = self.start(request('deploy/run', {'only': ['scvm_prepare'], 'scvm_by_host': {'cube1': {}}}))
+
+        def deploy(*_args, report_phase, **_kwargs):
+            report_phase('initialize')
+            report_phase('cloudinit')
+            running = tasks.snapshot(state['job_id'])['steps'][0]
+            self.assertEqual((running['phase'], running['status']), ('cloudinit', 'running'))
+            raise RuntimeError('Cloud-init ISO 생성 실패')
+
+        with patch.object(workflows, 'scvm_prepare', side_effect=deploy):
+            tasks.worker(state['job_id'], adapter())
+        failed = tasks.snapshot(state['job_id'])['steps'][0]
+        self.assertEqual((failed['phase'], failed['status']), ('cloudinit', 'failed'))
 
     def test_progress_is_readable_while_running_and_completion_is_recorded(self):
         state, _ = self.start()

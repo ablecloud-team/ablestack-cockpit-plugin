@@ -97,13 +97,13 @@ def createGwvmCloudinit(args):
                     break
 
             if ret_num != 0:
-                return createReturn(code=500, val=host_name + " : pcs 클러스터 호스트에 /gwvm/gwvm-cloudinit.iso 복사 실패")
+                return createReturn(code=500, val=f"{host_name} 호스트에 가상머신 초기 설정 이미지를 복사하지 못했습니다.")
 
     # 결과값 리턴
     if success_bool:
-        return createReturn(code=200, val="gwvm cloudinit iso create success")
+        return createReturn(code=200, val="게이트웨이 가상머신 초기 설정 이미지를 생성했습니다.")
     else:
-        return createReturn(code=500, val="gwvm cloudinit iso create fail")
+        return createReturn(code=500, val="게이트웨이 가상머신 초기 설정 이미지를 생성하지 못했습니다.")
 
 # Press the green button in the gutter to run the script.
 if __name__ == '__main__':

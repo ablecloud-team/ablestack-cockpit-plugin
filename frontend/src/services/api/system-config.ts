@@ -8,12 +8,14 @@ interface SystemConfigResponse {
 
 export interface UiFeatures {
   scvmLunPassthrough: boolean;
+  vmStorageSinglePath: boolean;
   powerflex: boolean;
   hciFilesystem: boolean;
 }
 
 export const DEFAULT_UI_FEATURES: UiFeatures = {
     scvmLunPassthrough: false,
+    vmStorageSinglePath: false,
     powerflex: false,
     hciFilesystem: false,
 };
@@ -27,6 +29,7 @@ export async function fetchUiFeatures(): Promise<UiFeatures> {
     const ui = settings?.ui;
     return {
         scvmLunPassthrough: ui?.scvm_lun_passthrough === true,
+        vmStorageSinglePath: ui?.vm_storage_single_path === true,
         powerflex: ui?.cluster_type_powerflex === true,
         hciFilesystem: ui?.cluster_type_hci_filesystem === true,
     };

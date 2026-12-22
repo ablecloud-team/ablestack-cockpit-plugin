@@ -42,6 +42,11 @@ SCVM 배포 마법사는 기본적으로 PCI·Disk Passthrough만 표시합니�
 표시만 제어하며 LUN XML 생성 및 배포 기능은 유지합니다. 설정에는 RPM의
 `%config(noreplace)`를 적용하므로 업데이트 시 기존 값을 보존합니다.
 
+ABLESTACK-VM의 GFS 스토리지 구성 마법사는 기본적으로 다중 경로(Multipath)를 사용합니다.
+이전 단일 경로 구성이 필요한 경우 `ablestack.json`의 `ui.vm_storage_single_path`를
+JSON 불리언 `true`로 설정한 뒤 마법사를 다시 열면 단일 경로를 선택할 수 있습니다.
+기본값은 `false`이며, 항목이 없는 기존 설정 파일도 기본값을 사용합니다.
+
 Disk Passthrough는 선택한 각 디스크의 실제 장치 경로와 커널의 `queue/rotational` 값을
 확인합니다. 비회전 디스크(SSD·NVMe)로 확인되는 경우에만 VM XML에 `rotation_rate='1'`을
 추가하며 HDD 또는 종류를 확인할 수 없는 디스크에는 해당 속성을 생략합니다.

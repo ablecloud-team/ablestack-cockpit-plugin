@@ -91,6 +91,47 @@ class HostAddTests(unittest.TestCase):
             host_add.management_network(adapter, cluster, row, cluster['hosts'])
         self.assertEqual([argv[0] for argv, _ in adapter.calls], ['ip'])
 
+    def test_vm_host_join_uses_local_gfs_and_pcs_without_copying_the_ccvm(self):
+        center = {'mode': 'external', 'url': 'https://mold.example:18443', 'name': '운영 클러스터', 'registered': True}
+        row = {'hostname': 'cube4', 'ablecube': '192.0.2.4', 'ablecubePn': '198.51.100.4'}
+        ipmi = {'ip': '203.0.113.4', 'user': 'ipmi', 'password': 'fixture'}
+        for previously_local in (False, True):
+            with self.subTest(previously_local=previously_local):
+                base = definition('ablestack-vm')
+                if not previously_local:
+                    base.update(ccvm={'ip': ''}, cloud_center=center)
+                cluster = copy.deepcopy(base)
+                cluster['hosts'].append(dict(row, index='4'))
+                cluster['pcsCluster']['hostname4'] = row['ablecubePn']
+                cluster['addedHost'] = 'cube4'
+                registration = {'profile': {'clusterConfig': cluster}, 'registration': {'host': 'cube4'},
+                                'previous_nodes': [host['hostname'] for host in base['hosts']]}
+
+                def respond(argv, _flags):
+                    if argv[-1] == 'request':
+                        return json.dumps(registration)
+                    if argv[0] == 'cat':
+                        return json.dumps({'cloud_center': center, 'bootstrap': {'gfs_configure': 'true', 'ccvm': 'true'}})
+                    return ''
+
+                adapter = Adapter(respond)
+                with patch.object(host_add.socket, 'gethostname', return_value='cube4'), \
+                     patch.object(host_add, 'management_network', return_value=row['ablecubePn']), \
+                     patch.object(host_add, 'get_cib', return_value=ET.Element('configuration')) as cib, \
+                     patch.object(host_add, 'gfs_prepare', return_value='glue-gfs') as prepare, \
+                     patch.object(host_add, 'add_pcs_node') as join, patch.object(host_add, 'sync_known_hosts'), \
+                     patch.object(host_add, 'sync_migration_keys') as keys, patch.object(host_add, 'copy_ccvm') as copy_vm, \
+                     patch.object(host_add, 'checked') as save, patch.object(host_add, 'flag') as flag:
+                    result = host_add.add_host(adapter, {'existing_cluster': base, 'cluster': {
+                        'type': base['type'], 'new_hostname': 'cube4', 'hosts': [*base['hosts'], row], 'ipmi': ipmi}})
+                self.assertEqual(result['code'], 200)
+                prepare.assert_called_once_with(adapter, 'cube1', cib.return_value, row['ablecubePn'], 'cube4', ipmi, 4)
+                join.assert_called_once_with(adapter, 'cube1', row['ablecubePn'], 'glue-gfs', 'cube4')
+                flag.assert_called_once_with(adapter, 'bootstrap', 'gfs_configure')
+                self.assertEqual(json.loads(save.call_args.args[2][1]), center)
+                keys.assert_not_called()
+                copy_vm.assert_not_called()
+
     def test_new_pcs_node_is_added_and_retry_starts_only_the_local_node(self):
         address = '198.51.100.4'
         existing = f'nodelist.node.3.ring0_addr (str) = {address}\n'

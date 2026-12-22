@@ -8,8 +8,10 @@ import {
   DropdownGroup,
   DropdownList,
   DropdownItem,
+  Label,
   MenuToggle,
 } from "@patternfly/react-core";
+import { Table, Tbody, Td, Th, Thead, Tr } from "@patternfly/react-table";
 import CloudClusterMigrationModal from "./cloud-cluster-migration-modal";
 import ActionProgressModal from "../components/common/ActionProgressModal";
 import type { ActionProgressPhase } from "../components/common/ActionProgressModal";
@@ -30,6 +32,8 @@ import {
   StatusCardHeading,
 } from "./status-card-layout";
 import "./status-card.scss";
+
+const VISIBLE_NODE_ROWS = 5;
 
 type CloudClusterConfirmAction =
   | "start"
@@ -54,14 +58,35 @@ CloudClusterConfirmAction,
   },
 };
 
+const serviceStatuses: Record<string, { tone: string; label: string }> = {
+  active: { tone: "green", label: "실행 중" },
+  inactive: { tone: "orange", label: "정지" },
+  failed: { tone: "red", label: "실패" },
+  activating: { tone: "orange", label: "시작 중" },
+  deactivating: { tone: "orange", label: "정지 중" },
+  reloading: { tone: "orange", label: "다시 로드 중" },
+};
+
+function ClusterServiceStatus({ state }: { state?: string }) {
+  const status = serviceStatuses[state ?? ""];
+  return <DotStatus tone={status?.tone ?? "grey"}>{status?.label ?? "확인 불가"}</DotStatus>;
+}
+
+const fenceDeviceStatuses: Record<string, { tone: string; label: string }> = {
+  Started: { tone: "green", label: "실행 중" },
+  Stopped: { tone: "orange", label: "정지" },
+  Failed: { tone: "red", label: "실패" },
+  Blocked: { tone: "red", label: "차단" },
+};
+
 interface CloudClusterStatusProps {
   pollingEnabled?: boolean;
   readOnly?: boolean;
-  showCurrentStatus?: boolean;
+  existingCenterOwner?: string;
   onReadyChange?: (ready: boolean) => void;
 }
 
-export default function CloudClusterStatus({ pollingEnabled = true, readOnly = false, showCurrentStatus = false, onReadyChange }: CloudClusterStatusProps) {
+export default function CloudClusterStatus({ pollingEnabled = true, readOnly = false, existingCenterOwner, onReadyChange }: CloudClusterStatusProps) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [confirmAction, setConfirmAction] = React.useState<CloudClusterConfirmAction | null>(null);
   const [isMigrationModalOpen, setIsMigrationModalOpen] = React.useState(false);
@@ -87,8 +112,36 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
   const isActionRunning = actionProgress.isOpen && actionProgress.phase === "running";
   const isClusterReady = data.clusterStatus === "HEALTH_OK" && data.nodeStatus !== "N/A";
   const isCloudVmRunning = data.resourceStatus === "실행중";
+  const canStartCloudVm = data.resourceStatus === "정지"
+    && (data.clusterStatus === "HEALTH_OK" || data.clusterStatus === "HEALTH_WARN")
+    && data.onlineNodes.includes(data.currentDc);
   const migrationNodes = data.onlineNodes.filter((node) => node !== data.executionNode);
   const currentConfirmAction = confirmAction ? CLOUD_CLUSTER_ACTIONS[confirmAction] : null;
+  const hostnames = new Map(data.nodes.map(node => [node.name, node.hostname]));
+  const executionNode = existingCenterOwner ? "" : data.executionNode;
+  const nodeTableContainer = React.useRef<HTMLDivElement>(null);
+  const scrollableNodes = data.nodes.length > VISIBLE_NODE_ROWS;
+
+  React.useLayoutEffect(() => {
+    const container = nodeTableContainer.current;
+    if (!scrollableNodes || !container) return;
+
+    const table = container.querySelector("table");
+    if (!table?.tHead) return;
+    const header = table.tHead;
+    const rows = Array.from(table.tBodies[0].rows).slice(0, VISIBLE_NODE_ROWS);
+    const updateHeight = () => {
+      const rowsHeight = rows.reduce((height, row) => height + row.getBoundingClientRect().height, 0);
+      const containerEdges = container.offsetHeight - container.clientHeight;
+      const height = Math.ceil(header.getBoundingClientRect().height + rowsHeight + containerEdges);
+      container.style.setProperty("--ct-host-node-table-height", `${height}px`);
+    };
+
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    [header, ...rows].forEach(element => observer.observe(element));
+    return () => observer.disconnect();
+  }, [data.nodes, scrollableNodes]);
 
   React.useEffect(() => {
     onReadyChange?.(isClusterReady);
@@ -129,7 +182,7 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
   };
 
   const confirmCloudClusterAction = async () => {
-    if (!confirmAction) return;
+    if (!confirmAction || (confirmAction === "start" && !canStartCloudVm)) return;
 
     const action = confirmAction;
     const request = action === "start"
@@ -201,7 +254,7 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
               <DropdownList>
                 <DropdownGroup label="VM 제어" className="ct-status-card__menu-group">
                   <DropdownItem
-                    isDisabled={!isClusterReady || isCloudVmRunning}
+                    isDisabled={!canStartCloudVm}
                     onClick={() => openConfirmActionModal("start")}
                   >
                     클라우드센터VM 시작
@@ -238,7 +291,6 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
       >
         <CardTitle>
           <StatusCardHeading
-            icon={<span className="ct-status-card__emoji" aria-hidden="true">☁</span>}
             title="호스트 클러스터 상태"
             subtitle="Host Cluster"
             tone="cloud"
@@ -246,17 +298,107 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
         </CardTitle>
       </CardHeader>
 
-      <CardBody>
-        <InfoGrid>
-          <InfoItem label="클러스터 상태" full>
-            <DotStatus tone={statusMeta.color}>
-              {statusMeta.label}
-            </DotStatus>
+      <CardBody className="ct-status-card__host-body">
+        <InfoGrid className="ct-status-card__host-summary">
+          <InfoItem label="클러스터 상태">
+            <DotStatus tone={statusMeta.color}>{statusMeta.label}</DotStatus>
           </InfoItem>
-          <InfoItem label="노드 구성" full mono>{data.nodeStatus}</InfoItem>
-          <InfoItem label="CCVM 실행 노드" mono>{data.executionNode}</InfoItem>
-          <InfoItem label="클러스터 마스터 노드(DC)" mono>{data.currentDc}</InfoItem>
+          <InfoItem label="온라인 노드">
+            {data.nodes.length ? `${data.onlineNodes.length} / ${data.nodes.length}` : "확인 불가"}
+          </InfoItem>
+          {existingCenterOwner ? <InfoItem label="클라우드센터 운영 클러스터">{existingCenterOwner}</InfoItem> :
+            <InfoItem label="CCVM 상태">
+              <DotStatus tone={isCloudVmRunning ? "green" : data.resourceStatus === "정지" ? "red" : "grey"}>
+                {isCloudVmRunning ? "실행 중" : data.resourceStatus === "정지" ? "정지" : "확인 불가"}
+              </DotStatus>
+            </InfoItem>}
         </InfoGrid>
+
+        <section aria-labelledby={scrollableNodes ? undefined : "ct-host-cluster-nodes-heading"}>
+          <h3 id="ct-host-cluster-nodes-heading" className="ct-status-card__host-subheading">노드 구성</h3>
+          {data.nodes.length ? (
+            <div
+              ref={nodeTableContainer}
+              className={scrollableNodes ? "ct-status-card__host-table ct-status-card__host-table--scrollable" : "ct-status-card__host-table"}
+              tabIndex={scrollableNodes ? 0 : undefined}
+              role={scrollableNodes ? "region" : undefined}
+              aria-labelledby={scrollableNodes ? "ct-host-cluster-nodes-heading" : undefined}
+            >
+              <Table
+                role="table"
+                aria-labelledby="ct-host-cluster-nodes-heading"
+                variant="compact"
+                isStickyHeader={scrollableNodes}
+                gridBreakPoint={scrollableNodes ? "" : undefined}
+              >
+                <Thead>
+                  <Tr><Th>호스트명</Th><Th>클러스터 IP</Th><Th>상태</Th><Th>역할</Th></Tr>
+                </Thead>
+                <Tbody>
+                  {data.nodes.map(node => (
+                    <Tr key={node.name}>
+                      <Td dataLabel="호스트명">{node.hostname || node.name}</Td>
+                      <Td dataLabel="클러스터 IP" className="ct-status-card__info-value--mono">{node.ip || "—"}</Td>
+                      <Td dataLabel="상태"><DotStatus tone={node.online ? "green" : "red"}>{node.online ? "온라인" : "오프라인"}</DotStatus></Td>
+                      <Td dataLabel="역할">
+                        {node.name === executionNode || node.name === data.currentDc ? (
+                          <div className="ct-status-card__host-roles">
+                            {node.name === executionNode && <Label color="blue" isCompact>CCVM 실행</Label>}
+                            {node.name === data.currentDc && <Label color="purple" isCompact>클러스터 마스터(DC)</Label>}
+                          </div>
+                        ) : "—"}
+                      </Td>
+                    </Tr>
+                  ))}
+                </Tbody>
+              </Table>
+            </div>
+          ) : <p>노드 정보를 확인할 수 없습니다.</p>}
+        </section>
+
+        <details className="ct-status-card__host-details">
+          <summary>클러스터 상세</summary>
+          {data.statusNode && <p className="ct-status-card__host-query-node">서비스 조회 호스트 {data.statusNode}</p>}
+          <InfoGrid className="ct-status-card__host-summary">
+            <InfoItem label="클러스터 리소스 관리 (Pacemaker)"><ClusterServiceStatus state={data.services.pacemaker} /></InfoItem>
+            <InfoItem label="클러스터 통신 (Corosync)"><ClusterServiceStatus state={data.services.corosync} /></InfoItem>
+            <InfoItem label="장애 호스트 격리 (펜싱)">
+              <DotStatus tone={data.fencing?.enabled == null ? "grey" : data.fencing.enabled ? "green" : "orange"}>
+                {data.fencing?.enabled == null ? "확인 불가" : data.fencing.enabled ? "활성화" : "비활성화"}
+              </DotStatus>
+            </InfoItem>
+          </InfoGrid>
+          {data.fencing && (
+            data.fencing.devices.length ? (
+              <section aria-labelledby="ct-host-fencing-heading">
+                <h3 id="ct-host-fencing-heading" className="ct-status-card__host-subheading">호스트 펜싱 장치</h3>
+                <div className="ct-status-card__host-table">
+                  <Table role="table" aria-labelledby="ct-host-fencing-heading" variant="compact">
+                    <Thead>
+                      <Tr><Th>펜싱 장치</Th><Th>에이전트</Th><Th>실행 호스트</Th><Th>상태</Th></Tr>
+                    </Thead>
+                    <Tbody>
+                      {data.fencing.devices.map(device => {
+                        const hosts = device.running_nodes?.map(node => hostnames.get(node) || node).join(", ");
+                        const status = fenceDeviceStatuses[device.role];
+                        return (
+                          <Tr key={device.name}>
+                            <Td dataLabel="펜싱 장치">{device.name}</Td>
+                            <Td dataLabel="에이전트">{device.agent}</Td>
+                            <Td dataLabel="실행 호스트">{hosts || (device.role === "Stopped" ? "—" : "확인 불가")}</Td>
+                            <Td dataLabel="상태"><DotStatus tone={status?.tone ?? "grey"}>{status?.label ?? "확인 불가"}</DotStatus></Td>
+                          </Tr>
+                        );
+                      })}
+                    </Tbody>
+                  </Table>
+                </div>
+              </section>
+            ) : data.fencing.enabled !== false && (
+              <p className="ct-status-card__host-query-node">등록된 펜싱 장치 없음</p>
+            )
+          )}
+        </details>
       </CardBody>
 
       <StatusCardFooter
@@ -264,7 +406,6 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
         kind="cluster"
         status={statusMeta}
         isCollecting={isCollecting}
-        showCurrentStatus={showCurrentStatus}
       />
 
       {currentConfirmAction && (
@@ -273,6 +414,7 @@ export default function CloudClusterStatus({ pollingEnabled = true, readOnly = f
           title={currentConfirmAction.title}
           message={currentConfirmAction.message}
           confirmLabel={currentConfirmAction.confirmLabel}
+          confirmDisabled={confirmAction === "start" && !canStartCloudVm}
           onClose={closeConfirmActionModal}
           onConfirm={confirmCloudClusterAction}
         />

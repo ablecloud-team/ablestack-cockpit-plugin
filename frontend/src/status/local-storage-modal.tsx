@@ -23,7 +23,9 @@ export default function LocalStorageModal({ isOpen, onClose, onCompleted }: { is
       });
       if (Number(result.code) !== 200) throw new Error(String(result.val || '로컬 스토리지 구성에 실패했습니다.'));
       setComplete(true); onCompleted();
-    } catch (error) { setError(String(error)); } finally { setBusy(false); }
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '로컬 스토리지 구성에 실패했습니다.');
+    } finally { setBusy(false); }
   };
   return <Modal isOpen={isOpen} onClose={() => !busy && onClose()} variant="medium" aria-label="로컬 스토리지 구성">
     <ModalHeader title="로컬 스토리지 구성" /><ModalBody><TaskProgress />

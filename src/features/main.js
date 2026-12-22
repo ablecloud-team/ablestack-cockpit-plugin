@@ -4958,7 +4958,7 @@ const SYSTEM_UPDATE_SCRIPT_NAMES = {
   tools: "update/update-qemu-exec-tools.sh"
 };
 const SYSTEM_UPDATE_MOLD_PACKAGES = [
-  "cloudstack-common", "cloudstack-agent", "cloudstack-management", "cloudstack-usage", "cloudstack-ui"
+  "mold-common", "mold-agent", "mold-management", "mold-usage", "mold-ui"
 ];
 
 function isAblestackTrue(value) {
@@ -5243,7 +5243,13 @@ function loadMoldUpdateInfoFallback(mountPath) {
         return { name: fields[0], version: fields[1], arch: fields[2], path: path };
       });
     })).then(function (records) {
-      const packages = SYSTEM_UPDATE_MOLD_PACKAGES.map(function (name) {
+      const legacyNames = SYSTEM_UPDATE_MOLD_PACKAGES.map(function (name) {
+        return name.replace(/^mold-/, 'cloudstack-');
+      });
+      const useLegacy = !records.some(function (record) { return SYSTEM_UPDATE_MOLD_PACKAGES.includes(record.name); })
+        && records.some(function (record) { return legacyNames.includes(record.name); });
+      const required = useLegacy ? legacyNames : SYSTEM_UPDATE_MOLD_PACKAGES;
+      const packages = required.map(function (name) {
         const matches = records.filter(function (record) { return record.name == name; });
         if (matches.length == 0) {
           throw new Error('필수 Mold RPM이 없습니다: ' + name);
@@ -5253,18 +5259,19 @@ function loadMoldUpdateInfoFallback(mountPath) {
         }
         return matches[0];
       });
-      return ablestack.spawn([
-        command, '-q', '--qf', '%{VERSION}-%{RELEASE}\n', '--', 'cloudstack-common'
-      ], { superuser: true }).then(function (data) {
-        return String(data).trim() || 'N/A';
-      }).catch(function () {
-        return 'N/A';
+      function installedVersion(name) {
+        return ablestack.spawn([command, '-q', '--qf', '%{VERSION}-%{RELEASE}\n', '--', name], { superuser: true })
+          .then(function (data) { return String(data).trim(); })
+          .catch(function () { return ''; });
+      }
+      return installedVersion('mold-common').then(function (version) {
+        return version || installedVersion('cloudstack-common');
       }).then(function (currentVersion) {
         return {
           mold_rpm_dir: rpmDir,
           mold_packages: packages,
-          current_mold_version: currentVersion,
-          target_mold_version: packages.find(function (pkg) { return pkg.name == 'cloudstack-common'; }).version
+          current_mold_version: currentVersion || 'N/A',
+          target_mold_version: packages[0].version
         };
       });
     });

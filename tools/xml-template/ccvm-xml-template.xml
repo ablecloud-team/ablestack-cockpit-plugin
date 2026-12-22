@@ -9,6 +9,7 @@
   <currentMemory unit='GiB'><!--memory--></currentMemory>
   <vcpu placement='static'><!--cpu--></vcpu>
   <os>
+    <!-- libvirt resolves the q35 alias using the host's QEMU. -->
     <type arch='x86_64' machine='q35'>hvm</type>
     <loader readonly='yes' type='pflash'>/usr/share/edk2/ovmf/OVMF_CODE.fd</loader>
     <nvram>/var/lib/libvirt/qemu/nvram/ablestack-template-ccvm_VARS.fd</nvram>

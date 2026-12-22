@@ -2,6 +2,7 @@
 import ast
 import base64
 from configparser import ConfigParser
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,8 +12,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 
@@ -23,7 +25,57 @@ import config
 import cluster_enrollment
 import node_setup
 import provision
-from scvm_bonding import GUEST_NICS, bond_profiles, normalize_storage_bonds, pci_naming_rules
+from scvm_bonding import GUEST_NICS, bond_profiles, normalize_storage_bonds, passthrough_profile, pci_naming_rules
+
+
+class CenterImageInputTests(unittest.TestCase):
+    def test_fresh_center_writes_inputs_before_generating_image(self):
+        for kind in ("scvm", "ccvm"):
+            for blocked in (False, True):
+                with self.subTest(kind=kind, blocked=blocked), tempfile.TemporaryDirectory() as directory:
+                    plugin = Path(directory)
+                    target = plugin / "tools/vmconfig" / kind
+                    self.assertFalse(target.exists())
+                    if blocked:
+                        target.parent.mkdir(parents=True)
+                        target.touch()
+                    inputs = {
+                        "hosts": "192.0.2.11 cube1 # $HOSTNAME\n",
+                        "id_rsa": "fixture-private-key",
+                        "id_rsa.pub": "fixture-public-key",
+                    }
+                    args = SimpleNamespace(
+                        file1=str(target / "hosts"), file2=str(target / "id_rsa"), file3=str(target / "id_rsa.pub"),
+                        text1=inputs["hosts"], text2=inputs["id_rsa"], text3=inputs["id_rsa.pub"],
+                        hostname=kind, mgmt_ip="192.0.2.31", mgmt_prefix=24, mgmt_gw="192.0.2.1", dns="192.0.2.2",
+                        sn_nic=None, pn_ip="198.51.100.31", pn_prefix=24, cn_ip="203.0.113.31", cn_prefix=24,
+                        storage_bonds=None, storage_passthrough=False, host_names=["cube1"],
+                    )
+
+                    def generate(*command):
+                        self.assertEqual(command[-1], kind)
+                        for filename, content in inputs.items():
+                            self.assertEqual((target / filename).read_text(), content.rstrip("\n") + "\n")
+                        self.assertEqual(stat.S_IMODE((target / "id_rsa").stat().st_mode), 0o600)
+                        return json.dumps({"code": 200})
+
+                    generator = Mock(side_effect=generate)
+                    ablestack = SimpleNamespace(pluginpath=str(plugin), createReturn=lambda **result: json.dumps(result))
+                    spec = importlib.util.spec_from_file_location(
+                        "center_image", REPO / f"python/vm/create_{kind}_cloudinit.py")
+                    module = importlib.util.module_from_spec(spec)
+                    with patch.dict(sys.modules, {"ablestack": ablestack, "sh": SimpleNamespace(python3=generator)}), \
+                         patch.object(os, "system", return_value=0):
+                        spec.loader.exec_module(module)
+                        create = getattr(module, f"create{kind.capitalize()}Cloudinit")
+                        result = json.loads(create(args))
+                    if blocked:
+                        self.assertEqual(result["code"], 500)
+                        self.assertIn("초기 설정 이미지에 필요한 파일", result["val"])
+                        generator.assert_not_called()
+                    else:
+                        self.assertEqual(result["code"], 200)
+                        generator.assert_called_once()
 
 
 class CloudInitEnrollmentTests(unittest.TestCase):
@@ -113,17 +165,17 @@ class CloudInitEnrollmentTests(unittest.TestCase):
         self.assertTrue(entries)
         self.assertTrue(all(item["permissions"] == "0600" for item in entries))
 
-    def role_seed(self, vm, cluster_type="ablestack-hci", storage_bonds=None):
+    def role_seed(self, vm, cluster_type="ablestack-hci", storage_bonds=None, storage_passthrough=False):
         (self.root / "network-config.mgmt").write_text(yaml.safe_dump({"network": {"version": 1, "config": [
             {"type": "physical", "name": "enp0s20", "subnets": [{"type": "static", "address": "192.0.2.21/24"}]}
         ]}}))
         tree = ast.parse((REPO / "tools/cloudinit/gencloudinit.py").read_text())
         functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and
-                     node.name in ("genUserFromFile", "normalize_pubkey", vm + "Gen")]
+                     node.name in ("genMeta", "genUserFromFile", "normalize_pubkey", vm + "Gen")]
         namespace = {"json": json, "yaml": yaml, "base64": base64, "tmpdir": str(self.root),
                      "pluginpath": str(REPO), "os_type": cluster_type, "createReturn": lambda **kwargs: json.dumps(kwargs),
                      "bond_profiles": bond_profiles, "normalize_storage_bonds": normalize_storage_bonds,
-                     "pci_naming_rules": pci_naming_rules}
+                     "passthrough_profile": passthrough_profile, "pci_naming_rules": pci_naming_rules}
         exec(compile(ast.Module(body=functions, type_ignores=[]), "gencloudinit.py", "exec"), namespace)
         files = [self.root / filename for filename in ("public-key", "private-key", "hosts")]
         for path in files:
@@ -134,10 +186,13 @@ class CloudInitEnrollmentTests(unittest.TestCase):
         self.data.write_text(yaml.safe_dump(data))
         if vm == "scvm":
             namespace["scvmGen"](pn_nic="enp0s21", pn_ip="198.51.100.11", cn_nic="enp0s22", cn_ip="203.0.113.11",
-                                 storage_bonds=storage_bonds)
+                                 storage_bonds=storage_bonds, storage_passthrough=storage_passthrough)
             hostname, address, bundle = "scvm1", "192.0.2.21", self.bundle
         else:
-            namespace["ccvmGen"](sn_nic=None, sn_ip=None, sn_prefix=None, sn_gw=None, sn_dns=None)
+            deployment_id = "7275a4d8-f200-11f1-af7c-0024816b756c"
+            namespace["genMeta"]("ccvm", instance_id=deployment_id)
+            namespace["ccvmGen"](sn_nic=None, sn_ip=None, sn_prefix=None, sn_gw=None, sn_dns=None,
+                                 deployment_id=deployment_id)
             hostname, address, bundle = "ccvm", "192.0.2.31", self.root / "ccvm"
             bundle.mkdir()
             (bundle / "agent.json").write_text(json.dumps({"enabled": True, "node_id": hostname, "listen": address}))
@@ -147,7 +202,7 @@ class CloudInitEnrollmentTests(unittest.TestCase):
             self.attach(hostname, address, "enp0s20")
         return yaml.safe_load(self.data.read_text())
 
-    def test_non_bonded_scvm_enables_cockpit_without_seeding_a_nic_rename(self):
+    def test_bridged_scvm_enables_cockpit_without_seeding_a_nic_rename(self):
         for cluster_type in ("ablestack-hci", "ablestack-hci-filesystem", "powerflex"):
             with self.subTest(cluster_type=cluster_type):
                 seed = self.role_seed("scvm", cluster_type)
@@ -156,14 +211,15 @@ class CloudInitEnrollmentTests(unittest.TestCase):
                     "set -eu",
                     ["/bin/sh", enrollment + "/bootstrap-vm.sh", enrollment],
                     ["/usr/bin/systemctl", "enable", "--now", "cockpit.socket"],
+                    ["/bin/bash", "/usr/local/sbin/ablestack-vm-root-ssh"],
                     ["/usr/bin/passwd", "--expire", "ablestack"],
-                    ["/usr/bin/passwd", "--expire", "root"],
                 ])
                 users = {user["name"]: user for user in seed["users"]}
                 self.assertNotIn("ablecloud", users)
                 operator = users["ablestack"]
                 self.assertEqual(operator["gecos"], "ablestack")
                 self.assertTrue(operator["hashed_passwd"].startswith("$6$"))
+                self.assert_root_key_policy(seed, users["root"])
                 self.assertEqual(operator["sudo"], "ALL=(ALL) NOPASSWD:ALL")
                 self.assertEqual(operator["ssh_authorized_keys"], ["fixture"])
                 if cluster_type.startswith("ablestack-hci"):
@@ -186,8 +242,37 @@ class CloudInitEnrollmentTests(unittest.TestCase):
                 self.assertEqual([nic["name"] for nic in network], ["enp0s20", "enp0s21", "enp0s22"])
                 self.assertEqual([nic["mtu"] for nic in network[1:]], [9000, 9000])
 
+    def test_scvm_single_passthrough_applies_static_profiles_by_guest_pci_path(self):
+        seed = self.role_seed("scvm", storage_passthrough=True)
+        network = yaml.safe_load((self.root / "network-config").read_text())["network"]["config"]
+        self.assertEqual([nic["name"] for nic in network], ["enp0s20"])
+        self.assertNotIn("power_state", seed)
+        self.assertFalse(any("udev/rules.d" in file["path"] for file in seed["write_files"]))
+        profiles = {Path(file["path"]).stem: file for file in seed["write_files"] if file["path"].endswith(".nmconnection")}
+        self.assertEqual(set(profiles), {"ablestack-storage-pn", "ablestack-storage-cn"})
+        self.assertIn(["/usr/bin/nmcli", "connection", "load", *[file["path"] for file in profiles.values()]], seed["runcmd"])
+        for role, path, ip in (("pn", "pci-0000:00:15.0;", "198.51.100.11/24"),
+                               ("cn", "pci-0000:00:16.0;", "203.0.113.11/24")):
+            name = f"ablestack-storage-{role}"
+            self.assertEqual(profiles[name]["permissions"], "0600")
+            profile = ConfigParser()
+            profile.read_string(base64.b64decode(profiles[name]["content"]).decode())
+            self.assertEqual(profile["connection"]["id"], name)
+            self.assertNotIn("interface-name", profile["connection"])
+            self.assertTrue(profile["connection"].getboolean("autoconnect"))
+            self.assertEqual(profile["match"]["path"], path)
+            self.assertEqual(profile["ethernet"].getint("mtu"), 9000)
+            self.assertEqual(profile["ipv4"]["address1"], ip)
+            self.assertEqual(profile["ipv4"]["method"], "manual")
+            self.assertTrue(profile["ipv4"].getboolean("never-default"))
+            self.assertIn(["/usr/bin/nmcli", "--wait", "0", "connection", "up", "id", name], seed["runcmd"])
+
     def test_ccvm_enrolls_agent_but_disables_cockpit_and_stops_its_web_service(self):
         seed = self.role_seed("ccvm")
+        metadata = yaml.safe_load((self.root / "meta-data").read_text())
+        identity = next(item for item in seed["write_files"] if item["path"] == "/etc/ablestack/ccvm-deployment-id")
+        self.assertEqual(identity["content"].strip(), metadata["instance-id"])
+        self.assertEqual(metadata["local-hostname"], "ccvm")
         commands = seed["runcmd"]
         self.assertEqual(commands[1], ["/bin/sh", "/var/lib/ablestack/cube-agent/enrollment/ccvm/bootstrap-vm.sh",
                                        "/var/lib/ablestack/cube-agent/enrollment/ccvm"])
@@ -198,15 +283,24 @@ class CloudInitEnrollmentTests(unittest.TestCase):
                              for command in seed.get("bootcmd", []) + commands))
         self.assertEqual(commands[-3:], [
             ["existing-bootstrap"],
+            ["/bin/bash", "/usr/local/sbin/ablestack-vm-root-ssh"],
             ["/usr/bin/passwd", "--expire", "ablestack"],
-            ["/usr/bin/passwd", "--expire", "root"],
         ])
         users = {user["name"]: user for user in seed["users"]}
         self.assertNotIn("ablecloud", users)
         self.assertNotIn("ablestack-cephadm", users)
         operator = users["ablestack"]
         self.assertEqual(operator["gecos"], "ablestack")
+        self.assertTrue(operator["hashed_passwd"].startswith("$6$"))
+        self.assert_root_key_policy(seed, users["root"])
         self.assertEqual(operator["sudo"], "ALL=(ALL) NOPASSWD:ALL")
+
+    def assert_root_key_policy(self, seed, root):
+        self.assertEqual(root, {"name": "root", "lock_passwd": True, "ssh_authorized_keys": ["fixture"]})
+        self.assertTrue(seed["ssh_deletekeys"])
+        script = next(file for file in seed["write_files"] if file["path"] == "/usr/local/sbin/ablestack-vm-root-ssh")
+        self.assertEqual(script["permissions"], "0700")
+        self.assertEqual(base64.b64decode(script["content"]), (REPO / "shell/host/vm-root-ssh.sh").read_bytes())
 
     def test_scvm_seed_applies_each_mtu_to_its_bond_and_member_interfaces(self):
         seed = self.role_seed("scvm", storage_bonds={
@@ -257,7 +351,7 @@ class CloudInitEnrollmentTests(unittest.TestCase):
         self.assertNotIn('ATTR{address}', names)
         self.assertEqual(seed["power_state"], {"mode": "reboot"})
         self.assertIn(["/usr/bin/systemctl", "enable", "--now", "cockpit.socket"], seed["runcmd"])
-        self.assertEqual(seed["runcmd"][-1], ["/usr/bin/passwd", "--expire", "root"])
+        self.assertEqual(seed["runcmd"][-1], ["/usr/bin/passwd", "--expire", "ablestack"])
         self.assertNotIn("sortEth.sh", yaml.safe_dump(seed))
 
     def test_scvm_802_3ad_profile_keeps_the_configured_lacp_rate(self):

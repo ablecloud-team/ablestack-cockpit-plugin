@@ -36,7 +36,15 @@ export interface VersionUpdateRunResult extends VersionUpdateInfo {
   logFile: string;
 }
 
+export interface VersionUpdateJob {
+    id: string;
+    state: string;
+    stage: string;
+    detail: string;
+}
+
 export interface VersionUpdateLog {
+    job?: VersionUpdateJob;
   logFile: string;
   text: string;
 }
@@ -228,14 +236,14 @@ export async function runVersionUpdate(
     return normalizeRunResult(parsed);
 }
 
-export async function fetchVersionUpdateLog(updateType: VersionUpdateType): Promise<VersionUpdateLog> {
+export async function fetchVersionUpdateLog(updateType: VersionUpdateType, jobId?: string): Promise<VersionUpdateLog> {
     const parsed = await requestCubeApi<VersionUpdateResponse>("/api/v1/cube/version/update", {
         method: "POST",
         connectTimeoutSeconds: 10,
         maxTimeSeconds: 30,
-        body: { action: "log", update_type: updateType },
+        body: { action: "log", update_type: updateType, ...(jobId ? { job_id: jobId } : {}) },
     });
     assertSuccess(parsed, "업데이트 로그를 불러올 수 없습니다.");
-    const val = infoValue(parsed) as VersionUpdateInfoResponse & { text?: string };
-    return { logFile: normalizeString(val.log_file), text: normalizeString(val.text) };
+    const val = infoValue(parsed) as VersionUpdateInfoResponse & { text?: string; job?: VersionUpdateJob };
+    return { logFile: normalizeString(val.log_file), text: normalizeString(val.text), job: val.job };
 }

@@ -311,6 +311,9 @@ esac
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
         dispatcher = buildroot / "etc/NetworkManager/dispatcher.d/90-cube-agent-setup"
         self.assertEqual(stat.S_IMODE(dispatcher.stat().st_mode), 0o755)
+        hook = buildroot / "etc/libvirt/hooks/qemu.d/50-ablestack-scvm-hugepages"
+        self.assertIn("/etc/libvirt/hooks/qemu.d/50-ablestack-scvm-hugepages", spec.split("%files agent")[0])
+        self.assertEqual(stat.S_IMODE(hook.stat().st_mode), 0o755)
 
     def test_agent_update_preserves_service_state_and_initialization_policy(self):
         log = self.root / "systemctl.log"

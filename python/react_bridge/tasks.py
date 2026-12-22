@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from urllib.parse import urlsplit
 from progress import write_progress
 
 DIRECTORY = Path('/var/lib/ablestack/react-tasks')
@@ -108,8 +109,9 @@ def start(request, kind='operation'):
     folder.mkdir(mode=0o700)
     if request['path'] in ('/api/v1/cube/scvm/bootstrap', '/api/v1/cube/ccvm/bootstrap'):
         kind = 'center-bootstrap'
+    hci_gfs = request['path'] == '/api/v1/cube/gfs/manage' and request.get('body', {}).get('action') == 'add-hci-gfs'
     state = {'job_id': task_id, 'kind': kind, 'status': 'queued', 'mode': request.get('body', {}).get('mode', 'partial'),
-             'cancellable': request.get('path') != '/api/v1/cube/disk/initialize',
+             'cancellable': urlsplit(request.get('path', '')).path != '/api/v1/cube/disk/initialize' and not hci_gfs,
              'message': '작업을 준비하고 있습니다.', 'current_step': '', 'steps': [],
              'created_at': now(), 'started_at': '', 'finished_at': ''}
     save(folder / 'request.json', request)
@@ -151,7 +153,7 @@ def snapshot(task_id):
         # Tasks created by an earlier RPM can also be stopped after upgrading.
         try:
             request = json.loads((folder / 'request.json').read_text())
-            state['cancellable'] = request.get('path') != '/api/v1/cube/disk/initialize'
+            state['cancellable'] = urlsplit(request.get('path', '')).path != '/api/v1/cube/disk/initialize'
         except (OSError, ValueError):
             state['cancellable'] = False
     messages = []
@@ -174,7 +176,7 @@ def cancel(task_id):
     if state['status'] in TERMINAL:
         return state
     if not state.get('cancellable'):
-        raise ValueError('디스크 초기화는 실행 도중 중단할 수 없습니다. 디스크별 결과를 기다려 주세요.')
+        raise ValueError('디스크 초기화 및 구성은 실행 도중 중단할 수 없습니다. 작업 결과를 기다려 주세요.')
     worker = json.loads((folder / 'worker.json').read_text())
     if not worker_alive(worker, task_id):
         return snapshot(task_id)
@@ -228,6 +230,10 @@ class Reporter:
     def update(self, **values):
         self.state.update(values)
         save(self.folder / 'state.json', self.state)
+
+    def phase(self, name):
+        self.state['steps'][-1]['phase'] = name
+        self.update()
 
     def step(self, name, message, function):
         self.update(current_step=name, message=message)

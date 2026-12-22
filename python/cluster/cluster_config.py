@@ -39,6 +39,7 @@ def createArgumentParser():
     parser.add_argument('action', choices=['insert','insertScvmHost','insertAllHost','remove','check','reset','reset-sync'], help='choose one of the actions')
     parser.add_argument('-t', '--type', metavar='[OS Type]', type=str, help='input Value to OS Type')
     parser.add_argument('-cmi', '--ccvm-mngt-ip', metavar='[cloudcenter vm IP information]', type=str, help='input Value to coludcenter vm IP information')
+    parser.add_argument('--existing-cloud-center', type=json.loads, help='Existing Mold connection settings for a new cluster')
     parser.add_argument('-mnc', '--mngt-nic-cidr', metavar='[management Nic cidr]', type=str, help='input Value to management Nic cidr')
     parser.add_argument('-mng', '--mngt-nic-gw', metavar='[management Nic gateway]', type=str, help='input Value to management Nic gateway')
     parser.add_argument('-mnd', '--mngt-nic-dns', metavar='[management Nic DNS]', type=str, help='management Nic DNS')
@@ -118,6 +119,10 @@ def insert(args):
             json_data["clusterConfig"]["type"] = args.type
         if args.ccvm_mngt_ip is not None:
             json_data["clusterConfig"]["ccvm"]["ip"] = args.ccvm_mngt_ip
+        if args.type in ("ablestack-hci", "ablestack-vm") and args.existing_cloud_center:
+            json_data["clusterConfig"]["cloud_center"] = args.existing_cloud_center
+            json_data["clusterConfig"]["ccvm"]["ip"] = ""
+            json_data["clusterConfig"]["pcsCluster"] = {}
         if args.extenal_timeserver is not None:
             json_data["clusterConfig"]["extenal_timeserver"] = args.extenal_timeserver
 
@@ -441,6 +446,7 @@ def remove(args):
 def reset_cluster_config():
     clusterConfig = json_data["clusterConfig"]
     clusterConfig["type"] = ""
+    clusterConfig.pop("cloud_center", None)
     clusterConfig["ccvm"]["ip"] = ""
     clusterConfig["gwvm"]["ip"] = ""
     clusterConfig["gwvm"]["pn"] = ""

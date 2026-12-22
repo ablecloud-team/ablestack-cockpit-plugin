@@ -40,7 +40,10 @@ class FakeClient:
         self.events.append(('upload', target, Path(source).name, destination))
 
     def execute(self, target, argv, **options):
-        if '-c' in argv and argv[0] == 'python3':
+        if argv == ['ceph', 'fsid'] or argv == ['python3', '-c', bootstrap.CCVM_RECORD_ID]:
+            self.events.append(('identity', target, argv))
+            result = subprocess.CompletedProcess(argv, 0, b'7275a4d8-f200-11f1-af7c-0024816b756c\n', b'')
+        elif '-c' in argv and argv[0] == 'python3':
             self.events.append(('probe', target, argv, options['timeout']))
             record_waits = '''
 import os
@@ -134,7 +137,9 @@ sys.exit(1 if failed else 0)
         self.hosts_file.write_text(HOSTS + '198.51.100.31 pn-ccvm\n')
         client = FakeClient(self.environment)
         output, logfile = self.configure(client)
-        self.assertEqual([event[0] for event in client.events], ['probe', 'upload', 'bootstrap', 'status', 'status'])
+        self.assertEqual([event[0] for event in client.events], ['probe', 'upload', 'bootstrap', 'identity', 'status', 'status'])
+        for event in client.events[-2:]:
+            self.assertEqual(event[2][-2:], ['scvm-complete', '7275a4d8-f200-11f1-af7c-0024816b756c'])
         self.assertEqual(client.events[0][1], 'scvm')
         calls = [json.loads(line) for line in self.pings.read_text().splitlines()]
         self.assertEqual(len(calls), 15)
@@ -175,7 +180,7 @@ sys.exit(1 if failed else 0)
                 output, _ = self.configure(client)
                 self.assertEqual(self.waits.read_text().splitlines(), ['10'] * retries)
                 self.assertEqual(len(self.pings.read_text().splitlines()), 15 * (retries + 1))
-                self.assertEqual([event[0] for event in client.events], ['probe', 'upload', 'bootstrap', 'status', 'status'])
+                self.assertEqual([event[0] for event in client.events], ['probe', 'upload', 'bootstrap', 'identity', 'status', 'status'])
                 wait = f'10초간 기다린 뒤 다시 검사합니다. ({retries}/3)'
                 self.assertLess(output.index(wait), output.index('통신 검사가 정상적으로 완료되었습니다'))
                 self.assertNotIn('통신 실패', output)
@@ -226,6 +231,22 @@ sys.exit(1 if failed else 0)
         self.assertEqual(client.events[1][2][-1], 'hv')
         self.assertIn('데이터베이스 구성 단계', output)
         self.assertEqual([event[1] for event in client.events if event[0] == 'status'], ['cube1', 'cube2'])
+        self.assertEqual(client.events[3][2][-2:], ['ccvm-complete', '7275a4d8-f200-11f1-af7c-0024816b756c'])
+
+    def test_first_install_saves_completion_if_optional_identity_lookup_fails(self):
+        class MissingIdentity(FakeClient):
+            def execute(self, target, argv, **options):
+                if argv in (['ceph', 'fsid'], ['python3', '-c', bootstrap.CCVM_RECORD_ID]):
+                    raise RuntimeError('optional identity lookup unavailable')
+                return super().execute(target, argv, **options)
+
+        for kind in ('scvm', 'ccvm'):
+            with self.subTest(kind=kind):
+                client = MissingIdentity(self.environment)
+                output, _ = self.configure(client, kind)
+                self.assertIn('설치 식별자를 조회하지 못했습니다. 구성 완료 상태를 저장합니다.', output)
+                self.assertEqual([event[2][-2:] for event in client.events if event[0] == 'status'],
+                                 [[kind + '-complete', ''], [kind + '-complete', '']])
 
     def test_jumbo_probe_transport_failure_never_uploads_or_runs_the_bootstrap(self):
         class UnreachableClient(FakeClient):
@@ -271,7 +292,7 @@ sys.exit(1 if failed else 0)
                                            reconfigure_fsid=fsid)
         self.assertEqual(client.events[1:5], [('clean', node, ['clean', role, '/properties', fsid])
                                              for node, role in targets])
-        self.assertEqual([event[0] for event in client.events[5:]], ['upload', 'bootstrap', 'status', 'status'])
+        self.assertEqual([event[0] for event in client.events[5:]], ['upload', 'bootstrap', 'identity', 'status', 'status'])
 
     def test_reconfigure_plan_checks_every_host_and_scvm_and_refuses_existing_osds(self):
         fsid = '12345678-abcd-4321-9876-0123456789ab'
@@ -350,6 +371,41 @@ image=fixture
 conffile=fixture
 """
         subprocess.run(['bash', '-c', fixture + cephadm_account + '\n' + source[start:stop]], check=True)
+
+    def test_cephadm_account_preparation_checks_sudoers_without_using_pam(self):
+        source = (REPO / 'shell/host/scvm_bootstrap.sh').read_text()
+        preparation = source.split("<<'CEPHADM_SSH'\n", 1)[1].split('\nCEPHADM_SSH', 1)[0]
+        preparation = preparation.replace('/root/.ssh/id_rsa.pub', './id_rsa.pub')
+        preparation = preparation.replace('/etc/sudoers.d/', './sudoers.d/')
+        (self.root / 'id_rsa.pub').write_text('fixture key\n')
+        (self.root / 'home/.ssh').mkdir(parents=True)
+        (self.root / 'home/.ssh/authorized_keys').write_text('fixture key\n')
+        (self.root / 'sudoers.d').mkdir()
+        fixture = """
+id() { test "$*" = '-u ablestack-cephadm'; }
+getent() { printf '%s\\n' 'ablestack-cephadm:x:1001:1001::./home:/bin/bash'; }
+runuser() { printf 'runuser\\n' >> trace; return 1; }
+sudo() { printf 'sudo\\n' >> trace; return 1; }
+visudo() {
+  case "$1" in
+    -cf) printf 'visudo staged\\n' >> trace
+         grep -Fxq 'ablestack-cephadm ALL=(ALL) NOPASSWD:ALL' "$2" ;;
+    -c) printf 'visudo installed\\n' >> trace
+        test -r ./sudoers.d/90-ablestack-cephadm && test ! -e deny-policy ;;
+    *) return 1 ;;
+  esac
+}
+"""
+        command = ['bash', '-c', fixture + preparation, 'prepare', 'ablestack-cephadm']
+        for _ in range(2):
+            subprocess.run(command, cwd=self.root, check=True)
+        self.assertEqual((self.root / 'trace').read_text().splitlines(),
+                         ['visudo staged', 'visudo installed', 'visudo installed'])
+        self.assertEqual((self.root / 'sudoers.d/90-ablestack-cephadm').stat().st_mode & 0o777, 0o440)
+        (self.root / 'deny-policy').touch()
+        failure = subprocess.run(command, cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn('Glue 자동화 계정 sudoers 설정', failure.stdout)
 
     def test_progress_filter_handles_split_utf8_and_unterminated_lines_without_exposing_raw_output(self):
         logfile, output = io.BytesIO(), io.StringIO()

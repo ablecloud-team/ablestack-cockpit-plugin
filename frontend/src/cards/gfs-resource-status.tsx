@@ -12,11 +12,7 @@ import {
   MenuToggle,
 } from "@patternfly/react-core";
 
-import {
-  STATUS_LOADING_LABEL,
-  STATUS_UNKNOWN_LABEL,
-  StatusLoadingMessage,
-} from "./status-loading";
+import { StatusLoadingMessage } from "./status-loading";
 import WwnListModal from "./wwn-list-modal";
 import ActionProgressModal from "../components/common/ActionProgressModal";
 import type { ActionProgressPhase } from "../components/common/ActionProgressModal";
@@ -26,6 +22,7 @@ import { useStatusPolling } from "../hooks/useStatusPolling";
 import {
   fetchGfsResourceStatus,
   GFS_RESOURCE_STATUS_FALLBACK,
+  type GfsResourceStatusData,
 } from "../services/api/gfs-resource-status";
 import {
   formatMultipathSyncAction,
@@ -40,6 +37,7 @@ import {
   type GfsHost,
 } from "../services/api/card-actions";
 import {
+  clusterStatusMeta,
   DotStatus,
   InfoGrid,
   InfoItem,
@@ -47,22 +45,62 @@ import {
 } from "./status-card-layout";
 import "./status-card.scss";
 
-const STATUS_META = {
-  HEALTH_OK: {
-    label: "Health OK",
-    color: "green",
-  },
-  HEALTH_WARN: {
-    label: "Health Warn",
-    color: "orange",
-  },
-  HEALTH_ERR: {
-    label: "Health Err",
-    color: "red",
-  },
-};
+export function GfsResourceSummary({ data, isCollecting }: { data: GfsResourceStatusData; isCollecting: boolean }) {
+  const fenceStatus = clusterStatusMeta(data.fenceDeviceStatus, isCollecting);
+  const lockStatus = clusterStatusMeta(data.lockDeviceStatus, isCollecting);
+  const gfsStatus = clusterStatusMeta(data.gfsDeviceStatus, isCollecting);
 
-export default function GfsResourceStatus({ pollingEnabled = true, readOnly = false }: { pollingEnabled?: boolean; readOnly?: boolean }) {
+  return (
+    <InfoGrid className="ct-status-card__info-grid--gfs-resource">
+      <InfoItem label="펜스 장치 상태">
+        <DotStatus tone={fenceStatus.color}>{fenceStatus.label}</DotStatus>
+      </InfoItem>
+      <InfoItem label="잠금 장치 상태">
+        <DotStatus tone={lockStatus.color}>{lockStatus.label}</DotStatus>
+      </InfoItem>
+      <InfoItem label="GFS2 마운트 장치 상태">
+        <DotStatus tone={gfsStatus.color}>{gfsStatus.label}</DotStatus>
+      </InfoItem>
+    </InfoGrid>
+  );
+}
+
+export function GfsResourceDetails({ data }: { data: GfsResourceStatusData }) {
+  return (
+    <details className="ct-status-card__storage-details">
+      <summary>스토리지 클러스터 상세</summary>
+      <InfoGrid>
+        <InfoItem label="펜스 장치 상세" full mono>
+          {data.fenceDeviceDetail || "N/A"}
+        </InfoItem>
+        <InfoItem label="잠금 장치 상세" full mono>
+          <span className="ct-status-card__line-stack">
+            {data.lockDeviceDetails.length > 0
+              ? data.lockDeviceDetails.map((line, index) => (
+                  <span key={`${line}-${index}`}>{line}</span>
+                ))
+              : <span>N/A</span>}
+          </span>
+        </InfoItem>
+        <InfoItem label="GFS2 마운트 장치 상세" full mono>
+          <span className="ct-status-card__line-stack">
+            {data.gfsDeviceDetails.length > 0
+              ? data.gfsDeviceDetails.map((line, index) => (
+                  <span key={`${line}-${index}`}>{line}</span>
+                ))
+              : <span>N/A</span>}
+          </span>
+        </InfoItem>
+      </InfoGrid>
+    </details>
+  );
+}
+
+export default function GfsResourceStatus({
+  pollingEnabled = true,
+  title = "GFS 리소스 상태",
+  onClusterStatusChange,
+}: { pollingEnabled?: boolean; title?: string; onClusterStatusChange?: (status: string) => void }) {
   const [isOpen, setIsOpen] = React.useState(false);
   const [isExternalStorageSyncModalOpen, setIsExternalStorageSyncModalOpen] = React.useState(false);
   const [isExternalStorageRescanModalOpen, setIsExternalStorageRescanModalOpen] = React.useState(false);
@@ -87,13 +125,18 @@ export default function GfsResourceStatus({ pollingEnabled = true, readOnly = fa
     message: string;
   }>({ isOpen: false, title: "호스트 제거", phase: "running", message: "" });
 
+  const handleStatusLoad = React.useCallback((status: GfsResourceStatusData) => {
+    onClusterStatusChange?.(status.clusterStatus);
+  }, [onClusterStatusChange]);
   const handleStatusError = React.useCallback((error: unknown) => {
     console.error("gfs resource status API error:", error);
-  }, []);
+    onClusterStatusChange?.(GFS_RESOURCE_STATUS_FALLBACK.clusterStatus);
+  }, [onClusterStatusChange]);
   const { data, isCollecting, refresh } = useStatusPolling({
     fetcher: fetchGfsResourceStatus,
     fallback: GFS_RESOURCE_STATUS_FALLBACK,
     enabled: pollingEnabled,
+    onSuccess: handleStatusLoad,
     onError: handleStatusError,
   });
 
@@ -216,27 +259,13 @@ export default function GfsResourceStatus({ pollingEnabled = true, readOnly = fa
     }
   };
 
-  const statusDetail = (statusKey: string) => (
-    isCollecting
-      ? {
-        label: STATUS_LOADING_LABEL,
-        color: "orange",
-      }
-      : (STATUS_META as any)[statusKey] ?? {
-        label: statusKey || STATUS_UNKNOWN_LABEL,
-        color: "orange",
-      }
-  );
-  const fenceStatus = statusDetail(data.fenceDeviceStatus);
-  const lockStatus = statusDetail(data.lockDeviceStatus);
-  const gfsStatus = statusDetail(data.gfsDeviceStatus);
 
   return (
     <Card className="ct-status-card">
       <CardHeader
         className="ct-status-card__header"
         actions={{
-          actions: !readOnly && (
+          actions: (
             <Dropdown
               className="ct-status-card__dropdown"
               isOpen={isOpen}
@@ -284,8 +313,7 @@ export default function GfsResourceStatus({ pollingEnabled = true, readOnly = fa
       >
         <CardTitle>
           <StatusCardHeading
-            icon={<span className="ct-status-card__emoji" aria-hidden="true">⛓</span>}
-            title="GFS 리소스 상태"
+            title={title}
             subtitle="Global File System"
             tone="gfs"
           />
@@ -293,44 +321,8 @@ export default function GfsResourceStatus({ pollingEnabled = true, readOnly = fa
       </CardHeader>
 
       <CardBody>
-        <InfoGrid className="ct-status-card__info-grid--gfs-resource">
-          <InfoItem label="펜스 장치 상태">
-            <DotStatus tone={fenceStatus.color}>
-              {fenceStatus.label}
-            </DotStatus>
-          </InfoItem>
-          <InfoItem label="잠금 장치 상태">
-            <DotStatus tone={lockStatus.color}>
-              {lockStatus.label}
-            </DotStatus>
-          </InfoItem>
-          <InfoItem label="GFS2 마운트 장치 상태">
-            <DotStatus tone={gfsStatus.color}>
-              {gfsStatus.label}
-            </DotStatus>
-          </InfoItem>
-          <InfoItem label="펜스 장치 상세" full mono>
-            {data.fenceDeviceDetail || "N/A"}
-          </InfoItem>
-          <InfoItem label="잠금 장치 상세" full mono>
-            <span className="ct-status-card__line-stack">
-              {data.lockDeviceDetails.length > 0
-                ? data.lockDeviceDetails.map((line, index) => (
-                    <span key={`${line}-${index}`}>{line}</span>
-                  ))
-                : <span>N/A</span>}
-            </span>
-          </InfoItem>
-          <InfoItem label="GFS2 마운트 장치 상세" full mono>
-            <span className="ct-status-card__line-stack">
-              {data.gfsDeviceDetails.length > 0
-                ? data.gfsDeviceDetails.map((line, index) => (
-                    <span key={`${line}-${index}`}>{line}</span>
-                  ))
-                : <span>N/A</span>}
-            </span>
-          </InfoItem>
-        </InfoGrid>
+        <GfsResourceSummary data={data} isCollecting={isCollecting} />
+        <GfsResourceDetails data={data} />
       </CardBody>
 
       <CardFooter
@@ -338,7 +330,7 @@ export default function GfsResourceStatus({ pollingEnabled = true, readOnly = fa
         style={{ color: isCollecting ? "#f0ab00" : data.footerColor }}
       >
         {isCollecting ? (
-          <StatusLoadingMessage>GFS 리소스 상태를 확인하고 있습니다.</StatusLoadingMessage>
+          <StatusLoadingMessage>{title}를 확인하고 있습니다.</StatusLoadingMessage>
         ) : data.footerMessage}
       </CardFooter>
 

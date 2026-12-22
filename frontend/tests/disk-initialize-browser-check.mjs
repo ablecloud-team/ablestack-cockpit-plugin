@@ -20,7 +20,7 @@ loader:{'.woff2':'file','.woff':'file','.ttf':'file','.svg':'file'},
 plugins:[sassPlugin({silenceDeprecations:['legacy-js-api','import','global-builtin','color-functions']}),
 {name:'fixture',setup(builder){builder.onLoad({filter:/platform\/cockpit\.ts$/},()=>({contents:'export default window.__cockpit;',loader:'ts'}));}}]});
 await writeFile(path.join(output,'index.html'),`<!doctype html><html lang="ko" class="pf-v6-theme-dark"><head><meta charset="utf-8"><link rel="stylesheet" href="app.css"></head><body><div id="app"></div><script>
-window.__requests=[];window.__mode='success';window.__raw=[
+window.__requests=[];window.__mode='success';window.__deployJob=null;window.__raw=[
 {name:'sda',kname:'sda',path:'/dev/sda',size:'223.6G',type:'disk',children:[{name:'sda1',type:'part',mountpoints:['/']}]},
 ...['sdb','sdc'].map(name=>({name,kname:name,path:'/dev/'+name,size:'894.3G',type:'disk',model:'Fixture SATA',children:[{name:name+'1',type:'part'}]})),
 {name:'sdd',kname:'sdd',path:'/dev/sdd',size:'2.2T',type:'disk'}];
@@ -28,10 +28,18 @@ window.__cockpit={spawn(argv){if(argv[0]==='hostname')return Promise.resolve('ab
 const operation=new Promise(done=>resolve=done);operation.input=payload=>{const request=JSON.parse(payload);window.__requests.push(request);
 let response={code:200,val:{}};
 if(request.path==='/api/v1/cube/disk?action=list')response={code:200,val:{raidcontrollers:[{Slot:'0000:5f:00.0',Class:'RAID bus controller',Vendor:'Fixture'}],blockdevices:window.__raw}};
-if(request.path==='/api/v1/cube/nics?action=detail')response={code:200,val:{bridges:[{DEVICE:'bridge0',TYPE:'bridge',STATE:'connected'},{DEVICE:'virbr0',TYPE:'bridge',STATE:'connected'}]}};
-if(request.path==='/api/v1/cube/cluster/config')response={clusterConfig:{type:'ablestack-hci',hosts:[]}};
+if(request.path==='/api/v1/cube/nics?action=detail')response={code:200,val:{bridges:['bridge0','storage0','replica0','virbr0'].map(DEVICE=>({DEVICE,TYPE:'bridge',STATE:'connected'}))}};
+if(request.path==='/api/v1/cube/cluster/config')response={clusterConfig:{type:'ablestack-hci',hosts:[1,2,3].map(index=>({
+index:String(index),hostname:'ablecube'+index,ablecube:'192.0.2.'+index,ablecubePn:'198.51.100.'+index,
+scvmMngt:'192.0.2.'+(index+10),scvm:'198.51.100.'+(index+10),scvmCn:'203.0.113.'+index})),
+ccvm:{ip:'192.0.2.30'},mngtNic:{cidr:'24',gw:'192.0.2.254',dns:'192.0.2.53'}}};
 if(request.path==='/api/v1/cube/system/config')response={code:200,val:{ui:{}}};
 if(request.path==='/api/v1/cube/_tasks')response={code:200,jobs:[]};
+if(request.path==='/api/v1/cube/deploy/run'){
+window.__deployJob={code:202,job_id:'fixture-scvm',status:'running',steps:[{name:'scvm_prepare',status:'running',phase:'initialize'}]};
+response=window.__deployJob;
+}
+if(request.path==='/api/v1/cube/deploy/jobs')response={code:200,jobs:window.__deployJob?[window.__deployJob]:[]};
 if(request.path==='/api/v1/cube/disk/initialize'){
 if(request.method==='GET')response={code:200,hostname:'ablecube1',disks:window.__raw.map(d=>({path:d.path,identity:d.name,
  label:d.path+' · '+d.size,can_initialize:d.name!=='sda',reason:d.name==='sda'?'운영체제 디스크 사용 중':'',state:d.children?.length?'파티션이 있습니다.':'파티션 없음'}))};
@@ -52,7 +60,14 @@ const dialog=page.getByRole('dialog',{name:'스토리지센터 가상머신 배�
 const next=dialog.getByRole('button',{name:'다음',exact:true});
 const start=async()=>{
 await page.goto('about:blank');await page.goto(pathToFileURL(path.join(output,'index.html')).href);
-await dialog.waitFor();await next.click();await next.click();
+await dialog.waitFor();await next.click();
+const cpu=dialog.locator('#storage-vm-cpu');
+const memory=dialog.locator('#storage-vm-memory');
+assert.deepEqual(await cpu.locator('option').allTextContents(),['8 vCore','16 vCore','32 vCore']);
+assert.deepEqual(await memory.locator('option').allTextContents(),['16 GiB','32 GiB','64 GiB']);
+await cpu.selectOption('32');
+await memory.selectOption('64');
+await next.click();
 await dialog.getByRole('checkbox',{name:'/dev/sdb · 894.3G',exact:true}).waitFor();
 };
 const openConfirmation=async()=>{
@@ -129,9 +144,37 @@ assert.equal(await dialog.getByRole('checkbox',{name:'/dev/sdc · 894.3G · Fixt
 assert.equal(await dialog.getByRole('checkbox',{name:'/dev/sdb · 894.3G · Fixture SATA',exact:true}).isDisabled(),false);
 await dialog.getByRole('checkbox',{name:'/dev/sdb · 894.3G · Fixture SATA',exact:true}).check();
 await next.click();
+await dialog.locator('#storage-vm-mgmt-bridge').click();
+await dialog.getByRole('option',{name:/^bridge0/}).click();
 assert.equal(await dialog.locator('#storage-vm-mgmt-bridge').getAttribute('value'),'bridge0');
+await dialog.getByRole('radio',{name:'Bridge 네트워크 구성',exact:true}).check();
+await dialog.locator('#storage-vm-storage-bridge').click();
+await dialog.getByRole('option',{name:/^storage0/}).click();
+await dialog.locator('#storage-vm-replica-bridge').click();
+await dialog.getByRole('option',{name:/^replica0/}).click();
+await next.click();
+await next.click();
+await dialog.getByRole('button',{name:'구성',exact:true}).click();
+await page.getByRole('dialog',{name:'스토리지센터 가상머신 배포 진행 확인',exact:true}).getByRole('button',{name:'실행',exact:true}).click();
+await page.waitForFunction(()=>window.__deployJob!==null);
+const scvmDefinition=await page.evaluate(()=>window.__requests.find(request=>request.path==='/api/v1/cube/deploy/run').body.scvm_by_host.ablecube1);
+assert.deepEqual([scvmDefinition.cpu,scvmDefinition.memory],[32,64]);
+const statusRows=dialog.locator('.ct-wizard-status-row');
+for(const [index,phase] of ['initialize','cloudinit','configure','deploy'].entries()){
+  await page.evaluate(phase=>{window.__deployJob.steps[0].phase=phase;},phase);
+  await dialog.getByText(`스토리지센터 가상머신을 배포 중입니다. 전체 4단계 중 ${index+1}단계 진행 중입니다.`,{exact:true}).waitFor();
+  assert.deepEqual(await statusRows.locator('.ct-wizard-status-label').allTextContents(),
+    Array.from({length:4},(_,row)=>row<index?'완료':row===index?'진행 중':'대기'));
+}
+await page.evaluate(()=>{
+  window.__deployJob.status='failed';
+  window.__deployJob.steps[0].status='failed';
+  window.__deployJob.message='VM 시작 확인 실패';
+});
+await dialog.getByText('스토리지센터 가상머신 배포가 4단계에서 중단되었습니다.',{exact:true}).waitFor();
+assert.deepEqual(await statusRows.locator('.ct-wizard-status-label').allTextContents(),['완료','완료','완료','실패']);
 assert.deepEqual(errors,[]);
-console.log('Disabled reasons, multi-disk typed confirmation, refresh after erase, skip and partial results passed.');
+console.log('Disk initialization and sequential SCVM deployment phases passed.');
 console.log('Screenshots: '+output);
 }catch(error){await page.screenshot({path:path.join(output,'failed.png'),fullPage:true}).catch(()=>{});
 console.error((await page.locator('body').innerText()).slice(-2600));console.error('Screenshots: '+output);throw error;

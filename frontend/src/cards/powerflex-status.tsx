@@ -1,10 +1,10 @@
 import React from 'react';
 import NicSelect from '../components/common/NicSelect';
-import { Alert, Button, Card, CardBody, CardFooter, CardTitle, Checkbox, Form, FormGroup, Modal, ModalBody, ModalFooter, ModalHeader, TextInput } from '@patternfly/react-core';
+import { Alert, Button, Card, CardBody, CardFooter, CardHeader, CardTitle, Checkbox, Form, FormGroup, Modal, ModalBody, ModalFooter, ModalHeader, TextInput } from '@patternfly/react-core';
 import { requestCubeApi } from '../services/api/client';
 import { fetchNicInventory, type InventorySelectOption } from '../services/api/inventory';
 import { useStatusPolling } from '../hooks/useStatusPolling';
-import { InfoGrid, InfoItem } from './status-card-layout';
+import { InfoGrid, InfoItem, StatusCardHeading } from './status-card-layout';
 import './status-card.scss';
 
 const FALLBACK = { code: 0, val: {} as Record<string, unknown> | string };
@@ -39,19 +39,25 @@ export default function PowerflexStatus() {
     } catch (error) { setError(String(error)); } finally { setBusy(false); }
   };
   return <>
-    <Card className="ct-status-card"><CardTitle>PowerFlex·PFMP 상태</CardTitle><CardBody>
-      {statusMessage && <Alert isInline variant="warning" title={statusMessage} />}
-      {statusEntries.length > 0 && (
-        <InfoGrid>
-          {statusEntries.map(([key, value]) => (
-            <InfoItem key={key} label={key} full={typeof value === 'object'}>
-              {typeof value === 'object' ? JSON.stringify(value) : String(value)}
-            </InfoItem>
-          ))}
-        </InfoGrid>
-      )}
-      <Button onClick={() => setOpen(true)}>PowerFlex·PFMP 관리</Button>
-    </CardBody><CardFooter>{Number(data.code) === 200 ? '상태 조회가 완료되었습니다.' : '상태를 확인하고 있습니다.'}</CardFooter></Card>
+    <Card className="ct-status-card">
+      <CardHeader className="ct-status-card__header">
+        <CardTitle><StatusCardHeading title="PowerFlex·PFMP 상태" tone="powerflex" /></CardTitle>
+      </CardHeader>
+      <CardBody>
+        {statusMessage && <Alert isInline variant="warning" title={statusMessage} />}
+        {statusEntries.length > 0 && (
+          <InfoGrid>
+            {statusEntries.map(([key, value]) => (
+              <InfoItem key={key} label={key} full={typeof value === 'object'}>
+                {typeof value === 'object' ? JSON.stringify(value) : String(value)}
+              </InfoItem>
+            ))}
+          </InfoGrid>
+        )}
+        <Button onClick={() => setOpen(true)}>PowerFlex·PFMP 관리</Button>
+      </CardBody>
+      <CardFooter>{Number(data.code) === 200 ? '상태 조회가 완료되었습니다.' : '상태를 확인하고 있습니다.'}</CardFooter>
+    </Card>
     <Modal isOpen={open} onClose={() => !busy && setOpen(false)} variant="medium" aria-label="PowerFlex·PFMP 관리">
       <ModalHeader title="PowerFlex·PFMP 관리" /><ModalBody><Form>
         <FormGroup label="작업" fieldId="powerflex-action"><select id="powerflex-action" value={action} onChange={(event) => { setAction(event.target.value); setConfirmed(false); }}>

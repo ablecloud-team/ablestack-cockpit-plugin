@@ -2,10 +2,23 @@ import { requestCubeApi } from "./client.ts";
 
 export type DeployUrlOption = "storageCenter" | "cloudCenter" | "wallCenter";
 
+export function supportsExistingCloudCenter(osType: string): boolean {
+  return osType === "ablestack-hci" || osType === "ablestack-vm";
+}
+
+export interface CloudCenterConfig {
+  mode: "local" | "external";
+  url: string;
+  name: string;
+  registered: boolean;
+}
+
 export interface DeployStatusRaw {
   licenseStatus: string;
   clusterConfigStatus: string;
   storageVmStatus: string;
+  storageVmGroupReady?: boolean;
+  storageVmRedeployPending?: boolean;
   storageVmBootstrapStatus: string;
   storageClusterStatus: string;
   cloudClusterStatus: string;
@@ -47,7 +60,12 @@ export interface DeployStatusData {
   warnings: DeployStatusWarning[];
   raw: DeployStatusRaw;
   polling: DeployPollingPolicy;
+  cloudCenter?: CloudCenterConfig;
   checkedAt: string;
+}
+
+export function hasExternalGfsStorage(status: DeployStatusData): boolean {
+    return status.osType === "ablestack-hci" && status.raw.gfsConfigureStatus.toLowerCase() === "true";
 }
 
 interface DeployPollingTargetResponse {
@@ -69,6 +87,8 @@ interface DeployStatusRawResponse {
   license_status?: string;
   ccfg_status?: string;
   scvm_status?: string;
+  scvm_group_ready?: boolean;
+  scvm_redeploy_pending?: boolean;
   scvm_bootstrap_status?: string;
   sc_status?: string;
   cc_status?: string;
@@ -93,6 +113,7 @@ interface DeployStatusDataResponse {
   }>;
   raw?: DeployStatusRawResponse;
   polling?: DeployPollingPolicyResponse;
+  cloud_center?: CloudCenterConfig;
   checked_at?: string;
 }
 
@@ -105,6 +126,7 @@ interface DeployStatusResponse {
 export interface DeployRunStepResult {
   name: string;
   status: string;
+    phase?: string;
   message: string;
   startedAt: string;
   finishedAt: string;
@@ -128,6 +150,7 @@ export interface DeployRunJob {
 interface DeployRunStepResultResponse {
   name?: string;
   status?: string;
+    phase?: string;
   message?: string;
   started_at?: string;
   finished_at?: string;
@@ -273,6 +296,8 @@ function mapRawStatus(raw: DeployStatusRawResponse | undefined): DeployStatusRaw
         licenseStatus: normalizeString(raw?.license_status),
         clusterConfigStatus: normalizeString(raw?.ccfg_status),
         storageVmStatus: normalizeString(raw?.scvm_status),
+        storageVmGroupReady: raw?.scvm_group_ready,
+        storageVmRedeployPending: raw?.scvm_redeploy_pending,
         storageVmBootstrapStatus: normalizeString(raw?.scvm_bootstrap_status),
         storageClusterStatus: normalizeString(raw?.sc_status),
         cloudClusterStatus: normalizeString(raw?.cc_status),
@@ -327,14 +352,34 @@ function mapDeployStatus(data: DeployStatusDataResponse): DeployStatusData {
             : [],
         raw: mapRawStatus(data.raw),
         polling: mapPollingPolicy(data.polling),
+        ...(data.cloud_center?.mode === "external" ? {
+          cloudCenter: {
+            mode: "external",
+            url: normalizeString(data.cloud_center.url),
+            name: normalizeString(data.cloud_center.name),
+            registered: data.cloud_center.registered === true,
+          },
+        } : {}),
         checkedAt: normalizeString(data.checked_at),
     };
+}
+
+export async function updateCloudCenterConfig(body:
+  | { action: "set-external"; url: string; name: string }
+  | { action: "confirm-registration"; url: string; confirmed: boolean }
+  | { action: "set-local" },
+): Promise<void> {
+  const result = await requestCubeApi<{ code?: number; message?: string; val?: unknown }>(
+    "/api/v1/cube/cloud-center/config", { method: "POST", body, maxTimeSeconds: 600 },
+  );
+  if (Number(result.code) !== 200) throw new Error(getApiErrorMessage(result, "기존 클라우드센터 연결을 저장하지 못했습니다."));
 }
 
 function mapDeployRunStep(step: DeployRunStepResultResponse): DeployRunStepResult {
     return {
         name: normalizeString(step.name),
         status: normalizeString(step.status),
+        ...(step.phase ? { phase: normalizeString(step.phase) } : {}),
         message: normalizeString(step.message),
         startedAt: normalizeString(step.started_at),
         finishedAt: normalizeString(step.finished_at),

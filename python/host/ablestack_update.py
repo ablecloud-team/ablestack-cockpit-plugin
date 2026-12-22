@@ -31,6 +31,8 @@ OS_RELEASE_PATH = Path("/etc/os-release")
 TARGET_KS_PATH = Path("ks/ablestack-ks.cfg")
 UPDATE_WORK_DIR = Path("/opt/ABLESTACK_UPDATE")
 UPDATE_LOCK_PATH = Path("/run/lock/ablestack-update.lock")
+OS_JOB_ROOT = Path("/var/lib/ablestack/update-jobs")
+BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 HA_HELPER_PATH = Path(__file__).with_name("mold-ha.py")
 CLUSTER_PROFILE = Path(__file__).resolve().parents[2] / 'tools/properties/cluster.json'
 PACKAGE_POLICY_PATH = Path(__file__).with_name('package-policy.py')
@@ -41,12 +43,15 @@ UPDATE_LOG_PATHS = {
     "packages": Path("/var/log/ablestack-rpm-update.log"),
 }
 MOLD_PACKAGES = (
-    "cloudstack-common",
-    "cloudstack-agent",
-    "cloudstack-management",
-    "cloudstack-usage",
-    "cloudstack-ui",
+    "mold-common",
+    "mold-agent",
+    "mold-management",
+    "mold-usage",
+    "mold-ui",
 )
+LEGACY_MOLD_PACKAGES = tuple("cloudstack-" + name.removeprefix("mold-") for name in MOLD_PACKAGES)
+MOLD_COMMON_PACKAGES = ("mold-common", "cloudstack-common")
+MOLD_PREFIXES = ("mold-", "cloudstack-")
 MOLD_RPM_QUERY_FORMAT = "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"
 UPDATE_SCRIPT_MAP = {
     "all": {
@@ -71,6 +76,7 @@ UPDATE_SCRIPT_MAP = {
 def parse_args():
     parser = argparse.ArgumentParser(description="ABLESTACK ISO update helper")
     parser.add_argument("action", choices=["info", "run", "log"], help="Action to execute")
+    parser.add_argument("--job-id", help="Read a specific OS update log by job ID")
     parser.add_argument("--mount-path", help="Mounted ABLESTACK ISO path")
     parser.add_argument("--credentials-stdin", action="store_true", help="Read Mold credentials from stdin only")
     parser.add_argument('--no-maintenance', action='store_true', help='Skip Mold host maintenance and NVRAM cleanup')
@@ -141,10 +147,52 @@ def localize_update_output(output):
     return "".join(lines)
 
 
-def read_update_log(update_type="all"):
+def read_update_log(update_type="all", job_id=None):
     """Read a bounded tail of a fixed log path; caller input cannot select a file."""
     get_update_script_info(update_type)
     path = UPDATE_LOG_PATHS[update_type]
+    job = None
+    requested_job = job_id
+    if job_id and update_type != 'all':
+        raise ValueError('작업 ID는 전체 업데이트 로그에만 사용할 수 있습니다.')
+    if update_type == 'all':
+        try:
+            job_id = job_id or (OS_JOB_ROOT / 'current').read_text().strip()
+        except FileNotFoundError:
+            pass
+        if job_id:
+            if not re.fullmatch(r'[a-f0-9]{32}', job_id):
+                raise ValueError('업데이트 작업 ID 형식이 잘못되었습니다.')
+            directory = OS_JOB_ROOT / job_id
+            job = json.loads((directory / 'status.json').read_text())
+            job_log = directory / 'update.log'
+            if (not requested_job and job['state'] not in ('starting', 'running', 'waiting_network')
+                    and path.is_file() and job_log.is_file()
+                    and path.stat().st_mtime_ns > job_log.stat().st_mtime_ns):
+                job = None  # A different update format has written a newer log.
+            else:
+                path = job_log
+            if job and job['state'] in ('starting', 'running', 'waiting_network'):
+                unit = 'ablestack-update-' + job_id + '.service'
+                try:
+                    service = subprocess.run(['systemctl', 'show', '-p', 'ActiveState', '--value', unit],
+                                             capture_output=True, text=True, timeout=3, check=False)
+                    if service.stdout.strip() in ('inactive', 'failed'):
+                        # Re-read in case the worker wrote a terminal state while we checked systemd.
+                        job = json.loads((directory / 'status.json').read_text())
+                        if job['state'] in ('starting', 'running', 'waiting_network'):
+                            job.update(state='interrupted', detail='업데이트 서비스가 종료됐습니다. 로그를 확인하세요.')
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+    if job and job.get('boot_id'):
+        try:
+            if BOOT_ID_PATH.read_text().strip() != job['boot_id']:
+                if job['state'] == 'reboot_required':
+                    job.update(state='rebooted', detail='재부팅을 확인했습니다. 실행 커널과 Tools 상태를 확인하세요.')
+                elif job['state'] in ('starting', 'running', 'waiting_network'):
+                    job.update(state='interrupted', detail='작업 중 호스트가 재부팅되었습니다. 로그를 확인하세요.')
+        except OSError:
+            pass
     try:
         with path.open("rb") as source:
             size = source.seek(0, os.SEEK_END)
@@ -156,7 +204,10 @@ def read_update_log(update_type="all"):
         raw = b"\n".join(data.splitlines()[-300:]).decode("utf-8", errors="replace")
     except FileNotFoundError:
         raw = ""
-    return {"log_file": str(path), "text": localize_update_output(raw)}
+    result = {"log_file": str(path), "text": localize_update_output(raw)}
+    if job is not None:
+        result["job"] = job
+    return result
 
 
 def normalize_value(value):
@@ -233,6 +284,17 @@ def detect_rpm_command():
     raise RuntimeError("Mold RPM을 확인할 수 있는 rpm/aspkg 명령이 없습니다.")
 
 
+def installed_mold_version(rpm_command):
+    for name in MOLD_COMMON_PACKAGES:
+        result = subprocess.run(
+            [rpm_command, "-q", "--qf", "%{VERSION}-%{RELEASE}\n", "--", name],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    return "N/A"
+
+
 def read_mold_iso_info(mount):
     # update-mold.sh의 검색 순서와 일치시킨다. ks/config/저장소 메타데이터는 불필요하다.
     rpm_dir = mount
@@ -260,28 +322,22 @@ def read_mold_iso_info(mount):
         if len(fields) != 3 or not all(fields) or "\n" in proc.stdout.strip():
             raise ValueError(f"RPM 정보 형식이 잘못되었습니다: {rpm_path}")
         name, version, arch = fields
-        if name not in MOLD_PACKAGES:
+        if name not in MOLD_PACKAGES and name not in LEGACY_MOLD_PACKAGES:
             continue
         if name in packages:
             raise ValueError(f"{name} RPM이 중복되었습니다. 패키지별 하나씩만 준비하세요.")
         packages[name] = {"name": name, "version": version, "arch": arch, "path": str(rpm_path)}
 
-    missing = [name for name in MOLD_PACKAGES if name not in packages]
+    required = MOLD_PACKAGES if not packages or any(name in packages for name in MOLD_PACKAGES) else LEGACY_MOLD_PACKAGES
+    missing = [name for name in required if name not in packages]
     if missing:
         raise FileNotFoundError(f"필수 Mold RPM이 없습니다: {', '.join(missing)}")
 
-    # 호스트의 cloudstack-common에서 VERSION-RELEASE만 읽는다 (패키지명, epoch, 아키텍처 제외).
-    # 설치 가능 여부/CCVM 상태 검사는 실행 스크립트가 담당한다.
-    current = subprocess.run(
-        [rpm_command, "-q", "--qf", "%{VERSION}-%{RELEASE}\n", "--", "cloudstack-common"],
-        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-    )
-    current_version = current.stdout.strip() if current.returncode == 0 else ""
     return {
         "mold_rpm_dir": str(rpm_dir),
-        "mold_packages": [packages[name] for name in MOLD_PACKAGES],
-        "current_mold_version": current_version or "N/A",
-        "target_mold_version": packages["cloudstack-common"]["version"],
+        "mold_packages": [packages[name] for name in required],
+        "current_mold_version": installed_mold_version(rpm_command),
+        "target_mold_version": packages[required[0]]["version"],
     }
 
 
@@ -347,16 +403,15 @@ def read_update_info(mount_path, update_type="all"):
             role_packages = {role: [row['name'] + '.' + row['arch'] for row in rows] for role, rows in scoped_plan.items()}
             unique = {(row['name'], row['arch']): row for rows in scoped_plan.values() for row in rows}
             records = list(unique.values())
-        mold_records = [row for row in records if row['name'] in MOLD_PACKAGES]
+        mold_records = [row for row in records if row['name'] in MOLD_PACKAGES or row['name'] in LEGACY_MOLD_PACKAGES]
         selected = (mold_records if update_type == 'mold' else
-                    [row for row in records if not row['name'].startswith('cloudstack')] if update_type == 'packages' else records)
-        current = subprocess.run([command, '-q', '--qf', '%{VERSION}-%{RELEASE}\n', '--', 'cloudstack-common'],
-                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-        common = next((row['version'] for row in mold_records if row['name'] == 'cloudstack-common'), '포함 안 됨')
+                    [row for row in records if not row['name'].startswith(MOLD_PREFIXES)] if update_type == 'packages' else records)
+        versions = {row['name']: row['version'] for row in mold_records}
+        common = next((versions[name] for name in MOLD_COMMON_PACKAGES if name in versions), '포함 안 됨')
         mold_info = dict(rpm_only=True, package_count=len(selected), packages=selected,
                          role_packages=role_packages,
                          mold_package_count=len(mold_records), mold_packages=mold_records,
-                         current_mold_version=current.stdout.strip() if current.returncode == 0 else 'N/A',
+                         current_mold_version=installed_mold_version(command),
                          target_mold_version=common)
         target_ablestack_version = current_ablestack_version
     elif update_type == "mold":
@@ -376,8 +431,8 @@ def read_update_info(mount_path, update_type="all"):
             if proc.returncode or len(fields) != 3:
                 raise ValueError("기타 패키지 RPM 정보 형식 또는 헤더 조회 오류")
             name, version, arch = fields
-            if name.startswith('cloudstack') or arch in ('src', 'nosrc') or (name, arch) in keys:
-                raise ValueError("기타 패키지 ISO에 CloudStack/소스/중복 RPM이 포함되어 있습니다.")
+            if name.startswith(MOLD_PREFIXES) or arch in ('src', 'nosrc') or (name, arch) in keys:
+                raise ValueError("기타 패키지 ISO에 Mold/소스/중복 RPM이 포함되어 있습니다.")
             keys.add((name, arch))
             packages.append(dict(name=name, version=version, arch=arch))
         if not packages:
@@ -501,6 +556,15 @@ def run_update(mount_path, update_type="all", credentials=None, *, no_maintenanc
         return run_update_locked(mount_path, update_type, lock_fd, credentials, no_maintenance=no_maintenance, no_ha=no_ha)
 
 
+def os_update_helper(script):
+    directory = Path(script).parent
+    required = ('mold-ha.py', 'full-update-job.py', 'guest-update-service.sh',
+                'dnf-plugins/ablestack_guard.py')
+    if any(not (directory / name).is_file() for name in required):
+        raise ValueError('세션 독립 실행 및 관리 RPM 보호를 지원하는 OS 전체 ISO를 사용하세요.')
+    return directory / 'mold-ha.py'
+
+
 def run_update_locked(mount_path, update_type, lock_fd, credentials=None, *, no_maintenance=False, no_ha=False):
     info = read_update_info(mount_path, update_type)
     if info.get('rpm_only') and info.get('package_count') == 0:
@@ -528,6 +592,9 @@ def run_update_locked(mount_path, update_type, lock_fd, credentials=None, *, no_
             raise FileNotFoundError('Mold 업데이트 제어 모듈이 없습니다. Cockpit 플러그인을 업데이트하세요.')
         if not no_maintenance and not info['maintenance_supported']:
             raise ValueError('이 ISO는 호스트 유지보수를 지원하지 않습니다. 새 ISO를 사용하거나 유지보수 모드를 끄세요.')
+    os_full = update_type == 'all' and not info.get('rpm_only')
+    if os_full:
+        os_update_helper(info['update_script'])
     script_info = get_update_script_info(update_type)
     mount = Path(info["mount_path"])
     # 재부팅 후에는 전체 업데이트가 복사한 ISO에서 Tools만 바로 실행할 수 있다.
@@ -552,16 +619,17 @@ def run_update_locked(mount_path, update_type, lock_fd, credentials=None, *, no_
 
     command = ["/bin/bash", f"./{script_relative_path.as_posix()}"]
     payload = None
+    helper = os_update_helper(work_update_script) if os_full else HA_HELPER_PATH
     if update_type != 'tools':
         kind = 'rpms' if info.get('rpm_only') or update_type == 'packages' else {'all': 'full', 'mold': 'mold'}[update_type]
-        command = [sys.executable, '-B', str(HA_HELPER_PATH), '--script', str(work_update_script),
+        command = [sys.executable, '-B', str(helper), '--script', str(work_update_script),
                    '--kind', kind, '--lock-fd', str(lock_fd), '--log-file', str(UPDATE_LOG_PATHS[update_type])]
+        if os_full:
+            command.append('--require-europa-origin')
         if no_maintenance:
             command.append('--no-maintenance')
         if no_ha:
             command.append('--no-ha')
-        if kind == 'full':
-            command.append('--worker-arg=--include-cockpit')
         if info.get('rpm_only'):
             command += ['--worker-arg=--scope', '--worker-arg=' + {'all': 'all', 'mold': 'mold', 'packages': 'packages'}[update_type]]
         if requires_credentials:
@@ -586,7 +654,11 @@ def run_update_locked(mount_path, update_type, lock_fd, credentials=None, *, no_
         raise RuntimeError(localize_update_output(message))
 
     started = re.search(r"^ABLESTACK_UPDATE_STARTED_PID=([0-9]+)$", proc.stdout, re.M)
-    background = update_type != "tools" and started is not None
+    job = re.search(r"^ABLESTACK_UPDATE_STARTED_JOB=([a-f0-9]{32})$", proc.stdout, re.M)
+    job_id = job[1] if job else None
+    background = update_type != "tools" and bool(started or job)
+    if os_full and not job_id:
+        raise RuntimeError('시스템 업데이트 서비스에서 작업 ID를 받지 못했습니다.')
     message = (f"{script_info['label']}를 백그라운드에서 시작했습니다. 로그에서 업데이트 완료를 확인하세요." if background else
                f"{script_info['label']} 실행이 완료되었습니다.")
     if background and update_type == 'all' and not info.get('rpm_only'):
@@ -595,8 +667,9 @@ def run_update_locked(mount_path, update_type, lock_fd, credentials=None, *, no_
         **info,
         "message": message,
         "background": background,
-        "pid": int(started.group(1)) if background else None,
-        "log_file": str(UPDATE_LOG_PATHS[update_type]),
+        "pid": int(started[1]) if started else None,
+        "job_id": job_id,
+        "log_file": str(OS_JOB_ROOT / job_id / "update.log" if job_id else UPDATE_LOG_PATHS[update_type]),
         "mount_path": info["mount_path"],
         "copy_path": str(work_dir),
         "update_type": update_type,
@@ -611,7 +684,7 @@ def main():
     args = parse_args()
     try:
         if args.action == "log":
-            ret = createReturn(code=200, val=read_update_log(args.update_type))
+            ret = createReturn(code=200, val=read_update_log(args.update_type, args.job_id))
         elif args.action == "info":
             ret = createReturn(code=200, val=read_update_info(args.mount_path, args.update_type))
         else:

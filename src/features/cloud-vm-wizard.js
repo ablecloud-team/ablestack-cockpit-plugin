@@ -1249,8 +1249,8 @@ function deployCloudCenterVM() {
                 })
                 .catch(function(data){
                   setProgressFail(3);
-                  createLoggerInfo("Failed to create cloudinit iso file");
-                  alert("cloudinit iso 파일 생성 실패 : "+data);
+                  createLoggerInfo("가상머신 초기 설정 이미지 생성 실패");
+                  alert("가상머신 초기 설정 이미지를 생성하지 못했습니다. " + data);
                 });
 
             } else {
@@ -1412,8 +1412,8 @@ function deployCloudCenterVM() {
             })
             .catch(function(data){
               setProgressFail(3);
-              createLoggerInfo("Failed to create cloudinit iso file");
-              alert("cloudinit iso 파일 생성 실패 : "+data);
+              createLoggerInfo("가상머신 초기 설정 이미지 생성 실패");
+              alert("가상머신 초기 설정 이미지를 생성하지 못했습니다. " + data);
             });
         } else {
           setProgressFail(1);
@@ -1541,8 +1541,8 @@ function deployCloudCenterVM() {
               })
               .catch(function(data){
                 setProgressFail(3);
-                createLoggerInfo("Failed to create cloudinit iso file");
-                alert("cloudinit iso 파일 생성 실패 : "+data);
+                createLoggerInfo("가상머신 초기 설정 이미지 생성 실패");
+                alert("가상머신 초기 설정 이미지를 생성하지 못했습니다. " + data);
               });
           }else{
             setProgressFail(2);
@@ -1665,8 +1665,8 @@ function deployCloudCenterVM() {
           })
           .catch(function(data){
             setProgressFail(3);
-            createLoggerInfo("Failed to create cloudinit iso file");
-            alert("cloudinit iso 파일 생성 실패 : "+data);
+            createLoggerInfo("가상머신 초기 설정 이미지 생성 실패");
+            alert("가상머신 초기 설정 이미지를 생성하지 못했습니다. " + data);
           });
       } else {
         setProgressFail(1);

@@ -58,16 +58,22 @@ if [ ! -s "$home/.ssh/authorized_keys" ]; then
   install -m 0600 -o "$account" -g "$group" /root/.ssh/id_rsa.pub "$home/.ssh/authorized_keys"
   restorecon -R "$home/.ssh"
 fi
-if runuser -u "$account" -- sudo -n /usr/bin/true 2>/dev/null; then
-  exit 0
+policy="/etc/sudoers.d/90-$account"
+rule="$account ALL=(ALL) NOPASSWD:ALL"
+if ! printf '%s\n' "$rule" | cmp -s - "$policy"; then
+  temporary=$(mktemp "${policy}.XXXXXX")
+  trap 'rm -f -- "$temporary"' EXIT
+  printf '%s\n' "$rule" > "$temporary"
+  chmod 0440 "$temporary"
+  visudo -cf "$temporary"
+  mv -f -- "$temporary" "$policy"
 fi
-rule=$(mktemp "/etc/sudoers.d/90-${account}.XXXXXX")
-trap 'rm -f -- "$rule"' EXIT
-printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$account" > "$rule"
-chmod 0440 "$rule"
-visudo -cf "$rule"
-mv -f -- "$rule" "/etc/sudoers.d/90-$account"
-runuser -u "$account" -- sudo -n /usr/bin/true
+
+# Validate the policy without a PAM session or a privilege transition in Cube Agent.
+if ! visudo -c >/dev/null; then
+  printf '[ABLESTACK-PROGRESS] 오류 원인: %s의 Glue 자동화 계정 sudoers 설정을 확인할 수 없습니다.\n' "$(hostname)"
+  exit 1
+fi
 CEPHADM_SSH
 done
 

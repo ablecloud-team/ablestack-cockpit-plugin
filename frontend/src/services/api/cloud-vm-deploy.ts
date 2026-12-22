@@ -61,7 +61,7 @@ export async function createCCVMCloudInit(request: CCVMCloudInitRequest): Promis
         body: request,
         maxTimeSeconds: 300,
     });
-    assertActionSuccess(response, "CCVM cloud-init ISO 생성에 실패했습니다.");
+    assertActionSuccess(response, "클라우드센터 가상머신 초기 설정 이미지를 생성하지 못했습니다.");
 }
 
 export async function createCCVM(request: CCVMXMLRequest): Promise<void> {

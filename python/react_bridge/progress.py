@@ -11,8 +11,9 @@ TOOL_LABELS = {
     'vm/reset_storage_center.py': '스토리지센터 가상머신 배포 환경 초기화',
     'disk/disk_initialize.py': '선택한 디스크 초기화 및 상태 재조회',
     'vm/reset_cloud_center.py': '클라우드센터 가상머신 배포 환경 초기화',
-    'vm/create_scvm_cloudinit.py': '스토리지센터 가상머신 초기 설정 파일 생성',
-    'vm/create_ccvm_cloudinit.py': '클라우드센터 가상머신 초기 설정 파일 생성',
+    'vm/create_scvm_cloudinit.py': '스토리지센터 가상머신 초기 설정 이미지 생성',
+    'vm/create_ccvm_cloudinit.py': '클라우드센터 가상머신 초기 설정 이미지 생성',
+    'pfmp/create_pfmp_cloudinit.py': '파워플렉스 가상머신 초기 설정 이미지 생성',
     'vm/create_scvm_xml.py': '스토리지센터 가상머신 장치 및 네트워크 구성',
     'vm/create_ccvm_xml.py': '클라우드센터 가상머신 장치 및 네트워크 구성',
     'vm/setup_storage_vm.py': '스토리지센터 가상머신 이미지 준비 및 시작',
@@ -84,6 +85,8 @@ def report_scvm_placement(adapter, result, target=None):
         emit(adapter, prefix + placement['numa_warning'])
     elif placement.get('numa_nodes') and placement.get('numa_cpus'):
         emit(adapter, prefix + f"SCVM NUMA 노드 {placement['numa_nodes']}, CPU {placement['numa_cpus']}에 배치했습니다.")
+    elif placement.get('numa_nodes'):
+        emit(adapter, prefix + f"SCVM 메모리를 NUMA 노드 {placement['numa_nodes']}에 배치했습니다.")
     if placement.get('hugepages_required'):
         emit(adapter, prefix + f"SCVM 메모리에 필요한 {placement['hugepage_size_kib']}KiB HugePage "
                      f"{placement['hugepages_required']}개를 확보했습니다.")
