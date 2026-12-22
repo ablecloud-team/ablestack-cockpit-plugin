@@ -354,11 +354,15 @@ class RpmUpgradeTests(unittest.TestCase):
             source = root / "source"
             fixture(source)
             spec_path = source / "tools/makerpm/ablestack.spec"
-            # Relocate only the test packages so installation needs no root/chroot.
-            # Their payload and config flags still come from the production spec.
+            # Relocate both payload prefixes so installation needs no root/chroot.
+            # Fixture hosts can provide the build tools outside the RPM database.
+            plugin_prefix = "/usr/share/cockpit/ablestack"
+            pacemaker_prefix = "/usr/lib/systemd/system/pacemaker.service.d"
             spec = spec_path.read_text().replace(
-                "Name: ablecube\n", "Name: ablecube\nPrefix: /usr/share/cockpit/ablestack\n"
-            ).replace("BuildRequires: /bin/bash\n", "")
+                "Name: ablecube\n", f"Name: ablecube\nPrefix: {plugin_prefix}\nPrefix: {pacemaker_prefix}\n"
+            )
+            for command in ("/bin/bash", "/usr/bin/python3"):
+                spec = spec.replace(f"BuildRequires: {command}\n", "")
             for name in ("defaults.json", "missing.json"):
                 (source / "tools/properties" / name).write_text('{"old_default": true}\n')
             spec_path.write_text(spec.replace(
@@ -389,8 +393,10 @@ class RpmUpgradeTests(unittest.TestCase):
                     pre = pre.replace('/usr/share/cockpit/ablestack/tools/properties', str(live / 'tools/properties'))
                     pre = pre.replace('/var/lib/ablestack/properties-upgrade/pending.json', str(merge_state))
                     run([sys.executable, '-B', '-c', pre, '2'])
-                run([*rpm, "-U", "--nodeps", "--noscripts", "--ignorearch", "--relocate",
-                     f"/usr/share/cockpit/ablestack={live}", str(package)])
+                run([*rpm, "-U", "--nodeps", "--noscripts", "--ignorearch",
+                     "--relocate", f"{plugin_prefix}={live}",
+                     "--relocate", f"{pacemaker_prefix}={install_root / pacemaker_prefix.lstrip('/')}",
+                     str(package)])
                 if merge_properties:
                     # Exercise the installed post helper without touching real services or files.
                     run([sys.executable, '-B', str(live / 'tools/makerpm/properties_config.py'), 'merge',
