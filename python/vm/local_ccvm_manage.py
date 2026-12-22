@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
 from deployment_progress import copy_image, progress, run_step
+from local_storage import require_local_mount
 from ablestack import *
 
 def createArgumentParser():
@@ -74,6 +75,7 @@ def define_and_start_ccvm():
     ]
 
     try:
+        require_local_mount()
         copy_image(qcow_file, ccvm_file, 'CCVM 이미지 로컬 볼륨 복사')
         for message, argv in cmds:
             run_step(message, argv)

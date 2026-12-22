@@ -592,8 +592,23 @@ export function getPreviewCubeApiResponse<T>(
       : { code: 200, content: window.btoa("preview"), filename: "preview" } as T;
   case "/api/v1/cube/license":
     return { code: 200, val: { status: "active", issued: "2025-11-11", expired: "9999-12-31", oem: null } } as T;
-  case "/api/v1/cube/infrastructure/status":
-    return { code: 200, val: { health: "ok", resource_started: true, ccvm_running_node: "ablecube1", current_dc: "ablecube2", online_nodes: ["ablecube1", "ablecube2", "ablecube3"], offline_nodes: [] } } as T;
+  case "/api/v1/cube/infrastructure/status": {
+    const profile = previewClusterConfig();
+    const pcsAddresses = new Set(Object.values(profile.pcsCluster));
+    const nodes = profile.hosts.map(({ hostname, ablecube, ablecubePn = "" }) => ({
+      name: hostname, hostname, ip: [ablecube, ablecubePn].find(ip => ip && pcsAddresses.has(ip)), online: true,
+    }));
+    const fencingEnabled = profile.type === "ablestack-vm";
+    return { code: 200, val: {
+      health: "ok", resource_started: true, ccvm_role: "Started", ccvm_running_node: nodes[0].name,
+      current_dc: nodes[1]?.name ?? nodes[0].name, online_nodes: nodes.map(node => node.name), offline_nodes: [], nodes,
+      status_node: nodes[0].hostname, services: { pacemaker: "active", corosync: "active" },
+      fencing: { enabled: fencingEnabled, devices: fencingEnabled ? nodes.map((node, index) => ({
+        name: "fence-" + node.hostname, agent: "fence_ipmilan", role: "Started",
+        running_nodes: [nodes[(index + 1) % nodes.length].name],
+      })) : [] },
+    } } as T;
+  }
   case "/api/v1/cube/deploy/status":
     return previewDeployStatus() as T;
   case "/api/v1/cube/deploy/jobs":
@@ -715,15 +730,9 @@ export function getPreviewCubeApiResponse<T>(
     } as T;
   case "/api/v1/cube/gfs/manage": {
     const body = typeof options.body === "object" && options.body
-      ? options.body as { action?: unknown; stripe_size_kib?: unknown }
+      ? options.body as { action?: unknown }
       : {};
     const action = String(body.action ?? "init-pcs-cluster");
-
-    if (action === "get-gfs-settings" || action === "set-gfs-settings") {
-      const selected = Number(body.stripe_size_kib ?? window.sessionStorage.getItem("preview-gfs-stripe-size-kib") ?? 128);
-      if (action === "set-gfs-settings") window.sessionStorage.setItem("preview-gfs-stripe-size-kib", String(selected));
-      return { code: 200, val: { stripe_size_kib: selected } } as T;
-    }
 
     return {
       code: 200,

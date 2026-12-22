@@ -79,12 +79,6 @@
   letter-spacing: 0;
 }
 
-.ct-system-status .pf-c-card__title svg,
-.ct-system-status .pf-v6-c-card__title svg {
-  margin-inline-end: 8px;
-  color: #3e8635;
-}
-
 /* PROGRESS 영역 */
 .ct-system-status .pf-c-progress {
   margin-top: var(--pf-global--spacer--sm);
@@ -831,6 +825,18 @@
 
   .ct-deploy-ribbon__meta strong {
     line-height: 1.35;
+  }
+
+  @media (min-width: 1200px) {
+    .ct-deploy-ribbon__cluster-status--vm {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  @media (min-width: 641px) and (max-width: 1199px) {
+    .ct-deploy-ribbon__cluster-status--vm > div:first-child {
+      grid-column: 1 / -1;
+    }
   }
 
   .ct-deploy-ribbon__kernel-version {
@@ -3830,6 +3836,12 @@
     background: rgb(99 102 241 / 16%);
   }
 
+  .ct-status-card__icon--powerflex {
+    border-color: rgb(96 165 250 / 34%);
+    color: #93c5fd;
+    background: rgb(37 99 235 / 15%);
+  }
+
   .ct-status-card__header .pf-v6-c-menu-toggle.pf-m-plain {
     border-color: var(--ct-able-dark-border);
     color: var(--ct-able-dark-subtle);
@@ -4863,10 +4875,6 @@
     border-color: rgb(122 183 255 / 44%);
     background: var(--ct-able-dark-blue-bg);
     color: var(--ct-able-dark-text);
-  }
-
-  .ct-gfs-storage-wizard__warn {
-    color: #ffb4ad;
   }
 
   .ct-gfs-storage-wizard__sync-message {

@@ -1,30 +1,51 @@
 import React from "react";
 import { CardFooter } from "@patternfly/react-core";
+import {
+  RhStandardClusterIcon,
+  RhStandardStorageIcon,
+  RhStandardStorageStackIcon,
+  RhStandardVirtualServerIcon,
+  RhStandardVirtualStorageIcon,
+  RhStandardVirtualStorageStackIcon,
+} from "@patternfly/react-icons";
 import { STATUS_LOADING_LABEL, STATUS_UNKNOWN_LABEL, StatusLoadingMessage } from "./status-loading";
 
-type StatusMeta = { label: string; color: string };
+type StatusMeta = { label: string; color: "green" | "orange" | "red" };
 const VM_MISSING_LABEL = "미배포";
 
 const CLUSTER_STATUS: Record<string, StatusMeta> = {
-  HEALTH_OK: { label: "Health OK", color: "green" },
-  HEALTH_WARN: { label: "Health Warn", color: "orange" },
-  HEALTH_ERR: { label: "Health Err", color: "red" },
+  HEALTH_OK: { label: "정상", color: "green" },
+  HEALTH_WARN: { label: "경고", color: "orange" },
+  HEALTH_ERR: { label: "오류", color: "red" },
 };
 
-export function clusterStatusMeta(status: string, isCollecting = false) {
+export function clusterStatusMeta(status: string, isCollecting = false): StatusMeta {
   if (isCollecting) return { label: STATUS_LOADING_LABEL, color: "orange" };
   return CLUSTER_STATUS[status.toUpperCase()] ?? { label: STATUS_UNKNOWN_LABEL, color: "orange" };
 }
 
-export function vmStatusMeta(status: string, isCollecting = false) {
+export function storageClusterStatusMeta(status: string, maintenanceActive: boolean, isCollecting = false): StatusMeta {
+  return maintenanceActive && !isCollecting
+    ? { ...CLUSTER_STATUS.HEALTH_WARN, label: "유지보수 모드" }
+    : clusterStatusMeta(status, isCollecting);
+}
+
+export function vmStatusMeta(status: string, isCollecting = false): StatusMeta {
   if (isCollecting) return { label: STATUS_LOADING_LABEL, color: "orange" };
 
-  switch (status.toLowerCase()) {
-    case "running": return { label: "Running", color: "green" };
+  switch (status.trim().toLowerCase()) {
+    case "running": return { label: "실행 중", color: "green" };
     case "not deployed": return { label: VM_MISSING_LABEL, color: "orange" };
     case "shutoff":
     case "shut off":
-    case "stopped": return { label: "Stopped", color: "orange" };
+    case "stopped": return { label: "정지", color: "red" };
+    case "shutdown":
+    case "in shutdown": return { label: "종료 중", color: "orange" };
+    case "paused": return { label: "일시 정지", color: "orange" };
+    case "pmsuspended": return { label: "절전 상태", color: "orange" };
+    case "blocked":
+    case "idle": return { label: "유휴 상태", color: "orange" };
+    case "crashed": return { label: "비정상 종료", color: "orange" };
     case "health_err": return CLUSTER_STATUS.HEALTH_ERR;
     default: return { label: STATUS_UNKNOWN_LABEL, color: "orange" };
   }
@@ -35,32 +56,23 @@ interface StatusCardFooterProps {
   kind: "cluster" | "vm";
   status: StatusMeta;
   isCollecting: boolean;
-  showCurrentStatus: boolean;
 }
 
-export function StatusCardFooter({ name, kind, status, isCollecting, showCurrentStatus }: StatusCardFooterProps) {
-  const isCluster = kind === "cluster";
-  const isError = status.color === "red";
-  const isMissingVm = !isCluster && status.label === VM_MISSING_LABEL;
-  const subject = name + (isCluster ? "가" : "이");
+export function StatusCardFooter({ name, kind, status, isCollecting }: StatusCardFooterProps) {
   let message: string;
-  let tone = "warning";
+  const tone = status.color === "red" ? "danger" : status.color === "green" ? "success" : "warning";
 
   if (isCollecting) {
     message = `${name} 상태를 확인하고 있습니다.`;
-  } else if (isMissingVm) {
-    message = `${subject} 배포되지 않았습니다.`;
-  } else if (status.label === STATUS_UNKNOWN_LABEL || (!showCurrentStatus && !isCluster && isError)) {
+  } else if (kind === "vm" && status.label === VM_MISSING_LABEL) {
+    message = `${name}이 배포되지 않았습니다.`;
+  } else if (status.label === STATUS_UNKNOWN_LABEL) {
     message = `${name} 상태 정보를 확인할 수 없습니다.`;
-  } else if (showCurrentStatus) {
-    message = isCluster ? `${name} 상태가 ${status.label}입니다.` : `${subject} ${status.label} 상태입니다.`;
-    tone = isError ? "danger" : status.color === "orange" ? "warning" : "success";
-  } else if (isError) {
-    message = `${subject} 구성되지 않았습니다.`;
-    tone = "danger";
+  } else if (kind === "cluster") {
+    message = `${name} 상태가 ${status.label}입니다.`;
   } else {
-    message = `${subject} ${isCluster ? "구성" : "배포"}되었습니다.`;
-    tone = "success";
+    const state = / (중|상태)$/.test(status.label) ? status.label : `${status.label} 상태`;
+    message = `${name}이 ${state}입니다.`;
   }
 
   return (
@@ -70,11 +82,20 @@ export function StatusCardFooter({ name, kind, status, isCollecting, showCurrent
   );
 }
 
+const STATUS_CARD_ICONS = {
+  cloud: RhStandardClusterIcon,
+  "cloud-vm": RhStandardVirtualServerIcon,
+  storage: RhStandardStorageStackIcon,
+  "storage-vm": RhStandardVirtualStorageIcon,
+  gfs: RhStandardStorageStackIcon,
+  disk: RhStandardStorageIcon,
+  powerflex: RhStandardVirtualStorageStackIcon,
+};
+
 interface StatusCardHeadingProps {
-  icon: React.ReactNode;
   title: string;
-  subtitle: string;
-  tone: "storage" | "cloud" | "storage-vm" | "cloud-vm" | "gfs" | "disk" | "local";
+  subtitle?: string;
+  tone: keyof typeof STATUS_CARD_ICONS;
 }
 
 interface InfoItemProps {
@@ -115,6 +136,14 @@ function isKnownValue(value: string | undefined | null): value is string {
   const normalized = String(value ?? "").trim().toUpperCase();
 
   return normalized !== "" && normalized !== "N/A";
+}
+
+export function formatStorageUsage(used?: string, available?: string, usagePercentage?: string): string {
+  return [
+    isKnownValue(used) ? `${used} 사용 중` : "",
+    isKnownValue(available) ? `${available} 남음` : "",
+    isKnownValue(usagePercentage) ? `사용률 ${usagePercentage.trim().replace(/\s*%$/, " %")}` : "",
+  ].filter(Boolean).join(" / ") || "N/A";
 }
 
 export function stripStatusLabel(value: string, label: string): string {
@@ -233,19 +262,19 @@ export function compactDiskUsage(value: string): string {
 }
 
 export function StatusCardHeading({
-  icon,
   title,
   subtitle,
   tone,
 }: StatusCardHeadingProps) {
+  const Icon = STATUS_CARD_ICONS[tone];
   return (
     <div className="ct-status-card__title-group">
-      <div className={`ct-status-card__icon ct-status-card__icon--${tone}`}>
-        {icon}
+      <div className={`ct-status-card__icon ct-status-card__icon--${tone}`} aria-hidden="true">
+        <Icon />
       </div>
       <div className="ct-status-card__title-text">
         <span className="ct-status-card__title-main">{title}</span>
-        <span className="ct-status-card__subtitle">{subtitle}</span>
+        {subtitle && <span className="ct-status-card__subtitle">{subtitle}</span>}
       </div>
     </div>
   );
@@ -305,11 +334,7 @@ export function StorageCapacitySummary({
 }: StorageCapacitySummaryProps) {
   const percent = parseUsagePercent(usagePercentage);
   const isReplicated = replicaSize !== null;
-  const progressValue = [
-    isKnownValue(used) ? `${used} 사용 중` : "",
-    isKnownValue(available) ? `${available} 남음` : "",
-    isKnownValue(usagePercentage) ? `사용률 ${usagePercentage}` : "",
-  ].filter(Boolean).join(" / ") || "N/A";
+  const progressValue = formatStorageUsage(used, available, usagePercentage);
 
   return (
     <div className="ct-status-card__capacity">

@@ -29,6 +29,22 @@ def profile(kind="ablestack-hci"):
 
 
 class ClusterLayoutTests(unittest.TestCase):
+    def test_existing_mold_layout_issues_only_local_host_and_scvm_identities(self):
+        original = profile()
+        config = original["clusterConfig"]
+        config.update(ccvm={"ip": ""}, pcsCluster={},
+                      cloud_center={"mode": "external", "url": "https://mold.example:18443"})
+        row = {"hostname": "cube4", "ablecube": "192.0.2.14", "ablecubePn": "198.51.100.4",
+               "scvmMngt": "192.0.2.24", "scvm": "198.51.100.14", "scvmCn": "203.0.113.14"}
+        _, expanded = extension.expanded_profile(original, original, row, row["ablecube"], "cube4")
+        for document in (original, expanded):
+            layout = enrollment.cluster_layout(document)
+            self.assertEqual(layout["pcs_hosts"], [])
+            self.assertEqual(document["clusterConfig"]["pcsCluster"], {})
+            self.assertTrue(all(item["id"] != "ccvm" for item in layout["inventory"]["nodes"]))
+            for index, host in enumerate(layout["hosts"], 1):
+                self.assertEqual(enrollment.owned_bundles(layout, host), [host, "scvm" + str(index)])
+
     def test_hci_has_one_scvm_per_host_and_one_mobile_ccvm(self):
         layout = enrollment.cluster_layout(profile())
         nodes = {node["id"]: node for node in layout["inventory"]["nodes"]}
@@ -40,6 +56,20 @@ class ClusterLayoutTests(unittest.TestCase):
             self.assertEqual(enrollment.owned_bundles(layout, host), [host, vm, "ccvm"])
         self.assertEqual(nodes["ccvm"]["address"], "192.0.2.31")
         self.assertEqual(nodes["ccvm"]["target_aliases"], {})
+
+    def test_existing_mold_vm_layout_keeps_pcs_membership_without_guest_bundles(self):
+        base = profile("ablestack-vm")
+        vm = base["clusterConfig"]
+        vm.update(ccvm={"ip": ""}, cloud_center={"mode": "external"},
+                  pcsCluster={f"hostname{i}": f"192.0.2.{10 + i}" for i in range(1, 4)})
+        row = {"hostname": "cube4", "ablecube": "192.0.2.14"}
+        _, expanded = extension.expanded_profile(base, base, row, row["ablecube"], "cube4")
+        self.assertEqual(expanded["clusterConfig"]["pcsCluster"]["hostname4"], row["ablecube"])
+        for document in (base, expanded):
+            layout = enrollment.cluster_layout(document)
+            self.assertEqual(set(layout["hosts"]), {node["id"] for node in layout["inventory"]["nodes"]})
+            for host in layout["hosts"]:
+                self.assertEqual(enrollment.owned_bundles(layout, host), [host])
 
     def test_ablestack_vm_excludes_scvm_even_when_profile_contains_stale_fields(self):
         layout = enrollment.cluster_layout(profile("ablestack-vm"))

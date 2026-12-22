@@ -34,6 +34,7 @@ import WizardStepStatusLabel, { wizardStatusRowClass } from "../components/commo
 import {
   fetchDeployRunJobs,
   startDeployRun,
+  supportsExistingCloudCenter,
   type DeployRunJob,
   type DeployRunStepResult,
 } from "../services/api/deploy-status.ts";
@@ -361,6 +362,7 @@ function parseClusterConfigFile(text: string) {
     };
   });
   const ccvm = isRecord(clusterConfig.ccvm) ? clusterConfig.ccvm : {};
+  const cloudCenter = isRecord(clusterConfig.cloud_center) ? clusterConfig.cloud_center : {};
   const mngtNic = isRecord(clusterConfig.mngtNic) ? clusterConfig.mngtNic : {};
   const explicitTimeServers = stringList(clusterConfig.timeServers);
   const hostTimeServers = hostRows.map((host) => host.hostIp || host.hostName).filter(Boolean);
@@ -394,6 +396,9 @@ function parseClusterConfigFile(text: string) {
     hostRows,
     pcsNodeIpSource,
     ccvmMgmtIp: outputText(ccvm.ip),
+    existingCenter: cloudCenter.mode === "external",
+    moldUrl: outputText(cloudCenter.url),
+    moldClusterName: outputText(cloudCenter.name),
     mgmtCidr: outputText(mngtNic.cidr) || outputText(ccvm.cidr),
     mgmtGateway: outputText(mngtNic.gw) || outputText(ccvm.gw),
     mgmtDns: outputText(mngtNic.dns) || outputText(ccvm.dns),
@@ -459,6 +464,9 @@ export default function ClusterConfigPrepareWizardModal({
   const [currentHostname, setCurrentHostname] = React.useState("");
   const [currentHostIp, setCurrentHostIp] = React.useState("");
   const [ccvmMgmtIp, setCcvmMgmtIp] = React.useState("");
+  const [existingCenter, setExistingCenter] = React.useState(false);
+  const [moldUrl, setMoldUrl] = React.useState("");
+  const [moldClusterName, setMoldClusterName] = React.useState("");
   const [mgmtCidr, setMgmtCidr] = React.useState("");
   const [mgmtGateway, setMgmtGateway] = React.useState("");
   const [mgmtDns, setMgmtDns] = React.useState("");
@@ -522,6 +530,9 @@ export default function ClusterConfigPrepareWizardModal({
     setCurrentHostname("");
     setCurrentHostIp("");
     setCcvmMgmtIp("");
+    setExistingCenter(false);
+    setMoldUrl("");
+    setMoldClusterName("");
     setMgmtCidr("");
     setMgmtGateway("");
     setMgmtDns("");
@@ -664,6 +675,9 @@ export default function ClusterConfigPrepareWizardModal({
     setHostCount(defaultCount);
     setExistingHostCount(0);
     setCcvmMgmtIp("");
+    setExistingCenter(false);
+    setMoldUrl("");
+    setMoldClusterName("");
     setMgmtCidr("");
     setMgmtGateway("");
     setMgmtDns("");
@@ -762,6 +776,9 @@ export default function ClusterConfigPrepareWizardModal({
       setHostCount(rows.length);
       setPcsNodeIpSource(fileConfig.pcsNodeIpSource);
       setCcvmMgmtIp(fileConfig.ccvmMgmtIp);
+      setExistingCenter(fileConfig.existingCenter);
+      setMoldUrl(fileConfig.moldUrl);
+      setMoldClusterName(fileConfig.moldClusterName);
       setMgmtCidr(fileConfig.mgmtCidr);
       setMgmtGateway(fileConfig.mgmtGateway);
       setMgmtDns(fileConfig.mgmtDns);
@@ -846,6 +863,8 @@ export default function ClusterConfigPrepareWizardModal({
     hostRole === "master" ? "Master Server" : hostRole === "second" ? "Second Server" : "Other Server";
   const isVmLikeCluster = clusterType === "ablestack-vm" || clusterType === "ablestack-standalone";
   const isHciCluster = clusterType === "powerflex" || clusterType === "ablestack-hci" || clusterType === "ablestack-hci-filesystem";
+  const usesExistingCenter = supportsExistingCloudCenter(clusterType) && existingCenter;
+  const existingCenterConfig = { mode: "external", url: moldUrl.trim(), name: moldClusterName.trim() };
   const isStandalone = clusterType === "ablestack-standalone";
   const isAddHost = clusterHostMode === "add";
 	const isHciAddHost = isHciCluster && isAddHost;
@@ -863,6 +882,8 @@ export default function ClusterConfigPrepareWizardModal({
   const pcsNodeAddress = (host: ClusterHostRow) => (
     pcsNodeIpSource === "ablecube" ? host.hostIp : host.hostPnIp
   );
+  const pcsClusterList = isStandalone || (usesExistingCenter && !isVmLikeCluster) ? [] :
+    visibleHosts.map((host) => (isVmLikeCluster ? host.hostIp : pcsNodeAddress(host)).trim()).filter(Boolean);
   const applyTargetResults = clusterApplyTargetResults(deployJob);
 
   const timeServerCandidatesFromExistingClusterJson = React.useCallback((): string[] => {
@@ -898,7 +919,7 @@ export default function ClusterConfigPrepareWizardModal({
   const buildHostsPreview = () => {
     if (hostsFileText.trim()) return hostsFileText;
     const lines: string[] = [];
-    if (!isAddHost && ccvmMgmtIp) {
+    if (!isAddHost && !usesExistingCenter && ccvmMgmtIp) {
       lines.push(`${ccvmMgmtIp}\tccvm-mngt\tccvm`);
     }
     visibleHosts.forEach((row, index) => {
@@ -922,26 +943,21 @@ export default function ClusterConfigPrepareWizardModal({
 
   const buildClusterJsonPreview = () => {
     const internalToken = securityInternalToken.trim();
-    const pcsClusterHosts = isHciCluster
-      ? visibleHosts
-          .map((host) => pcsNodeAddress(host).trim())
-          .filter(Boolean)
-      : [];
-
     return JSON.stringify({
       clusterConfig: {
         type: clusterType,
         hostType: clusterHostMode,
         iscsiStorageExclusive: clusterType === "ablestack-vm" ? isIscsiExclusive : false,
-        ccvm: isAddHost ? undefined : { ip: ccvmMgmtIp },
+        ccvm: isAddHost || usesExistingCenter ? undefined : { ip: ccvmMgmtIp },
+        cloud_center: usesExistingCenter ? existingCenterConfig : undefined,
 		mngtNic: isAddHost ? undefined : {
           cidr: mgmtCidr,
           gw: mgmtGateway,
           dns: mgmtDns,
         },
-        pcsCluster: isVmLikeCluster ? undefined : Object.fromEntries(
-          pcsClusterHosts.map((address, index) => [`hostname${index + 1}`, address])
-        ),
+        pcsCluster: pcsClusterList.length ? Object.fromEntries(
+          pcsClusterList.map((address, index) => [`hostname${index + 1}`, address])
+        ) : undefined,
         hosts: visibleHosts.map((host, index) => ({
           index: String(index + 1),
           hostname: host.hostName,
@@ -1025,15 +1041,26 @@ export default function ClusterConfigPrepareWizardModal({
         }
       }
 
-      if (!isAddHost && isHciCluster && visibleHosts.some((host) => !isIpv4(pcsNodeAddress(host)))) {
+      if (!isAddHost && isHciCluster && !usesExistingCenter && visibleHosts.some((host) => !isIpv4(pcsNodeAddress(host)))) {
         return pcsNodeIpSource === "ablecube"
           ? "PCS 노드 주소로 사용할 호스트 IP 형식을 확인해주세요."
           : "PCS 노드 주소로 사용할 호스트 PN IP 형식을 확인해주세요.";
       }
     }
 
-    const ccvmMessage = requireIpv4(ccvmMgmtIp, "CCVM 관리 IP");
-    if (ccvmMessage) return isAddHost ? "기존 cluster.json의 CCVM 관리 IP를 확인해 주세요." : ccvmMessage;
+    if (usesExistingCenter) {
+      const message = "기존 클라우드센터 관리 페이지의 HTTPS 주소를 입력해 주세요.";
+      try {
+        const value = new URL(existingCenterConfig.url);
+        if (value.protocol !== "https:" || value.username || value.password || value.search || value.hash ||
+            !/^https:\/\//i.test(existingCenterConfig.url) || /[\s\\]/.test(existingCenterConfig.url) || value.port === "0") return message;
+      } catch {
+        return message;
+      }
+    } else {
+      const ccvmMessage = requireIpv4(ccvmMgmtIp, "CCVM 관리 IP");
+      if (ccvmMessage) return isAddHost ? "기존 cluster.json의 CCVM 관리 IP를 확인해 주세요." : ccvmMessage;
+    }
     if (!isAddHost) {
       if (!isIntegerInRange(mgmtCidr, 0, 32)) return "관리 NIC CIDR 범위는 0~32 입니다.";
       const gatewayMessage = optionalIpv4(mgmtGateway, "관리 NIC Gateway");
@@ -1086,12 +1113,6 @@ export default function ClusterConfigPrepareWizardModal({
         scvmCn: host.scvmCnIp.trim(),
       } : {}),
     }));
-    const pcsClusterList = isStandalone
-      ? []
-      : isVmLikeCluster
-        ? visibleHosts.map((host) => host.hostIp.trim()).filter(Boolean)
-        : visibleHosts.map((host) => pcsNodeAddress(host).trim()).filter(Boolean);
-
     return {
       mode: "partial",
       only: ["cluster_apply"],
@@ -1105,7 +1126,7 @@ export default function ClusterConfigPrepareWizardModal({
 		option: isAddHost ? "add" : "local",
         type: clusterType,
 		...(!isAddHost ? {
-          ccvm: { ip: ccvmMgmtIp.trim() },
+          ...(usesExistingCenter ? { cloud_center: existingCenterConfig } : { ccvm: { ip: ccvmMgmtIp.trim() } }),
           mngtNic: {
             cidr: mgmtCidr.trim(),
             gw: mgmtGateway.trim(),
@@ -1772,7 +1793,28 @@ export default function ClusterConfigPrepareWizardModal({
                 </FormGroup>
               )}
 
-              {isHciCluster && !isAddHost && (
+              {supportsExistingCloudCenter(clusterType) && !isAddHost && (
+                <FormGroup label="클라우드센터 구성 방식" isRequired fieldId="cluster-cloud-center-mode">
+                  <FormSelect id="cluster-cloud-center-mode" value={usesExistingCenter ? "external" : "local"}
+                    isDisabled={hostsFileMode === "existing"} onChange={(_, value) => setExistingCenter(value === "external")}>
+                    <FormSelectOption value="local" label="이 클러스터에 클라우드센터 배포" />
+                    <FormSelectOption value="external" label="기존 클라우드센터 연결" />
+                  </FormSelect>
+                </FormGroup>
+              )}
+              {usesExistingCenter && !isAddHost && (
+                <>
+                  <FormGroup label="기존 클라우드센터 HTTPS 주소" isRequired fieldId="cluster-mold-url">
+                    <TextInput id="cluster-mold-url" type="url" placeholder="https://mold.example.com:18443" value={moldUrl}
+                      isDisabled={hostsFileMode === "existing"} onChange={(_, value) => setMoldUrl(value)} />
+                  </FormGroup>
+                  <FormGroup label="운영 클러스터 이름" fieldId="cluster-mold-owner">
+                    <TextInput id="cluster-mold-owner" value={moldClusterName} maxLength={80}
+                      isDisabled={hostsFileMode === "existing"} onChange={(_, value) => setMoldClusterName(value)} />
+                  </FormGroup>
+                </>
+              )}
+              {isHciCluster && !isAddHost && !usesExistingCenter && (
                 <FormGroup label="클러스터 관리 네트워크" labelHelp={<ClusterManagementNetworkHelp />}
                   className="ct-cluster-management-network-field" isRequired fieldId="pcs-node-ip-source">
                   <FormSelect
@@ -1811,9 +1853,9 @@ export default function ClusterConfigPrepareWizardModal({
 
 			  {!isAddHost && (
                 <>
-                  <FormGroup label="CCVM 관리 IP" isRequired fieldId="ccvm-ip">
+                  {!usesExistingCenter && <FormGroup label="CCVM 관리 IP" isRequired fieldId="ccvm-ip">
                     <TextInput id="ccvm-ip" value={ccvmMgmtIp} onChange={(_event, value) => setCcvmMgmtIp(value)} isDisabled={hostsFileMode === "existing"} />
-                  </FormGroup>
+                  </FormGroup>}
                   <FormGroup label="관리 NIC CIDR" fieldId="mgmt-cidr">
                     <TextInput id="mgmt-cidr" value={mgmtCidr} onChange={(_event, value) => setMgmtCidr(value)} isDisabled={hostsFileMode === "existing"} />
                   </FormGroup>
@@ -1998,7 +2040,7 @@ export default function ClusterConfigPrepareWizardModal({
                           <DescriptionListDescription>{isIscsiExclusive ? "사용" : "미사용"}</DescriptionListDescription>
                         </DescriptionListGroup>
                       )}
-                      {(isHciCluster || isAddHost) && (
+                      {((isHciCluster && !usesExistingCenter) || (isAddHost && clusterType === "ablestack-vm")) && (
                         <DescriptionListGroup>
                           <DescriptionListTerm>클러스터 관리 네트워크</DescriptionListTerm>
                           <DescriptionListDescription>
@@ -2021,8 +2063,8 @@ export default function ClusterConfigPrepareWizardModal({
 					  {!isAddHost && (
                         <>
                           <DescriptionListGroup>
-                            <DescriptionListTerm>CCVM 관리 IP</DescriptionListTerm>
-                            <DescriptionListDescription>{ccvmMgmtIp}</DescriptionListDescription>
+                            <DescriptionListTerm>{usesExistingCenter ? "기존 클라우드센터 HTTPS 주소" : "CCVM 관리 IP"}</DescriptionListTerm>
+                            <DescriptionListDescription>{usesExistingCenter ? moldUrl : ccvmMgmtIp}</DescriptionListDescription>
                           </DescriptionListGroup>
                           <DescriptionListGroup>
                             <DescriptionListTerm>관리 NIC CIDR</DescriptionListTerm>

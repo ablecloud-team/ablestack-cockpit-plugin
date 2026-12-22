@@ -90,19 +90,11 @@
   border-radius: 8px;
 
   svg {
-    inline-size: 15px;
-    block-size: 15px;
+    display: block;
+    inline-size: 20px;
+    block-size: 20px;
+    fill: currentcolor;
   }
-}
-
-.ct-status-card__emoji {
-  display: inline-grid;
-  place-items: center;
-  inline-size: 1.1em;
-  block-size: 1.1em;
-  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-  font-size: 15px;
-  line-height: 1;
 }
 
 .ct-status-card__icon--storage {
@@ -140,6 +132,12 @@
   border-color: #e0e7ff;
   color: #4f46e5;
   background: #eef2ff;
+}
+
+.ct-status-card__icon--powerflex {
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+  background: #eff6ff;
 }
 
 .ct-status-card__title-text {
@@ -437,6 +435,66 @@
 
 .ct-status-card__info-item--full {
   grid-column: 1 / -1;
+}
+
+.ct-storage-status-option {
+  position: relative;
+
+  .ct-storage-status-option__button {
+    inline-size: 100%;
+    block-size: 100%;
+    padding-inline-end: 2rem;
+  }
+
+  .ct-health-detail-button {
+    position: absolute;
+    inset-inline-end: 6px;
+    inset-block-end: 7px;
+  }
+}
+
+.ct-storage-status-option__button {
+  text-align: start;
+  cursor: pointer;
+
+  &[aria-pressed="true"] {
+    box-shadow: inset 0 0 0 1px var(--pf-t--global--border--color--brand--default);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--pf-t--global--border--color--brand--default);
+    outline-offset: 1px;
+  }
+}
+
+.ct-storage-status-panels {
+  position: relative;
+  flex: 1;
+}
+
+.ct-storage-status-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+
+  &[aria-hidden="true"] {
+    visibility: hidden;
+  }
+}
+
+.ct-storage-status-panel--gfs {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+
+  &[hidden] {
+    display: none;
+  }
+
+  > * {
+    flex-shrink: 0;
+  }
 }
 
 .ct-status-card__info-label {
@@ -1626,4 +1684,65 @@
     grid-template-columns: 1fr;
     gap: 2px;
   }
+}
+
+.ct-status-card__host-body {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+
+.ct-status-card__host-summary {
+  grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr));
+}
+
+.ct-status-card__host-subheading {
+  margin-block-end: 8px;
+  font-size: .9375rem;
+  font-weight: 600;
+}
+
+.ct-status-card__host-table {
+  overflow-x: auto;
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 7px;
+}
+
+.ct-status-card__host-table--scrollable {
+  box-sizing: border-box;
+  max-block-size: var(--ct-host-node-table-height);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+
+.ct-status-card__host-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ct-status-card__host-details,
+.ct-status-card__storage-details {
+  padding: 10px 12px;
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 7px;
+
+  > summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  > :not(summary) {
+    margin-block-start: 8px;
+  }
+
+  .ct-status-card__info-label {
+    text-transform: none;
+  }
+}
+
+.ct-status-card__host-query-node {
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: .8125rem;
 }

@@ -14,6 +14,7 @@ BuildRequires: /usr/bin/python3
 Requires: /bin/bash
 Requires: /usr/bin/python3
 Requires: python3-cryptography
+Requires: sg3_utils
 Requires(pre): /usr/bin/python3
 Requires(post): /usr/bin/python3
 Requires: ablecube-agent = %{version}-%{release}
@@ -102,12 +103,20 @@ install -d "$RPM_BUILD_ROOT/usr/lib/systemd/system"
 install -m 0644 tools/node-agent/cube-agent.service tools/node-agent/cube-agent-setup.service \
     tools/node-agent/cube-agent-setup.path \
     "$RPM_BUILD_ROOT/usr/lib/systemd/system/"
+install -d "$RPM_BUILD_ROOT/usr/lib/systemd/system/pacemaker.service.d"
+install -m 0644 tools/makerpm/systemd/gfs-writesame.conf \
+    "$RPM_BUILD_ROOT/usr/lib/systemd/system/pacemaker.service.d/50-ablestack-gfs-writesame.conf"
+install -d "$RPM_BUILD_ROOT/etc/libvirt/hooks/qemu.d"
+install -m 0755 tools/makerpm/libvirt/50-ablestack-scvm-hugepages "$RPM_BUILD_ROOT/etc/libvirt/hooks/qemu.d/"
 install -d "$RPM_BUILD_ROOT/etc/NetworkManager/dispatcher.d"
 install -m 0755 tools/node-agent/90-cube-agent-setup "$RPM_BUILD_ROOT/etc/NetworkManager/dispatcher.d/"
 
 %post
 /usr/bin/python3 /usr/share/cockpit/ablestack/tools/makerpm/properties_config.py merge || exit 1
-/bin/sh /usr/share/cockpit/ablestack/tools/makerpm/ablestack.sh "$1"
+/bin/sh /usr/share/cockpit/ablestack/tools/makerpm/ablestack.sh "$1" || exit $?
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || :
+fi
 
 %post agent
 if command -v systemctl >/dev/null 2>&1; then
@@ -138,6 +147,10 @@ rm -rf "$RPM_BUILD_ROOT"
 
 %files -f ablestack-files.list
 %defattr(-,root,root,0755)
+%dir /usr/lib/systemd/system/pacemaker.service.d
+/usr/lib/systemd/system/pacemaker.service.d/50-ablestack-gfs-writesame.conf
+%dir /etc/libvirt/hooks/qemu.d
+/etc/libvirt/hooks/qemu.d/50-ablestack-scvm-hugepages
 
 %files agent
 %defattr(-,root,root,0755)

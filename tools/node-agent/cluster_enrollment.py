@@ -17,6 +17,7 @@ import node_setup as setup
 import provision
 
 FORMAT = "ablestack-cube-enrollment-v1"
+EXISTING_CENTER_TYPES = ("ablestack-hci", "ablestack-vm")
 FILES = {"agent.json", "ca.crt", "node.crt", "node.key"}
 VM_RPM = Path("/usr/share/cockpit/ablestack/tools/node-agent/ablecube-agent.rpm")
 PROPERTIES_DIR = setup.CLUSTER_JSON.parent
@@ -36,12 +37,18 @@ def address(value):
     return str(parsed)
 
 
+def uses_existing_center(settings, kind):
+    config = settings.get("cloud_center")
+    return kind in EXISTING_CENTER_TYPES and isinstance(config, dict) and config.get("mode") == "external"
+
+
 def cluster_layout(profile):
     cluster = profile["clusterConfig"]
     kind = cluster["type"]
     if kind not in ("ablestack-hci", "ablestack-hci-filesystem", "ablestack-vm", "ablestack-standalone", "powerflex"):
         raise ValueError("Unsupported cluster type")
     hci = kind not in ("ablestack-vm", "ablestack-standalone")
+    existing_center = uses_existing_center(cluster, kind)
     hosts, nodes, storage = [], [], {}
     rows = sorted(cluster["hosts"], key=lambda item: int(item["index"]))
     if not rows or len(rows) > 128 or len({int(row["index"]) for row in rows}) != len(rows):
@@ -65,8 +72,9 @@ def cluster_layout(profile):
                           "target_aliases": {"ablecube": name, "pn-ablecube": name,
                                              "scvm": vm, "scvm-mngt": vm, "pn-scvm": vm, "cn-scvm": vm}})
             node["target_aliases"].update({"scvm": vm, "scvm-mngt": vm, "pn-scvm": vm, "cn-scvm": vm})
-    nodes.append({"id": "ccvm", "address": address(cluster["ccvm"]["ip"]),
-                  "role": "admin", "aliases": ["ccvm-mngt"]})
+    if not existing_center:
+        nodes.append({"id": "ccvm", "address": address(cluster["ccvm"]["ip"]),
+                      "role": "admin", "aliases": ["ccvm-mngt"]})
     # A shorthand equal to a real node name resolves globally without another mapping.
     global_names = {value for node in nodes for value in [node["id"], node["address"], *node.get("aliases", [])]}
     for node in nodes:
@@ -78,7 +86,7 @@ def cluster_layout(profile):
                    value in [node["id"], node["address"], *node.get("aliases", [])]]
         if matches:
             candidates.extend(matches)
-    candidates = sorted(set(candidates or hosts[:3]))
+    candidates = [] if existing_center else sorted(set(candidates or hosts[:3]))
     # Reuse the issuer's strict alias/ID/address checks without maintaining a second schema.
     inventory = {"nodes": nodes}
     with tempfile.TemporaryDirectory(prefix="cube-inventory-") as directory:

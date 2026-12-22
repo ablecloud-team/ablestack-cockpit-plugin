@@ -6,8 +6,8 @@ Cockpit 업데이트 창에는 **전체 패키지 업데이트**, **Mold 패키�
 | 구분 | ISO 및 실행 스크립트 | 처리 범위 |
 | --- | --- | --- |
 | 전체 | 통합 RPM ISO 또는 기존 OS 전체 ISO의 `update/update-all.sh` | JSON 역할별 전체 목록 또는 기존 OS 업데이트 |
-| Mold | `update/update-mold.sh` | JSON 역할별 목록 중 CloudStack RPM (기존 Mold 전용 ISO도 지원) |
-| 기타 | 통합 RPM ISO의 `update/update-all.sh --scope packages` | JSON 역할별 목록 중 CloudStack 이외의 RPM |
+| Mold | `update/update-mold.sh` | JSON 역할별 목록 중 Mold RPM (기존 Mold 전용 ISO도 지원) |
+| 기타 | 통합 RPM ISO의 `update/update-all.sh --scope packages` | JSON 역할별 목록 중 Mold 이외의 RPM |
 | Tools | `update/update-qemu-exec-tools.sh` | 전체 업데이트 및 재부팅 후 커널이 일치할 때 설치 |
 
 전체·Mold·기타 업데이트를 실행할 때 UI에서 Mold API 주소, 관리자 ID와 비밀번호를
@@ -38,9 +38,12 @@ JSON에는 `host`, `scvm`, `ccvm` 배열을 모두 정의하며 RPM 헤더의 �
 (또는 `이름.아키텍처`)을 적습니다. React 화면에서 선택 범위의 역할별 목록을 표시합니다.
 설치된 패키지는 업데이트하고 미설치 패키지는 설치합니다. 목록 밖의 RPM은 설치·업데이트
 하지 않으며 새 의존성도 그 역할의 JSON에 명시해야 합니다. 누락된 의존성은 사전 검사에서
-중단합니다. CloudStack이 전혀 없는 ISO도 정상 처리하고, 선택 범위가 비면 생략합니다.
-host에는 common/agent, ccvm에는 common/management/usage/ui의 CloudStack 패키지만
-허용합니다. scvm의 `cloudstack*` 지정은 거부합니다.
+중단합니다. Mold RPM이 전혀 없는 ISO도 정상 처리하고, 선택 범위가 비면 생략합니다.
+`host`에는 `mold-common`, `mold-agent`를, `ccvm`에는 `mold-common`, `mold-management`,
+`mold-usage`, `mold-ui`를 지정할 수 있습니다. 구형 설치와 ISO의 `cloudstack-*` 이름도
+같은 역할 규칙으로 처리합니다. `scvm`은 두 계열의 Mold 패키지를 제외합니다.
+역할 목록에는 RPM 헤더의 이름을 쓰며 빌드 날짜와 릴리스는 헤더에서 따로 읽습니다.
+`mold-*` RPM을 설치할 때는 ISO에 포함된 빌드·실행 스크립트도 새 이름을 지원해야 합니다.
 
 VM 구성에서는 SCVM을 생략합니다. HCI에서 SCVM 목록이 비어 있으면 생략하고,
 항목이 있으면 실행 중인 로컬 SCVM을 처리합니다. CCVM 목록이 비어 있거나

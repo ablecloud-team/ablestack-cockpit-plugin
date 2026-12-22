@@ -25,3 +25,13 @@
 .ct-capture-report__details[open] > :not(summary) {
   margin-block-start: 12px;
 }
+
+.ct-capture-report__advanced {
+  padding: 12px 16px;
+}
+
+.ct-capture-report__downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

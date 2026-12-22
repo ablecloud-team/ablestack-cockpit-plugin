@@ -51,7 +51,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.available = {"rpm"}
         self.blocked = set()
         self.installed = True
-        self.installed_versions = {"cloudstack-common": "1.0-1", "cloudstack-agent": "9.9-1"}
+        self.installed_versions = {"mold-common": "1.0-1", "mold-agent": "9.9-1"}
         patch.object(update.shutil, "which", side_effect=lambda cmd: cmd if cmd in self.available else None).start()
         self.real_run = subprocess.run
         patch.object(update.subprocess, "run", side_effect=self.run_command).start()
@@ -67,8 +67,8 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
             if text == "broken":
                 return subprocess.CompletedProcess(args, 1, "", "not an RPM")
             return subprocess.CompletedProcess(args, 0, text, "")
-        return subprocess.CompletedProcess(args, 0 if self.installed else 1,
-                                           self.installed_versions[args[-1]] + "\n" if self.installed else "", "")
+        version = self.installed_versions.get(args[-1]) if self.installed else None
+        return subprocess.CompletedProcess(args, 0 if version else 1, version + "\n" if version else "", "")
 
     def add_rpm(self, name, filename=None, directory="rpms"):
         path = self.mount / directory / (filename or f"{name}-2.0-1.noarch.rpm")
@@ -80,25 +80,33 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         (self.script_dir / "update-mold.sh").write_text(
             '#!/bin/bash\nset -eu\n'
             'case "${1:-}" in\n--no-maintenance) shift ;;\nesac\n'
-            'test -f rpms/cloudstack-common-2.0-1.noarch.rpm\n'
+            'test -f rpms/mold-common-2.0-1.noarch.rpm\n'
             'printf "mold:%s:%s" "$PWD" "$ABLESTACK_UPDATE_TYPE"\n')
         for package in update.MOLD_PACKAGES:
             self.add_rpm(package, directory=directory)
 
-    def full_iso(self):
+    def full_iso(self, guarded=True):
         ks = self.mount / update.TARGET_KS_PATH
         ks.parent.mkdir(parents=True, exist_ok=True)
         ks.write_text('ABLESTACK_VERSION="ABLESTACK Next"\n')
         (self.script_dir / "update-all.sh").write_text(
             '#!/bin/bash\nset -eu\ntest -f ks/ablestack-ks.cfg\n'
             'case "${1:-}" in\n--no-maintenance) shift ;;\nesac\n'
-            'printf "all:%s:%s" "$PWD" "$ABLESTACK_UPDATE_TYPE"\n')
+            'printf "all:%s:%s\\n" "$PWD" "$ABLESTACK_UPDATE_TYPE"\n'
+            'printf "ABLESTACK_UPDATE_STARTED_JOB=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n"\n')
+
+        if guarded:
+            for entry in ('full-update-job.py', 'guest-update-service.sh', 'dnf-plugins/ablestack_guard.py'):
+                path = self.script_dir / entry
+                path.parent.mkdir(exist_ok=True)
+                path.touch()
+            (self.script_dir / 'mold-ha.py').write_text(update.HA_HELPER_PATH.read_text())
 
     def unified_iso(self):
         (self.script_dir / 'manifest.json').write_text(json.dumps({'format': 'ablestack-rpm-update', 'version': 2}))
         (self.script_dir / 'update-all.sh').write_text('case "${1:-}" in\n--no-maintenance) shift ;;\nesac\nprintf "unified:%s" "$PWD"\n')
         (self.script_dir / 'update-mold.sh').write_text('printf "mold-scope:%s" "$PWD"\n')
-        (self.mount / 'rpms/repodata').mkdir(parents=True)
+        (self.mount / 'rpms/repodata').mkdir(parents=True, exist_ok=True)
         (self.mount / 'rpms/repodata/repomd.xml').write_text('<repomd/>')
         (self.mount / 'SHA256SUMS').write_text('checksums')
 
@@ -109,19 +117,19 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
                                                                 scvm=list(scvm), ccvm=list(ccvm))))
 
     def test_json_iso_shows_role_lists_and_ignores_undeclared_rpms(self):
-        self.json_iso(host=['cloudstack-agent', 'curl'], scvm=['curl'], ccvm=['cloudstack-ui'])
-        for name in ('cloudstack-agent', 'curl', 'cloudstack-ui', 'unlisted'):
+        self.json_iso(host=['mold-agent', 'curl'], scvm=['curl'], ccvm=['mold-ui'])
+        for name in ('mold-agent', 'curl', 'mold-ui', 'unlisted'):
             self.add_rpm(name)
         info = update.read_update_info(str(self.mount), 'all')
         self.assertEqual(info['package_count'], 3)
-        self.assertEqual(info['role_packages'], dict(host=['cloudstack-agent.noarch', 'curl.noarch'],
-                                                     scvm=['curl.noarch'], ccvm=['cloudstack-ui.noarch']))
+        self.assertEqual(info['role_packages'], dict(host=['mold-agent.noarch', 'curl.noarch'],
+                                                     scvm=['curl.noarch'], ccvm=['mold-ui.noarch']))
         self.assertNotIn('unlisted', [row['name'] for row in info['packages']])
         other = update.read_update_info(str(self.mount), 'packages')
         self.assertEqual(other['role_packages'], dict(host=['curl.noarch'], scvm=['curl.noarch'], ccvm=[]))
         self.assertEqual(other['package_count'], 1)
 
-    def test_json_iso_without_cloudstack_can_skip_mold_without_credentials(self):
+    def test_json_iso_without_mold_can_skip_mold_without_credentials(self):
         self.json_iso(host=['curl'])
         self.add_rpm('curl')
         info = update.read_update_info(str(self.mount), 'mold')
@@ -135,11 +143,14 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         with self.assertRaisesRegex(ValueError, 'missing-rpm'):
             update.read_update_info(str(self.mount), 'all')
 
-    def test_json_iso_rejects_cloudstack_on_scvm(self):
-        self.json_iso(scvm=['cloudstack-common'])
-        self.add_rpm('cloudstack-common')
-        with self.assertRaisesRegex(ValueError, 'scvm'):
-            update.read_update_info(str(self.mount), 'all')
+    def test_json_iso_rejects_mold_packages_on_wrong_roles(self):
+        for role, package in (('scvm', 'mold-common'), ('scvm', 'cloudstack-common'),
+                              ('host', 'mold-management'), ('ccvm', 'mold-agent')):
+            with self.subTest(role=role, package=package):
+                self.json_iso(**{role: [package]})
+                self.add_rpm(package)
+                with self.assertRaisesRegex(ValueError, role):
+                    update.read_update_info(str(self.mount), 'all')
 
     def test_json_iso_requires_packages_file(self):
         self.json_iso(host=['curl'])
@@ -148,7 +159,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         with self.assertRaisesRegex(ValueError, 'packages.json'):
             update.read_update_info(str(self.mount), 'all')
 
-    def test_unified_general_only_iso_does_not_require_cloudstack_or_ks(self):
+    def test_unified_general_only_iso_does_not_require_mold_or_ks(self):
         self.unified_iso()
         self.add_rpm('curl')
         info = update.read_update_info(str(self.mount), 'all')
@@ -164,9 +175,9 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.assertFalse(self.work.exists())
         self.assertFalse(any('--credentials-stdin' in command for command in self.commands))
 
-    def test_unified_partial_cloudstack_iso_is_valid_and_each_scope_is_filtered(self):
+    def test_unified_partial_mold_iso_is_valid_and_each_scope_is_filtered(self):
         self.unified_iso()
-        self.add_rpm('cloudstack-agent')
+        self.add_rpm('mold-agent')
         self.add_rpm('curl')
         for scope, count in [('all', 2), ('mold', 1), ('packages', 1)]:
             with self.subTest(scope=scope):
@@ -178,10 +189,11 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.assertIn('--worker-arg=all', command)
         self.assertNotIn('--worker-arg=--include-cockpit', command)
 
-    def test_unified_other_scope_excludes_optional_cloudstack_rpms(self):
+    def test_unified_other_scope_excludes_mold_and_legacy_rpms(self):
         self.unified_iso()
-        self.add_rpm('cloudstack-common')
-        self.add_rpm('cloudstack-management')
+        self.add_rpm('mold-common')
+        self.add_rpm('mold-management')
+        self.add_rpm('cloudstack-ui')
         self.add_rpm('curl')
         info = update.read_update_info(str(self.mount), 'packages')
         self.assertEqual([row['name'] for row in info['packages']], ['curl'])
@@ -192,7 +204,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
 
     def test_unified_mold_only_iso_other_scope_skips_without_authentication(self):
         self.unified_iso()
-        self.add_rpm('cloudstack-ui')
+        self.add_rpm('mold-ui')
         result = self.real_update(str(self.mount), 'packages')
         self.assertTrue(result['skipped'])
         self.assertFalse(self.work.exists())
@@ -223,18 +235,31 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
 
     def test_mold_versions_use_common_version_release_without_epoch_or_arch(self):
         self.mold_iso()
-        current = "4.23.0.0-Mold.Europa.202609111701.1"
-        target = "4.23.0.0-Mold.Europa.202609141701.1"
-        self.installed_versions["cloudstack-common"] = current
-        common = next((self.mount / "rpms").glob("cloudstack-common-*.rpm"))
-        common.write_text(f"cloudstack-common\t{target}\tx86_64\n")
+        current = "4.23.0.0-Europa.202612181729.1"
+        target = "4.23.0.0-Europa.202701020945.2"
+        self.installed_versions["mold-common"] = current
+        common = next((self.mount / "rpms").glob("mold-common-*.rpm"))
+        common.write_text(f"mold-common\t{target}\tx86_64\n")
         info = update.read_update_info(str(self.mount), "mold")
         self.assertEqual(info["current_mold_version"], current)
         self.assertEqual(info["target_mold_version"], target)
         current_query = next(command for command in self.commands if "-q" in command)
-        self.assertEqual(current_query[-1], "cloudstack-common")
+        self.assertEqual(current_query[-1], "mold-common")
         self.assertEqual(current_query[current_query.index("--qf") + 1], "%{VERSION}-%{RELEASE}\n")
         self.assertNotIn("EPOCHNUM", update.MOLD_RPM_QUERY_FORMAT)
+
+    def test_legacy_mold_iso_and_installed_package_remain_supported(self):
+        (self.script_dir / 'update-mold.sh').touch()
+        for package in update.LEGACY_MOLD_PACKAGES:
+            self.add_rpm(package)
+        self.installed_versions = {'cloudstack-common': '4.23.0.0-Mold.Europa.202612010930.1'}
+
+        info = update.read_update_info(str(self.mount), 'mold')
+        self.assertEqual([row['name'] for row in info['mold_packages']], list(update.LEGACY_MOLD_PACKAGES))
+        self.assertEqual(info['current_mold_version'], self.installed_versions['cloudstack-common'])
+        self.assertEqual(info['target_mold_version'], '2.0-1')
+        self.assertEqual([command[-1] for command in self.commands if '-q' in command],
+                         ['mold-common', 'cloudstack-common'])
 
     def test_mold_supports_iso_root_and_appstream_rpm_layout(self):
         for layout in (".", "AppStream/Packages/mold"):
@@ -259,8 +284,8 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
 
     def test_mold_missing_ccvm_package_is_rejected(self):
         self.mold_iso()
-        next((self.mount / "rpms").glob("cloudstack-ui-*.rpm")).unlink()
-        with self.assertRaisesRegex(FileNotFoundError, "cloudstack-ui"):
+        next((self.mount / "rpms").glob("mold-ui-*.rpm")).unlink()
+        with self.assertRaisesRegex(FileNotFoundError, "mold-ui"):
             update.read_update_info(str(self.mount), "mold")
 
     def test_mold_no_rpms_is_rejected(self):
@@ -270,15 +295,15 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
 
     def test_duplicate_package_header_is_rejected_despite_filename(self):
         self.mold_iso()
-        self.add_rpm("cloudstack-common", filename="unrelated-filename.rpm")
-        with self.assertRaisesRegex(ValueError, "cloudstack-common RPM이 중복"):
+        self.add_rpm("mold-common", filename="unrelated-filename.rpm")
+        with self.assertRaisesRegex(ValueError, "mold-common RPM이 중복"):
             update.read_update_info(str(self.mount), "mold")
 
     def test_misleading_filename_does_not_satisfy_missing_package(self):
         self.mold_iso()
-        path = next((self.mount / "rpms").glob("cloudstack-ui-*.rpm"))
+        path = next((self.mount / "rpms").glob("mold-ui-*.rpm"))
         path.write_text("another-package\t0:2.0-1\tnoarch\n")
-        with self.assertRaisesRegex(FileNotFoundError, "cloudstack-ui"):
+        with self.assertRaisesRegex(FileNotFoundError, "mold-ui"):
             update.read_update_info(str(self.mount), "mold")
 
     def test_corrupt_rpm_is_rejected(self):
@@ -361,13 +386,14 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         with patch.object(update.subprocess, 'run', wraps=self.run_command) as execute:
             update.run_update(str(self.mount), 'all')
         call = next(call for call in execute.call_args_list if '--credentials-stdin' in call.args[0])
+        self.assertIn('--require-europa-origin', call.args[0])
         self.assertNotIn('private-test-password', str(call.args[0]))
         self.assertNotIn('private-test-password', str(call.kwargs['env']))
         self.assertEqual(json.loads(call.kwargs['input'])['password'], 'private-test-password')
 
     def test_partial_updates_force_maintenance_off(self):
         self.unified_iso()
-        self.add_rpm('cloudstack-agent')
+        self.add_rpm('mold-agent')
         self.add_rpm('curl')
         for update_type in ('mold', 'packages'):
             with self.subTest(update_type=update_type), patch.object(update.subprocess, 'run', wraps=self.run_command) as execute:
@@ -384,7 +410,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.assertEqual(info['cluster_type'], 'ablestack-standalone')
         self.assertTrue(info['standalone'])
         with patch.object(update, 'prepare_update_work_dir', return_value=self.mount), \
-                patch.object(update.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as execute:
+                patch.object(update.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'ABLESTACK_UPDATE_STARTED_JOB=' + 'a' * 32 + '\n', '')) as execute:
             self.real_update(str(self.mount), no_maintenance=False)
         self.assertIn('--no-maintenance', execute.call_args.args[0])
         self.assertIn('--no-ha', execute.call_args.args[0])
@@ -395,7 +421,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.full_iso()
         update.CLUSTER_PROFILE.write_text('{"clusterConfig":{"type":"ablestack-hci"}}')
         with patch.object(update, 'prepare_update_work_dir', return_value=self.mount), \
-                patch.object(update.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as execute:
+                patch.object(update.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'ABLESTACK_UPDATE_STARTED_JOB=' + 'a' * 32 + '\n', '')) as execute:
             self.real_update(str(self.mount), no_maintenance=True, no_ha=True)
         command = execute.call_args.args[0]
         self.assertIn('--no-maintenance', command)
@@ -403,13 +429,14 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.assertNotIn('--credentials-stdin', command)
         self.assertIsNone(execute.call_args.kwargs['input'])
 
-    def test_old_iso_can_run_with_maintenance_disabled(self):
-        self.full_iso()
+    def test_maintenance_option_does_not_bypass_legacy_os_protection(self):
+        self.full_iso(guarded=False)
         (self.script_dir / 'update-all.sh').write_text('#!/bin/bash\nprintf "legacy update"\n')
         self.assertFalse(update.read_update_info(str(self.mount))['maintenance_supported'])
         with self.assertRaisesRegex(ValueError, '호스트 유지보수를 지원하지 않습니다'):
             update.run_update(str(self.mount))
-        self.assertEqual(update.run_update(str(self.mount), no_maintenance=True)['stdout'], 'legacy update')
+        with self.assertRaisesRegex(ValueError, '관리 RPM 보호'):
+            update.run_update(str(self.mount), no_maintenance=True)
 
     def test_missing_credentials_do_not_replace_work(self):
         self.full_iso()
@@ -437,8 +464,8 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         info = update.read_update_info(str(self.mount), 'packages')
         self.assertEqual(info['package_count'], 1)
         self.assertEqual(info['target_ablestack_version'], 'ABLESTACK Current')
-        self.add_rpm('cloudstack-common')
-        with self.assertRaisesRegex(ValueError, 'CloudStack'):
+        self.add_rpm('mold-common')
+        with self.assertRaisesRegex(ValueError, 'Mold'):
             update.read_update_info(str(self.mount), 'packages')
 
     def test_mold_run_revalidates_before_replacing_previous_work(self):
@@ -447,7 +474,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.work.mkdir()
         marker = self.work / "previous-update"
         marker.write_text("keep")
-        next((self.mount / "rpms").glob("cloudstack-ui-*.rpm")).unlink()
+        next((self.mount / "rpms").glob("mold-ui-*.rpm")).unlink()
         with self.assertRaises(FileNotFoundError):
             update.run_update(str(self.mount), "mold")
         self.assertEqual(marker.read_text(), "keep")
@@ -458,7 +485,7 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
         self.work.mkdir()
         (self.work / "previous-file").write_text("old")
         result = update.run_update(str(self.mount), "all")
-        self.assertEqual(result["stdout"], f"all:{self.work}:all")
+        self.assertEqual(result["stdout"].splitlines()[0], f"all:{self.work}:all")
         self.assertTrue((self.work / update.TARGET_KS_PATH).is_file())
         self.assertFalse((self.work / "previous-file").exists())
         self.assertFalse(any(command[0] in ("rpm", "aspkg") for command in self.commands))
@@ -502,13 +529,20 @@ sys.exit(subprocess.call(['/bin/bash',script],env=env))
 
     def test_background_start_is_not_reported_as_completed_update(self):
         self.full_iso()
-        (self.script_dir / "update-all.sh").write_text('printf "ABLESTACK_UPDATE_STARTED_PID=9876\\n"\n')
+        job_id = 'a' * 32
+        (self.script_dir / "update-all.sh").write_text('printf "ABLESTACK_UPDATE_STARTED_JOB=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n"\n')
         result = update.run_update(str(self.mount), "all", no_maintenance=True)
         self.assertTrue(result["background"])
-        self.assertEqual(result["pid"], 9876)
+        self.assertIsNone(result["pid"])
+        self.assertEqual(result["job_id"], job_id)
         self.assertIn("백그라운드에서 시작", result["message"])
         self.assertNotIn("실행이 완료", result["message"])
         self.assertIn("Tools", result["message"])
+
+    def test_legacy_os_iso_cannot_bypass_the_guard(self):
+        self.full_iso(guarded=False)
+        with self.assertRaisesRegex(ValueError, '관리 RPM 보호'):
+            update.run_update(str(self.mount), 'all', no_maintenance=True)
 
     def test_busy_update_prevents_replacing_active_work(self):
         self.full_iso()

@@ -11,10 +11,10 @@ import argparse
 import logging
 import json
 import sys
-import os
 
 from ablestack import *
 from sh import python3
+from cloudinit_inputs import write_cloudinit_inputs
 
 def createArgumentParser():
     '''
@@ -44,6 +44,7 @@ def createArgumentParser():
     parser.add_argument('--cn-ip', metavar='Cluster IP',    help="클러스터 네트워크 IP")
     parser.add_argument('--cn-prefix', metavar='Service prefix', help="클러스터 네트워크 prefix", default=24)
     parser.add_argument('--storage-bonds', help="PN·CN 본딩 설정 JSON")
+    parser.add_argument('--storage-passthrough', action='store_true', help="PN·CN 단일 PCI NIC 패스스루")
     parser.add_argument('--dns', metavar='DNS', help="DNS서버주소")
 
     # output 민감도 추가(v갯수에 따라 output및 log가 많아짐):
@@ -61,24 +62,10 @@ def createScvmCloudinit(args):
 
     success_bool = True
 
-    # cloudinit iso에 사용할 hosts 파일 생성
-    cmd = "cat > "+args.file1+"<< EOF\n"
-    cmd += args.text1
-    cmd += "\nEOF"
-    os.system(cmd)
-
-    # cloudinit iso에 사용할 개인키 : id_rsa 파일 생성
-    cmd = "cat > "+args.file2+"<< EOF\n"
-    cmd += args.text2
-    cmd += "\nEOF"
-    os.system(cmd)
-
-    # cloudinit iso에 사용할 공개키 : id_rsa.pub 생성
-    cmd = "cat > "+args.file3+"<< EOF\n"
-    cmd += args.text3
-    cmd += "\nEOF"
-    os.system(cmd)
-    os.system('mkdir -p /usr/share/cockpit/ablestack/tools/vmconfig/scvm')
+    try:
+        write_cloudinit_inputs(args)
+    except OSError as error:
+        return createReturn(code=500, val=f"가상머신 초기 설정 이미지에 필요한 파일을 준비하지 못했습니다. {error}")
     # cloudinit iso 생성 (/usr/share/cockpit/ablestack/tools/vmconfig/scvm/scvm-cloudinit.iso)
     command = [pluginpath + '/tools/cloudinit/gencloudinit.py',
                '--hostname', args.hostname, '--hosts', args.file1, '--privkey', args.file2, '--pubkey', args.file3,
@@ -86,6 +73,8 @@ def createScvmCloudinit(args):
     for option, value in (('--mgmt-gw', args.mgmt_gw), ('--dns', args.dns), ('--storage-bonds', args.storage_bonds)):
         if value is not None:
             command.extend((option, value))
+    if args.storage_passthrough:
+        command.append('--storage-passthrough')
     command.extend(('--pn-nic', 'enp0s21', '--pn-ip', args.pn_ip, '--pn-prefix', args.pn_prefix,
                     '--cn-nic', 'enp0s22', '--cn-ip', args.cn_ip, '--cn-prefix', args.cn_prefix,
                     '--iso-path', '/var/lib/libvirt/images/scvm-cloudinit.iso', 'scvm'))
@@ -95,9 +84,9 @@ def createScvmCloudinit(args):
 
     # 결과값 리턴
     if success_bool:
-        return createReturn(code=200, val="scvm cloudinit iso create success")
+        return createReturn(code=200, val="스토리지센터 가상머신 초기 설정 이미지를 생성했습니다.")
     else:
-        return createReturn(code=500, val="scvm cloudinit iso create fail")
+        return createReturn(code=500, val="스토리지센터 가상머신 초기 설정 이미지를 생성하지 못했습니다.")
 
 # Press the green button in the gutter to run the script.
 if __name__ == '__main__':

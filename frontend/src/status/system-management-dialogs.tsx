@@ -119,7 +119,7 @@ export default function SystemManagementDialogs({ action, onClose, onStatusChang
     try {
       await controlCloudCenterVm("stop");
       setProgress({ title, phase: "running", message: "스토리지 클러스터를 유지보수 모드로 전환하고 있습니다." });
-      await updateStorageClusterMaintenanceMode("set");
+      await updateStorageClusterMaintenanceMode("set", "auto_shutdown");
       setProgress({ title, phase: "running", message: "마운트를 확인하고 스토리지센터VM을 정지하고 있습니다." });
       await runAutoShutdownStep("check_mount");
       await runAutoShutdownStep("stop_scvms");

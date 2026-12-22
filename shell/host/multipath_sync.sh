@@ -6,7 +6,7 @@
 #최초작성자 : 정민철 주임
 #최초작성일 : 2025-01-08
 #########################################
-set -x
+set -ex
 
 hosts=$(grep -w "hostname" /usr/share/cockpit/ablestack/tools/properties/cluster.json | awk '{print $2}' | tr -d '",')
 
@@ -29,11 +29,12 @@ then
         /usr/libexec/ablestack/node-copy /etc/multipath/bindings /etc/multipath/wwids $host:/etc/multipath/
 
         /usr/libexec/ablestack/node-remote -o StrictHostKeyChecking=no $host systemctl restart multipathd
+        /usr/libexec/ablestack/node-remote "$host" 'udevadm settle --timeout=30 && python3 /usr/share/cockpit/ablestack/python/common/gfs_writesame.py registered'
     done
 elif [ $1 = "rescan" ]
 then
     for host in $hosts
     do
-        /usr/libexec/ablestack/node-remote -o StrictHostkeyChecking=no "$host" 'for host in /sys/class/scsi_host/*; do echo "- - -" > "$host/scan"; done'
+        /usr/libexec/ablestack/node-remote "$host" 'python3 /usr/share/cockpit/ablestack/python/common/gfs_writesame.py scan'
     done
 fi

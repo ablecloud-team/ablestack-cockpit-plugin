@@ -56,6 +56,46 @@ class ReactBridgeTests(unittest.TestCase):
     def request(self, path, body=None, method='GET'):
         return bridge.route({'path': path, 'method': method, 'body': body or {}})
 
+    def test_glue_card_requires_manual_intent_and_all_ceph_flags(self):
+        health = {'cluster_status': 'HEALTH_WARN', 'maintenance_status': True,
+                  'json_raw': {'health': {'checks': {'OSD_DOWN': {'summary': {'message': 'osd.1 is down'}}}}}}
+        for reads, expected in (([RuntimeError('key not found')], False),
+                                (['false'], False),
+                                (['true', '{"flags":"noout"}'], False),
+                                (['true', '{"flags":"noout,nobackfill,norecover"}'], True)):
+            with self.subTest(reads=reads), patch.object(bridge, 'command', side_effect=reads), \
+                 patch.object(bridge, 'tool', return_value={'code': 200, 'val': health}):
+                result = self.request('/api/v1/cube/gluecluster/status')
+            self.assertEqual(result, {**health, 'ui_maintenance_active': expected})
+
+    def test_only_manual_glue_enable_records_ui_intent_and_successful_disable_clears_it(self):
+        from operations import dispatch
+        from storage_maintenance import UI_MAINTENANCE_KEY
+        request = {'path': '/api/v1/cube/gluecluster/update', 'method': 'POST'}
+        cases = [
+            ({'action': 'set_noout', 'source': 'manual'}, 'true'),
+            ({'action': 'set_noout', 'source': 'auto_shutdown'}, None),
+            ({'action': 'set_noout'}, None),
+            ({'action': 'unset_noout', 'source': 'manual'}, 'false'),
+        ]
+        with patch.object(bridge, 'tool', return_value={'code': 200}) as tool, patch.object(bridge, 'command') as command:
+            for body, expected in cases:
+                with self.subTest(body=body):
+                    command.reset_mock()
+                    dispatch(bridge, dict(request, body=body))
+                    tool.assert_called_with('scc_status/scc_status_update.py', [body['action']], target=None, timeout=3600)
+                    if expected is None:
+                        command.assert_not_called()
+                    else:
+                        command.assert_called_once_with(['ceph', 'config-key', 'set', UI_MAINTENANCE_KEY, expected], timeout=10)
+
+        with patch.object(bridge, 'tool', return_value={'code': 500, 'val': 'Ceph error'}), \
+             patch.object(bridge, 'command') as command:
+            for action in ('set_noout', 'unset_noout'):
+                with self.assertRaisesRegex(RuntimeError, 'Ceph error'):
+                    dispatch(bridge, dict(request, body={'action': action, 'source': 'manual'}))
+            command.assert_not_called()
+
     def test_vm_reads_use_existing_collector(self):
         with patch.object(bridge, 'command', side_effect=['scvm\n', 'shut off\n']), \
              patch.object(bridge, 'tool', return_value={'code': 200, 'val': {'scvm_status': 'HEALTH_ERR', 'cpu': '8'}}) as tool:
@@ -199,6 +239,69 @@ class ReactBridgeTests(unittest.TestCase):
         self.assertEqual(response['raw']['ccvm_status'], 'running')
         self.assertIn('configure_cloud_vm', response['available_actions'])
 
+    def test_external_center_stage_and_link_ignore_local_ccvm_and_wall(self):
+        url = 'https://mold.example.test:18443/client'
+        config = {'type': 'ablestack-hci', 'hosts': [{'hostname': 'cube1'}]}
+        for registered in (False, True):
+            settings = {'bootstrap': {'scvm': 'true', 'ccvm': 'true'}, 'monitoring': {'wall': 'true'},
+                        'cloud_center': {'mode': 'external', 'url': url, 'name': '운영 클러스터', 'registered': registered}}
+            with self.subTest(registered=registered), patch.object(bridge, 'cluster', return_value=config), \
+                 patch.object(bridge, 'props', return_value=settings), \
+                 patch.object(bridge, 'configuration_prepared', return_value=True), \
+                 patch.object(bridge, 'license_status', return_value={'code': 200, 'val': {'status': 'active'}}), \
+                 patch.object(bridge, 'vm_inventory', return_value={'cube1': 'running'}) as inventory, \
+                 patch.object(bridge, 'tool', return_value={'code': 200, 'val': {'cluster_status': 'HEALTH_OK'}}), \
+                 patch.object(bridge, 'vm_query') as query, patch.object(bridge, 'pcs_status') as pcs:
+                response = self.request('/api/v1/cube/deploy/status')['data']
+                self.assertEqual(response['stage'], 'monitoring_center_configure' if registered else 'external_cloud_center_register')
+                self.assertEqual(response['cloud_center'], settings['cloud_center'])
+                self.assertFalse(response['polling']['cloud_vm']['enabled'])
+                self.assertFalse(response['polling']['cloud_cluster']['enabled'])
+                self.assertEqual(response['raw']['ccvm_bootstrap_status'], 'false')
+                self.assertEqual(response['raw']['wall_monitoring_status'], 'false')
+                self.assertEqual('register_external_cloud_center' in response['available_actions'], not registered)
+                self.assertFalse({'deploy_cloud_vm', 'configure_cloud_vm'}.intersection(response['available_actions']))
+                self.assertEqual('configure_monitoring' in response['available_actions'], registered)
+                self.assertIn('open_cloud_center', response['available_actions'])
+                self.assertIn('open_monitoring_center', response['available_actions'])
+                self.assertEqual(self.request('/api/v1/cube/url?option=cloudCenter')['val']['cloudCenter'], url)
+                self.assertEqual(self.request('/api/v1/cube/url?option=wallCenter')['val']['wallCenter'],
+                                 'https://mold.example.test:18081')
+                self.assertEqual(self.request('/api/v1/cube/ccvm/status')['data']['State'], 'external')
+                self.assertTrue(self.request('/api/v1/cube/infrastructure/status')['val']['external'])
+                inventory.assert_called_once_with(bridge, config, 'scvm')
+                query.assert_not_called()
+                pcs.assert_not_called()
+
+    def test_vm_external_center_preserves_local_storage_cluster_and_waits_for_gfs(self):
+        url = 'https://mold.example.test:18443'
+        config = {'type': 'ablestack-vm', 'hosts': [{'hostname': 'cube1'}, {'hostname': 'cube2'}]}
+        infrastructure = {'code': 200, 'val': {'health': 'ok', 'fencing': {'enabled': True}}}
+        for gfs, registered, stage in ((False, False, 'gfs_storage_configure'),
+                                       (True, False, 'external_cloud_center_register'), (True, True, 'monitoring_center_configure')):
+            settings = {'bootstrap': {'gfs_configure': str(gfs).lower(), 'ccvm': 'true'},
+                        'cloud_center': {'mode': 'external', 'url': url, 'registered': registered}}
+            with self.subTest(gfs=gfs, registered=registered), patch.object(bridge, 'cluster', return_value=config), \
+                 patch.object(bridge, 'props', return_value=settings), \
+                 patch.object(bridge, 'configuration_prepared', return_value=True), \
+                 patch.object(bridge, 'license_status', return_value={'code': 200, 'val': {'status': 'active'}}), \
+                 patch.object(bridge, 'pcs_status', return_value=infrastructure) as pcs, \
+                 patch.object(bridge, 'vm_query') as ccvm, patch.object(bridge, 'vm_inventory') as scvms:
+                response = self.request('/api/v1/cube/deploy/status')['data']
+                self.assertEqual(response['stage'], stage)
+                self.assertEqual(response['raw']['cc_status'], 'HEALTH_OK')
+                for name in ('cloud_cluster', 'gfs_resource', 'gfs_disk'):
+                    self.assertTrue(response['polling'][name]['enabled'])
+                self.assertFalse(response['polling']['cloud_vm']['enabled'])
+                self.assertFalse({'deploy_cloud_vm', 'configure_cloud_vm'} & set(response['available_actions']))
+                self.assertEqual('configure_monitoring' in response['available_actions'], gfs and registered)
+                self.assertIn('open_monitoring_center', response['available_actions'])
+                self.assertEqual(self.request('/api/v1/cube/url?option=cloudCenter')['val']['cloudCenter'], url)
+                self.assertEqual(self.request('/api/v1/cube/infrastructure/status'), infrastructure)
+                self.assertTrue(all(call.kwargs == {'storage_only': True} for call in pcs.call_args_list))
+                ccvm.assert_not_called()
+                scvms.assert_not_called()
+
     def test_security_patch_is_offered_only_after_center_and_monitoring_configuration(self):
         for kind in ('ablestack-hci', 'ablestack-hci-filesystem', 'powerflex', 'ablestack-vm', 'ablestack-standalone'):
             for monitoring, ccvm, expected in (('', 'true', False), ('false', 'true', False),
@@ -212,6 +315,7 @@ class ReactBridgeTests(unittest.TestCase):
                      patch.object(bridge, 'license_status', return_value={'code': 200, 'val': {'status': 'active'}}), \
                      patch.object(bridge, 'vm_state', return_value='running'), \
                      patch.object(bridge, 'pcs_status', return_value={'code': 200, 'val': {'ccvm_running_node': 'cube1'}}), \
+                     patch.object(bridge, 'ccvm_evidence', return_value={}), \
                      patch.object(bridge, 'tool', return_value={'code': 200, 'val': {'cluster_status': 'HEALTH_OK'}}):
                     actions = bridge.deployment_status()['data']['available_actions']
                 self.assertEqual('run_security_patch' in actions, expected)
@@ -233,6 +337,7 @@ class ReactBridgeTests(unittest.TestCase):
                      patch.object(bridge, 'license_status', return_value={'code': 200, 'val': {'status': 'active'}}), \
                      patch.object(bridge, 'vm_state', return_value='running'), \
                      patch.object(bridge, 'pcs_status', return_value={'code': 200, 'val': {'health': 'ok', 'ccvm_running_node': 'production1'}}), \
+                     patch.object(bridge, 'ccvm_evidence', return_value={}), \
                      patch.object(bridge, 'tool', return_value={'code': 200, 'val': {'cluster_status': 'HEALTH_OK'}}) as tool:
                     for _ in range(2):
                         response = bridge.deployment_status()['data']
@@ -254,6 +359,133 @@ class ReactBridgeTests(unittest.TestCase):
         self.assertEqual(response['stage'], 'status_unavailable')
         self.assertTrue(response['warnings'])
         self.assertNotIn('deploy_cloud_vm', response['available_actions'])
+
+    def test_first_install_follows_the_product_steps_with_packaged_defaults(self):
+        import socket
+        from copy import deepcopy
+        local = socket.gethostname()
+        defaults = json.loads((REPO / 'tools/properties/ablestack.json').read_text())
+        for kind, nodes, storage_step in (('ablestack-hci', 3, None),
+                                          ('ablestack-hci-filesystem', 3, 'gfs_configure'),
+                                          ('ablestack-vm', 1, 'gfs_configure'),
+                                          ('ablestack-vm', 2, 'gfs_configure'),
+                                          ('ablestack-vm', 3, 'gfs_configure'),
+                                          ('ablestack-standalone', 1, 'local_configure')):
+            with self.subTest(kind=kind, nodes=nodes):
+                names = [local, *(f'cube{i}' for i in range(2, nodes + 1))]
+                profile = {'type': kind, 'hosts': [{'hostname': host} for host in names]}
+                settings = deepcopy(defaults)
+                inventory = dict.fromkeys(names, 'not deployed')
+                with patch.object(bridge, 'cluster', return_value=profile), \
+                     patch.object(bridge, 'props', return_value=settings), \
+                     patch.object(bridge, 'configuration_prepared', return_value=False) as prepared, \
+                     patch.object(bridge, 'license_status', return_value={'code': 404}) as license_status, \
+                     patch.object(bridge, 'vm_inventory', return_value=inventory), \
+                     patch.object(bridge, 'vm_state', return_value='not deployed') as vm_state, \
+                     patch.object(bridge, 'pcs_status', return_value={'code': 400}), \
+                     patch.object(bridge, 'ccvm_evidence', return_value={}), \
+                     patch.object(bridge, 'tool', return_value={'code': 200, 'val': {'cluster_status': 'HEALTH_OK'}}):
+                    self.assertEqual(bridge.deployment_status()['data']['stage'], 'license_register')
+                    license_status.return_value = {'code': 200, 'val': {'status': 'active'}}
+                    self.assertEqual(bridge.deployment_status()['data']['stage'], 'cluster_config_prepare')
+                    prepared.return_value = True
+                    if kind.startswith('ablestack-hci'):
+                        self.assertEqual(bridge.deployment_status()['data']['stage'], 'storage_vm_deploy')
+                        self.assertIn('deploy_storage_vm', bridge.deployment_status()['data']['available_actions'])
+                        inventory.update(dict.fromkeys(names, 'running'))
+                        self.assertIn('configure_storage_vm', bridge.deployment_status()['data']['available_actions'])
+                        settings['bootstrap']['scvm'] = 'true'
+                    if storage_step:
+                        self.assertIn('configure_' + storage_step.split('_')[0] + '_storage',
+                                      bridge.deployment_status()['data']['available_actions'])
+                        settings['bootstrap'][storage_step] = 'true'
+                    inventory.update(dict.fromkeys(names, 'not deployed' if not kind.startswith('ablestack-hci') else 'running'))
+                    # CCVM and SCVM registries are independent across the same hosts.
+                    with patch.object(bridge, 'vm_inventory', side_effect=lambda a, p, vm: inventory if vm == 'scvm'
+                                      else dict.fromkeys(names, vm_state.return_value)):
+                        self.assertIn('deploy_cloud_vm', bridge.deployment_status()['data']['available_actions'])
+                        vm_state.return_value = 'running'
+                        self.assertIn('configure_cloud_vm', bridge.deployment_status()['data']['available_actions'])
+                        settings['bootstrap']['ccvm'] = 'true'
+                        self.assertIn('configure_monitoring', bridge.deployment_status()['data']['available_actions'])
+                        settings['monitoring']['wall'] = 'true'
+                        self.assertIn('open_monitoring_center', bridge.deployment_status()['data']['available_actions'])
+
+    def center_status(self, scvms, *, flags=None, ccvm='running', glue=None, guests_fresh=False, cloud=None):
+        import socket
+        local = socket.gethostname()
+        inventory = dict(zip([local, 'cube2', 'cube3'], scvms))
+        profile = {'type': 'ablestack-hci', 'hosts': [{'hostname': host} for host in inventory]}
+        settings = flags or {'bootstrap': {'scvm': 'true', 'ccvm': 'true'}, 'monitoring': {'wall': 'true'}}
+        before = json.dumps(settings)
+        pcs = {'running': {'ccvm_running_node': 'cube1'}, 'shut off': {'ccvm_role': 'Stopped'}}.get(ccvm, {})
+        with patch.object(bridge, 'cluster', return_value=profile), \
+             patch.object(bridge, 'props', return_value=settings), \
+             patch.object(bridge, 'configuration_prepared', return_value=True), \
+             patch.object(bridge, 'license_status', return_value={'code': 200, 'val': {'status': 'active'}}), \
+             patch.object(bridge, 'vm_inventory', side_effect=lambda a, p, kind: inventory if kind == 'scvm' else {local: ccvm}), \
+             patch.object(bridge, 'vm_state', return_value=ccvm), \
+             patch.object(bridge, 'pcs_status', return_value={'code': 200, 'val': pcs}), \
+             patch.object(bridge, 'fresh_scvms', return_value=guests_fresh), \
+             patch.object(bridge, 'ready_scvms', return_value=guests_fresh), \
+             patch.object(bridge, 'ccvm_evidence', return_value=cloud or {}), \
+             patch.object(bridge, 'tool', return_value={'code': 200, 'val': glue or {}}) as tool:
+            result = bridge.deployment_status()['data']
+        self.assertEqual(json.dumps(settings), before)
+        self.assertTrue(all(call.args[0] == 'scc_status/scc_status_detail.py' for call in tool.call_args_list))
+        return result
+
+    def test_deleted_storage_vms_offer_full_recovery_only_when_every_host_confirms_absence(self):
+        for states in (('not deployed', 'running', 'running'), ('not deployed', 'not deployed', 'unknown'),
+                       ('shut off', 'shut off', 'shut off')):
+            with self.subTest(states=states):
+                result = self.center_status(states)
+                self.assertEqual(result['raw']['scvm_bootstrap_status'], 'true')
+                self.assertNotIn('recover_storage_vm', result['available_actions'])
+                self.assertNotIn('configure_storage_vm', result['available_actions'])
+        result = self.center_status(('not deployed',) * 3)
+        self.assertEqual(result['message_key'], 'storage_vm_recovery_required')
+        self.assertIn('recover_storage_vm', result['available_actions'])
+        self.assertNotIn('open_storage_center', result['available_actions'])
+
+    def test_existing_glue_restore_and_new_glue_configuration_have_distinct_actions(self):
+        running = ('running',) * 3
+        result = self.center_status(running, glue={'cluster_status': 'HEALTH_OK'})
+        self.assertIn('open_storage_center', result['available_actions'])
+        self.assertNotIn('configure_storage_vm', result['available_actions'])
+        # Even a legacy installation with no saved FSID can positively identify newly installed guests.
+        result = self.center_status(running, guests_fresh=True, glue={'cluster_status': 'HEALTH_ERR', 'json_raw': 'N/A'})
+        self.assertIn('configure_storage_vm', result['available_actions'])
+        self.assertNotIn('open_storage_center', result['available_actions'])
+        saved = {'bootstrap': {'scvm': 'false'}, 'deployment_identity': {'scvm_redeploy': True}}
+        result = self.center_status(running, flags=saved)
+        self.assertEqual(result['message_key'], 'storage_vms_initializing')
+        result = self.center_status(running, flags=saved, guests_fresh=True)
+        self.assertIn('configure_storage_vm', result['available_actions'])
+
+    def test_changed_glue_fsid_is_reported_without_offering_bootstrap_of_an_existing_cluster(self):
+        settings = {'bootstrap': {'scvm': 'true'}, 'deployment_identity': {'scvm': 'previous'}}
+        result = self.center_status(('running',) * 3, flags=settings,
+                                    glue={'cluster_status': 'HEALTH_OK', 'json_raw': {'fsid': 'replacement'}})
+        self.assertEqual(result['message_key'], 'storage_identity_changed')
+        self.assertNotIn('open_storage_center', result['available_actions'])
+        self.assertNotIn('configure_storage_vm', result['available_actions'])
+
+    def test_missing_or_fresh_ccvm_invalidates_only_cloud_and_wall_display(self):
+        for state, evidence in (('not deployed', {}), ('running', {'fresh': True, 'identity': 'new'})):
+            with self.subTest(state=state, evidence=evidence):
+                result = self.center_status(('running',) * 3, ccvm=state, cloud=evidence)
+                self.assertEqual(result['raw']['scvm_bootstrap_status'], 'true')
+                self.assertEqual(result['raw']['ccvm_bootstrap_status'], 'false')
+                self.assertEqual(result['raw']['wall_monitoring_status'], 'false')
+                self.assertNotIn('open_monitoring_center', result['available_actions'])
+                action = 'deploy_cloud_vm' if state == 'not deployed' else 'configure_cloud_vm'
+                self.assertIn(action, result['available_actions'])
+        for state in ('shut off', 'unknown'):
+            result = self.center_status(('running',) * 3, ccvm=state)
+            self.assertEqual(result['raw']['ccvm_bootstrap_status'], 'true')
+            self.assertEqual(result['raw']['wall_monitoring_status'], 'true')
+            self.assertNotIn('deploy_cloud_vm', result['available_actions'])
 
 
 if __name__ == '__main__':

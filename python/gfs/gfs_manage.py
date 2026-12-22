@@ -2,6 +2,7 @@
 
 import argparse
 import socket
+import tempfile
 import time
 from typing import Any, Dict, List
 import sys
@@ -10,68 +11,17 @@ from remote_session import RemoteHost
 import subprocess
 import os
 import json
-import stat
-import tempfile
+import re
 from pathlib import Path
+import shlex
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'common'))
 from deployment_progress import copy_image, progress, run_step
+from gfs_devices import mkfs_sizes, validate_block_devices
+import gfs_writesame as writesame
 from ablestack import *
 
 json_file_path = pluginpath+"/tools/properties/cluster.json"
 ablestack_json_file_path = pluginpath+"/tools/properties/ablestack.json"
-
-DEFAULT_GFS_JOURNAL_SIZE_MB = 512
-DEFAULT_GFS_RESOURCE_GROUP_SIZE_MB = 1024
-DEFAULT_GFS_STRIPE_SIZE_KIB = 128
-GFS_STRIPE_SIZES_KIB = (64, 128, 256, 512)
-
-
-def validate_gfs_stripe_size(value):
-    if isinstance(value, bool) or str(value) not in {str(size) for size in GFS_STRIPE_SIZES_KIB}:
-        raise ValueError("Stripe size must be 64, 128, 256 or 512 KiB.")
-    return int(value)
-
-
-def get_gfs_stripe_size():
-    try:
-        with open(ablestack_json_file_path, 'r') as stream:
-            config = json.load(stream)
-    except FileNotFoundError:
-        return DEFAULT_GFS_STRIPE_SIZE_KIB
-    return validate_gfs_stripe_size(config.get('gfs', {}).get('stripe_size_kib', DEFAULT_GFS_STRIPE_SIZE_KIB))
-
-
-def set_gfs_stripe_size(value):
-    size = validate_gfs_stripe_size(value)
-    with open(ablestack_json_file_path, 'r') as stream:
-        config = json.load(stream)
-        metadata = os.fstat(stream.fileno())
-    config.setdefault('gfs', {})['stripe_size_kib'] = size
-    config['gfs'].setdefault('stripe_size_kib_description',
-        'LVM stripe size in KiB; choose 64, 128, 256 or 512. Default: 128 KiB.')
-    descriptor, temporary = tempfile.mkstemp(prefix='.ablestack-gfs-', dir=os.path.dirname(ablestack_json_file_path))
-    try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
-            os.fchmod(stream.fileno(), stat.S_IMODE(metadata.st_mode))
-            os.fchown(stream.fileno(), metadata.st_uid, metadata.st_gid)
-            json.dump(config, stream, indent=4, ensure_ascii=False)
-            stream.write('\n')
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, ablestack_json_file_path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-
-
-def gfs_settings(stripe_size_kib=None):
-    try:
-        if stripe_size_kib is not None:
-            set_gfs_stripe_size(stripe_size_kib)
-        ret = createReturn(code=200, val={'stripe_size_kib': get_gfs_stripe_size()})
-    except Exception as error:
-        ret = createReturn(code=500, val='GFS settings error: ' + str(error))
-    return print(json.dumps(json.loads(ret), indent=4))
 
 def openClusterJson():
     try:
@@ -89,27 +39,11 @@ os_type = json_data["clusterConfig"]["type"]
 
 def get_gfs_mkfs_sizes():
     """Return validated GFS2 journal and resource group sizes in MB."""
-    journal_size_mb = DEFAULT_GFS_JOURNAL_SIZE_MB
-    resource_group_size_mb = DEFAULT_GFS_RESOURCE_GROUP_SIZE_MB
-
     try:
         with open(ablestack_json_file_path, 'r') as json_file:
-            gfs_config = json.load(json_file).get("gfs", {})
-
-        configured_journal_size = int(gfs_config.get("journal_size_mb", journal_size_mb))
-        if (8 <= configured_journal_size <= 1024
-                and configured_journal_size & (configured_journal_size - 1) == 0):
-            journal_size_mb = configured_journal_size
-
-        configured_resource_group_size = int(
-            gfs_config.get("resource_group_size_mb", resource_group_size_mb)
-        )
-        if 32 <= configured_resource_group_size <= 2048:
-            resource_group_size_mb = configured_resource_group_size
+            return mkfs_sizes(json.load(json_file).get('gfs', {}))
     except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
-        pass
-
-    return journal_size_mb, resource_group_size_mb
+        return mkfs_sizes({})
 
 def run_command(command, ssh_client=None, ignore_errors=False, suppress_errors=True):
     """Run a shell command and return its output. Suppress or handle errors as specified."""
@@ -120,7 +54,7 @@ def run_command(command, ssh_client=None, ignore_errors=False, suppress_errors=T
             stderr_str = stderr.read().decode()
 
             # Suppress errors if specified
-            if stderr_str and not suppress_errors:
+            if not suppress_errors and stdout.channel.recv_exit_status():
                 print(f"Error running command: {command}")
                 print(stderr_str)
                 if not ignore_errors:
@@ -194,6 +128,26 @@ def modify_lvm_conf(ips):
             )
             ret = createReturn(code=200, val="Modify Lvm Conf Success")
 
+        if os_type == 'ablestack-vm':
+            modify_command = (
+                'set -e; '
+                r'sed -Ei "s/^([[:blank:]]*)#?[[:blank:]]*use_lvmlockd[[:blank:]]*=.*$/\1use_lvmlockd = 1/;'
+                r's/^([[:blank:]]*)#?[[:blank:]]*use_devicesfile[[:blank:]]*=.*$/\1use_devicesfile = 1/" /etc/lvm/lvm.conf; '
+                'lvmconfig --validate; '
+                'lvmconfig --type full global/use_lvmlockd | grep -Eq "use_lvmlockd[[:blank:]]*=[[:blank:]]*1"; '
+                'lvmconfig --type full devices/use_devicesfile | grep -Eq "use_devicesfile[[:blank:]]*=[[:blank:]]*1"; '
+                'mpathconf --enable'
+            )
+            for host in ips:
+                ssh_client = connect_to_host(host)
+                try:
+                    run_command(modify_command, ssh_client, suppress_errors=False)
+                except Exception:
+                    return print(createReturn(code=500, val=f'{host} 호스트의 공유 LVM 설정을 적용하지 못했습니다.'))
+                finally:
+                    ssh_client.close()
+            return print(ret)
+
         if ips:
             for ip in ips:
                 ssh_client = connect_to_host(ip)
@@ -251,6 +205,10 @@ def setup_cluster(cluster_name, list_ips):
 
 def init_pcs_cluster(disks,vg_name,lv_name,list_ips):
     try:
+        if os_type == 'ablestack-vm' and disks != 'None':
+            validate_block_devices(disks)
+        if disks != "None":
+            writesame.protect_disks(disks, list_ips)
         if len(list_ips) == 1:
             run_command("pcs cluster stop", ignore_errors=True)
             run_command("pcs cluster destroy", ignore_errors=True)
@@ -259,7 +217,10 @@ def init_pcs_cluster(disks,vg_name,lv_name,list_ips):
             run_command("pcs cluster destroy --all", ignore_errors=True)
 
         if disks != "None":
-            result = get_lv_path(vg_name,lv_name)
+            try:
+                result = get_lv_path(vg_name, lv_name)
+            except FileNotFoundError:
+                result = ''
             lvm_init_command = (
                     'sed -i "s/use_lvmlockd = 1/# use_lvmlockd = 0/" /etc/lvm/lvm.conf;'
                     'sed -i "s/use_devicesfile = 1/use_devicesfile = 0/" /etc/lvm/lvm.conf;'
@@ -331,8 +292,8 @@ def init_pcs_cluster(disks,vg_name,lv_name,list_ips):
         ret = createReturn(code=200, val="Init PCS Cluster Success")
         return print(json.dumps(json.loads(ret), indent=4))
 
-    except Exception:
-        ret = createReturn(code=500, val="Init PCS Cluster Failure")
+    except Exception as error:
+        ret = createReturn(code=500, val="Init PCS Cluster Failure: " + str(error))
         return print(json.dumps(json.loads(ret), indent=4))
 def configure_stonith_devices(stonith_info, list_ips):
     """Configure STONITH devices and constraints."""
@@ -390,20 +351,44 @@ def get_lv_path(vg_name, lv_name):
 
     raise FileNotFoundError(f"Logical Volume {vg_name}/{lv_name} 경로를 찾을 수 없습니다.")
 
-def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num_journals, list_ips, stripe_size_kib=None):
+def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num_journals, list_ips):
     """Create and a single GFS2 file system on the provided disks."""
     try:
         if not disks or any(not disk.strip() for disk in disks) or len(set(disks)) != len(disks):
             raise ValueError("Select at least one disk without duplicates.")
-        if stripe_size_kib is not None:
-            set_gfs_stripe_size(stripe_size_kib)
-        stripe_size_kib = get_gfs_stripe_size()
-        stripe_count = len(disks)
+        if os_type == 'ablestack-vm':
+            validate_block_devices(disks)
+            if vg_name in run_command('vgs --noheadings -o vg_name', suppress_errors=False).split():
+                raise ValueError(f'{vg_name} 볼륨 그룹이 이미 존재합니다. 기존 GFS2 구성 상태를 확인해 주세요.')
         time.sleep(25)
+        managed = writesame.selected_luns(disks, unique=True, whole=True)
+        selected = {disk: writesame.identify(disk, whole=True) for disk in disks} if managed else {}
+        if managed != {wwid: uuid for wwid, uuid in selected.values() if wwid}:
+            raise ValueError('GFS2 구성 대상 장치의 WWID가 변경되었습니다.')
+        protected = writesame.protect_luns(managed, list_ips)
+        if managed and any(writesame.identify(disk, whole=True) != identity for disk, identity in selected.items()):
+            raise ValueError('GFS2 구성 대상 장치가 writesame 검증 중 변경되었습니다.')
         # Prepare a list to store disk devices
         pv_disks = []
         # Create a physical volume on each disk and add to the volume group
         for disk in disks:
+            wwid, uuid = selected.get(disk, (None, ''))
+            if wwid:
+                local_disk = writesame.stable_disk(disk, uuid)
+                run_command(shlex.join(['parted', '-s', local_disk, 'mklabel', 'gpt', 'mkpart',
+                                        gfs_name, '0%', '100%', 'set', '1', 'lvm', 'on']), suppress_errors=False)
+                for ip in list_ips:
+                    ssh_client = connect_to_host(ip)
+                    try:
+                        remote_disk = protected[ip][wwid]['disk']
+                        run_command(shlex.join(['partprobe', remote_disk]), ssh_client, suppress_errors=False)
+                        run_command('udevadm settle --timeout=30', ssh_client, suppress_errors=False)
+                    finally:
+                        ssh_client.close()
+                partition = writesame.partition_path(local_disk)
+                run_command(shlex.join(['pvcreate', '-ff', '--yes', partition]), suppress_errors=False)
+                pv_disks.append(partition)
+                continue
             # 파티션 생성
             run_command(f"parted -s {disk} mklabel gpt mkpart {gfs_name} 0% 100% set 1 lvm on ")
             # 파티션 테이블 다시 읽기
@@ -439,11 +424,12 @@ def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num
             run_command(f"lvmlockctl -k {vg_name}")
 
         # 공유 볼륨 그룹 생성
-        run_command(f"vgcreate --yes --shared {vg_name} {' '.join(pv_disks)} ")
+        if managed:
+            protected = writesame.protect_luns(managed, list_ips)
+        run_command(shlex.join(['vgcreate', '--yes', '--shared', vg_name, *pv_disks]), suppress_errors=not managed)
         # 논리 볼륨 생성
         run_command(
-            f"lvcreate --yes --activate sy -n {lv_name} -i {stripe_count} "
-            f"-I {stripe_size_kib}k -l 100%FREE {vg_name}",
+            f"lvcreate --yes --activate sy --type linear -n {lv_name} -l 100%FREE {vg_name}",
             suppress_errors=False
         )
         # GFS2 파일 시스템 생성
@@ -451,12 +437,19 @@ def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num
         journal_size_mb, resource_group_size_mb = get_gfs_mkfs_sizes()
         run_command(
             f"mkfs.gfs2 -j{num_journals} -p lock_dlm -t {cluster_name}:{gfs_name} "
-            f"{lv_path} -O -K -q -J {journal_size_mb} -r {resource_group_size_mb}"
+            f"{lv_path} -O -K -q -J {journal_size_mb} -r {resource_group_size_mb}",
+            suppress_errors=not managed
         )
 
         for ip in list_ips:
             ssh_client = connect_to_host(ip)
             for disk in disks:
+                if (wwid := selected.get(disk, (None, ''))[0]):
+                    partition = writesame.partition_path(protected[ip][wwid]['disk'])
+                    config = run_command('lvmconfig --type full devices/use_devicesfile', ssh_client, suppress_errors=False)
+                    if re.search(r'\buse_devicesfile\s*=\s*1\b', config):
+                        run_command(shlex.join(['lvmdevices', '--adddev', partition]), ssh_client, suppress_errors=False)
+                    continue
                 if os_type == "ablestack-hci-filesystem":
                     partition = f"{disk}-part1"
                     run_command(f"partprobe {disk}", ssh_client, ignore_errors=True)
@@ -492,6 +485,8 @@ def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num
         for ip in list_ips:
             ssh_client = connect_to_host(ip)
             for disk in disks:
+                if selected.get(disk, (None, ''))[0]:
+                    continue
                 if os_type == "ablestack-hci-filesystem":
                     partition = f"{disk}-part1"
                     run_command(f"partprobe {disk}", ssh_client, ignore_errors=True)
@@ -511,8 +506,10 @@ def create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num
             run_command("pcs resource cleanup ", ssh_client, ignore_errors=True)
             ssh_client.close()
 
-        ret = createReturn(code=200, val="Create GFS Success")
-        return print(json.dumps(json.loads(ret), indent=4))
+        result = json.loads(createReturn(code=200, val="Create GFS Success"))
+        if protected:
+            result['writesame'] = protected
+        return print(json.dumps(result, indent=4))
     except Exception as error:
         ret = createReturn(code=500, val="Create GFS Failure: " + str(error))
         return print(json.dumps(json.loads(ret), indent=4))
@@ -596,6 +593,11 @@ def extend_pcs_cluster(username,password,stonith_info,mount_point,iscsi_check,li
                 )
             run_command(modify_command)
 
+            devices = writesame.on_host(ip, 'mounted', mount_point)
+            names = {name.split('.')[0] for name in list_ips}
+            local = [] if hostname.split('.')[0] in names else [None]
+            writesame.protect_luns(devices, [*list_ips, *local])
+
             for i, (info, _) in enumerate(zip(stonith_info, list_ips)):
                 stonith_ip = info["ipaddr"]
                 stonith_ipport = info["ipport"]
@@ -658,8 +660,8 @@ def extend_pcs_cluster(username,password,stonith_info,mount_point,iscsi_check,li
 
         ret = createReturn(code=200, val="Extend Pcs Cluster Success")
         return print(json.dumps(json.loads(ret), indent=4))
-    except Exception:
-        ret = createReturn(code=500, val="Extend Pcs Cluster Failure")
+    except Exception as error:
+        ret = createReturn(code=500, val=f"Extend Pcs Cluster Failure: {error}")
         return print(json.dumps(json.loads(ret), indent=4))
 def check_ipmi(stonith_str):
     """
@@ -921,10 +923,8 @@ def main():
     parser.add_argument('--setup-cluster', type=str, help="Setup the cluster with the provided cluster name.")
     parser.add_argument('--configure-stonith', type=str, help="Configure STONITH devices with a list of comma-separated values (ipaddr,port,username,password).")
     parser.add_argument('--create-gfs', action='store_true', help='Flag to create GFS2 file system.')
-    parser.add_argument('--get-gfs-settings', action='store_true', help='Read GFS stripe settings.')
-    parser.add_argument('--set-gfs-settings', action='store_true', help='Save GFS stripe settings.')
-    parser.add_argument('--stripe-size-kib', type=int, choices=GFS_STRIPE_SIZES_KIB,
-                        help='Stripe size in KiB; save to ablestack.json before creating the LV.')
+    parser.add_argument('--apply-writesame', action='store_true',
+                        help='Apply and verify writesame on all hosts for an existing mounted GFS2.')
     parser.add_argument('--disks', help='Comma separated list of disks to use.')
     parser.add_argument('--vg-name', help='Volume group name.')
     parser.add_argument('--lv-name', help='Logical volume name.')
@@ -956,12 +956,18 @@ def main():
 
     args = parser.parse_args()
 
-    if args.get_gfs_settings:
-        return gfs_settings()
-    if args.set_gfs_settings:
-        if args.stripe_size_kib is None:
-            parser.error('--stripe-size-kib is required for --set-gfs-settings')
-        return gfs_settings(args.stripe_size_kib)
+    if args.apply_writesame:
+        if not args.mount_point:
+            parser.error('--apply-writesame requires --mount-point')
+        try:
+            hosts = writesame.cluster_hosts(json_data)
+            vg, _ = writesame.mounted_volume(args.mount_point)
+            devices = writesame.selected_luns(writesame.vg_pvs(vg))
+            report = writesame.protect_luns(devices, hosts)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f'{error}\n')
+        print(json.dumps({'code': 200, 'val': {'vg': vg, 'hosts': report}}, indent=4))
+        return
 
     if args.configure_stonith:
         if not args.list_ip:
@@ -1040,8 +1046,7 @@ def main():
             num_journals = args.journal_nums
             list_ips = args.list_ip.split()
 
-            create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num_journals, list_ips,
-                       stripe_size_kib=args.stripe_size_kib)
+            create_gfs(disks, vg_name, lv_name, gfs_name, mount_point, cluster_name, num_journals, list_ips)
 
     if args.create_ccvm_cluster:
         if not all([args.gfs_name, args.cluster_name,args.mount_point, args.list_ip]):

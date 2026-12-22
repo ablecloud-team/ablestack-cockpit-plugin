@@ -475,9 +475,14 @@ cloud-init 작업을 마친 뒤 재부팅합니다. Cockpit은 socket activation
 `cockpit.service` 자체를 enable하지 않습니다.
 [Cockpit 시작 문서](https://docs.cockpit-project.org/cockpit-guide/latest/guide/startup.html)
 
-SCVM·CCVM의 첫 cloud-init 실행은 마지막에 `ablestack`과 root 비밀번호를
-만료합니다. 게스트 관리는 `ablestack`으로 접속해 sudo를 사용합니다.
-최초 SSH 로그인에서 초기 비밀번호를 변경한 뒤 다시 접속합니다.
+SCVM·CCVM의 첫 cloud-init은 `root`의 비밀번호를 잠그고 계정 만료를 해제합니다.
+`root` SSH는 배포 시 등록한 공개키로 접속합니다. 운영자 계정 `ablestack`은
+최초 로그인에서 초기 비밀번호를 변경한 뒤 sudo를 사용할 수 있습니다.
+
+배포 완료 시 Cube Agent의 mTLS 연결로 VM의 SSH 호스트 공개키를 확인해 Cube와
+SCVM·CCVM의 `/etc/ssh/ssh_known_hosts`에 등록합니다. 각 노드에서 `scvm`이 가리키는
+대상은 해당 노드의 `/etc/hosts`를 따릅니다. 재배포와 호스트 추가 때 관리 항목을 갱신하며,
+다른 용도로 등록된 호스트 키는 보존합니다.
 
 이 변경은 새로 생성하는 cloud-init ISO에 적용됩니다. 이미 배포한 VM의 서비스
 상태는 소스/RPM 업데이트만으로 자동 변경하지 않습니다.
@@ -520,6 +525,8 @@ seed ISO에는 비밀키가 들어가므로 접근을 제한하고 배포 산출
 클러스터에서 Cephadm은 공유 SSH 키로 `ablestack-cephadm`에 접속하고 sudo로
 실행합니다. 이 계정의 비밀번호 인증은 잠겨 있습니다. 이전에 배포한 SCVM으로
 새 Glue를 구성할 때는 구성 스크립트가 같은 계정을 준비합니다.
+구성 스크립트는 Cube Agent에서 `visudo`로 sudoers 설정을 확인합니다. 이후
+Cephadm은 해당 계정으로 SSH에 접속한 뒤 sudo를 실행합니다.
 기존 Glue 클러스터에 새 SCVM을 추가할 때는 해당 클러스터의 Cephadm SSH 계정으로
 새 SCVM에 접속할 수 있도록 먼저 준비해야 합니다.
 

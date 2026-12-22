@@ -50,12 +50,105 @@ const assertReadable = async (locator, description) => {
   assert.ok(contrasts.every((contrast) => contrast >= 4.5), description + ': contrast ' + contrasts.join(', '));
 };
 let browser;
+const externalCenterOnly = process.argv.includes('--external-cloud-center');
+const monitoringOnly = process.argv.includes('--monitoring');
+
+async function checkMonitoringFlows(page, profile) {
+  const hasScvm = ['ablestack-hci', 'ablestack-hci-filesystem'].includes(profile.type);
+  const healthPath = '/api/v1/cube/cluster/health?option=' + encodeURIComponent(hasScvm ? 'host,scvm,ccvm' : 'host,ccvm');
+  const configPath = '/api/v1/cube/ccvm/monitoring/config';
+  const overview = page.locator('.ct-deploy-details');
+  const summary = overview.locator('summary').filter({hasText: 'ABLESTACK 클러스터 요약'});
+  const confirmation = page.getByRole('dialog', {name: '모니터링센터 다시 구성 확인', exact: true});
+  const wizard = page.getByRole('dialog', {name: 'Wall 모니터링 구성 마법사', exact: true});
+  const deploymentRequests = () => page.evaluate(({healthPath, configPath}) => window.__requests
+    .map(item => item.request).filter(request => [healthPath, configPath].includes(request.path)), {healthPath, configPath});
+  const openReconfigure = async () => {
+    await summary.waitFor();
+    if (!await overview.evaluate(node => node.open)) await summary.click();
+    await overview.getByRole('button', {name: '관리 도구', exact: true}).click();
+    await page.getByRole('menuitem', {name: '모니터링센터 다시 구성', exact: true}).click();
+  };
+
+  await openReconfigure();
+  await confirmation.getByRole('heading', {name: /기존 모니터링 수집 데이터가 초기화/}).waitFor();
+  assert.equal(await wizard.count(), 0);
+  await confirmation.getByRole('button', {name: '취소', exact: true}).click();
+  await confirmation.waitFor({state: 'hidden'});
+  assert.equal(await wizard.count(), 0);
+  await openReconfigure();
+  await confirmation.getByRole('button', {name: '확인', exact: true}).click();
+  await confirmation.waitFor({state: 'hidden'});
+  await wizard.waitFor();
+  assert.deepEqual(await deploymentRequests(), [], 'accepting the warning opens the wizard without starting deployment');
+  await wizard.getByRole('button', {name: 'Close', exact: true}).click();
+  await page.getByRole('dialog', {name: 'Wall 모니터링센터 VM 구성 취소', exact: true})
+    .getByRole('button', {name: '예', exact: true}).click();
+  await wizard.waitFor({state: 'hidden'});
+
+  await page.evaluate(({healthPath, configPath}) => {
+    window.__responses['/api/v1/cube/deploy/status'].data.raw.wall_monitoring_status = 'false';
+    window.__responses[healthPath] = {code: 200};
+    window.__responses[configPath] = {code: 200};
+  }, {healthPath, configPath});
+  await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+  await overview.locator('.ct-deploy-ribbon__actions--primary')
+    .getByRole('button', {name: '모니터링센터 구성', exact: true}).click();
+  const next = wizard.getByRole('button', {name: '다음', exact: true});
+  await next.click();
+  assert.equal(await confirmation.count(), 0, 'initial installation opens the wizard directly');
+  await wizard.locator('.pf-v6-c-alert__title').filter({hasText: '모니터링 대상 IP를 자동으로 적용했습니다.'}).waitFor();
+  assert.equal(await wizard.locator('#monitoring-ccvm-ip').inputValue(), profile.ccvm.ip);
+  await next.click();
+  await next.click();
+  await wizard.getByRole('button', {name: '구성', exact: true}).click();
+  await page.getByRole('dialog', {name: '모니터링센터 대시보드 구성 진행', exact: true})
+    .getByRole('button', {name: '실행', exact: true}).click();
+  await wizard.getByText('Wall 모니터링센터 구성이 완료되었습니다.', {exact: true}).waitFor();
+  const completed = await deploymentRequests();
+  assert.deepEqual(completed.map(request => [request.method, request.path]), [['GET', healthPath], ['POST', configPath]]);
+  assert.deepEqual(completed[1].body, {
+    action: 'configure',
+    ccvm: [profile.ccvm.ip],
+    cube: profile.hosts.map(host => host.ablecube),
+    scvm: hasScvm ? profile.hosts.map(host => host.scvmMngt) : [],
+    smtp: {enabled: false},
+  });
+  const done = wizard.locator('.ct-monitoring-center-wizard__footer')
+    .getByRole('button', {name: '완료', exact: true});
+  await done.click();
+  await done.click();
+  await wizard.waitFor({state: 'hidden'});
+
+  if (['ablestack-hci', 'ablestack-vm'].includes(profile.type)) {
+    await page.evaluate(() => {
+      const status = window.__responses['/api/v1/cube/deploy/status'].data;
+      status.raw.wall_monitoring_status = 'true';
+      status.cloud_center = {mode: 'external', url: 'https://mold.example.test:18443', registered: true};
+      window.__responses['/api/v1/cube/monitoring/shared'] = {code: 200, val: {
+        version: 1, name: 'fixture', wall: 'https://mold.example.test:18081', cube: ['10.10.12.1'], scvm: [],
+      }};
+    });
+    await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+    await openReconfigure();
+    await page.getByRole('dialog', {name: '모니터링센터 구성', exact: true})
+      .getByRole('link', {name: '수집 대상 프로필 다운로드', exact: true}).waitFor();
+    assert.equal(await confirmation.count(), 0);
+    assert.equal(await wizard.count(), 0);
+    assert.deepEqual(await deploymentRequests(), completed, 'shared reconfiguration does not run local Wall deployment');
+  }
+}
+
 try {
   console.log('Launching Chrome for the local React page');
   browser = await chromium.launch({ headless: true,
+    ignoreDefaultArgs: ['--hide-scrollbars'],
     timeout: 20000,
     executablePath: process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' });
   for (const [product, expectedCards] of [['hci', 4], ['filesystem', 6], ['ablestack-vm', 4], ['standalone', 1], ['scvm', 1]]) {
+    const supportsExistingCenter = product === 'hci' || product === 'ablestack-vm';
+    if (externalCenterOnly && !supportsExistingCenter) continue;
+    if (monitoringOnly && product === 'scvm') continue;
     console.log(product + ': checking dashboard');
     globalThis.window = { location: { search: `?preview=1&product=${product}` } };
     const responses = Object.fromEntries(paths.map((path) => [path, preview.getPreviewCubeApiResponse(path)]));
@@ -70,6 +163,7 @@ try {
     for (const suffix of ['/api/v1/cube/nics?action=detail', '/api/v1/cube/disk?action=list', '/api/v1/cube/disk?action=gfs', '/api/v1/cube/cluster/config']) {
       responses[suffix] = preview.getPreviewCubeApiResponse(suffix);
     }
+    responses['/api/v1/cube/url?option=storageCenter'] = preview.getPreviewCubeApiResponse('/api/v1/cube/url?option=storageCenter');
     const nicInventory = responses['/api/v1/cube/nics?action=detail'];
     nicInventory.ethernets.find(({DEVICE}) => DEVICE === 'eno2').STATE = 'disconnected';
     nicInventory.bridges.find(({DEVICE}) => DEVICE === 'br-storage').STATE = 'disconnected';
@@ -103,7 +197,11 @@ try {
             const request = JSON.parse(payload);
             if (argv[1]?.endsWith('/capture_report_job.py')) {
               window.__captureReportRequest = request;
-              resolve(JSON.stringify({report: {path: request.output_directory + '/run-123/fixture-report.pptx', filename: 'fixture-report.pptx', size: 4, partial: true}}));
+              const folder = request.output_directory + '/run-123/';
+              resolve(JSON.stringify({report: {
+                path: folder + 'fixture-report.pptx', filename: 'fixture-report.pptx', size: 4, partial: true,
+                word: {path: folder + 'fixture-report.docx', filename: 'fixture-report.docx', size: 4},
+              }}));
               return;
             }
             window.__requests.push({ argv, options, request });
@@ -116,7 +214,39 @@ try {
               response = {code:200, job:{...task}};
             }
             if (request.path === '/api/v1/cube/license' && request.body.action === 'register') response = { code: 200, val: 'registered' };
+            if (request.path === '/api/v1/cube/gluecluster/update' && request.body.source === 'manual') {
+              const status = window.__responses['/api/v1/cube/gluecluster/status'];
+              status.ui_maintenance_active = request.body.action === 'set_noout';
+              status.maintenance_status = status.ui_maintenance_active;
+              response = {code: 200};
+            }
+            if (window.__ccvmLifecycleFixture && request.path === '/api/v1/cube/ccvm/lifecycle' &&
+                ['start', 'stop'].includes(request.body.action)) {
+              const running = request.body.action === 'start';
+              Object.assign(window.__responses['/api/v1/cube/infrastructure/status'].val, {
+                health: running ? 'ok' : 'warn', resource_started: running,
+                ccvm_role: running ? 'Started' : 'Stopped', ccvm_running_node: running ? 'ablecube1' : '',
+              });
+              response = {code: 200};
+            }
             if (request.path === '/api/v1/cube/system/config' && request.method === 'POST') response = { code: 200 };
+            if (window.__externalCenterFixture && request.path === '/api/v1/cube/cloud-center/config') {
+              const status = window.__responses['/api/v1/cube/deploy/status'].data;
+              if (request.body.action === 'set-external') {
+                status.cloud_center = {mode:'external', url:request.body.url, name:request.body.name, registered:false};
+                Object.assign(status, {stage:'external_cloud_center_register', message_key:'external_cloud_center_registration_required',
+                  available_actions:['register_external_cloud_center','open_cloud_center','open_monitoring_center']});
+                for (const name of ['cloud_vm','mold']) status.polling[name].enabled = false;
+                if (status.os_type === 'ablestack-hci') status.polling.cloud_cluster.enabled = false;
+                window.__responses['/api/v1/cube/url?option=cloudCenter'] = {code:200,val:{cloudCenter:status.cloud_center.url}};
+                window.__responses['/api/v1/cube/url?option=wallCenter'] = {
+                  code:200,val:{wallCenter:'https://' + new URL(status.cloud_center.url).hostname + ':18081'}};
+              } else if (request.body.action === 'confirm-registration') {
+                status.cloud_center.registered = request.body.confirmed;
+                Object.assign(status, {stage:'ready',message_key:'ready',available_actions:['open_cloud_center','open_monitoring_center']});
+              }
+              response = {code:200,val:status.cloud_center};
+            }
             if (request.path === '/api/v1/cube/local/manage') response = {code: 200, val: 'fixture local storage configured'};
             if (request.path === '/api/v1/cube/scvm/reconfigure-plan') {
               response = window.__storageReconfigurePlan;
@@ -127,6 +257,13 @@ try {
           return process;
         }, file(filename, options) { return { read() {
           if (filename.endsWith('.pptx') && options?.binary) return Promise.resolve(new Uint8Array([80, 75, 3, 4]));
+          if (filename.endsWith('.docx') && options?.binary) {
+            if (window.__failWordRead) {
+              window.__failWordRead = false;
+              return Promise.reject(new Error('fixture Word read failure'));
+            }
+            return Promise.resolve(new Uint8Array([80, 75, 3, 4]));
+          }
           return Promise.resolve(filename.endsWith('cluster.json') ? JSON.stringify({ clusterConfig: { type: 'ablestack-hci', hosts: [{index: '1', hostname: 'ablecube1', ablecube: '10.10.1.1', scvmMngt: '10.10.1.11', ablecubePn: '100.100.1.1', scvm: '100.100.1.11', scvmCn: '100.200.1.11'}], ccvm: {ip:'10.10.1.10'}, mngtNic: {cidr:'24',gw:'10.10.1.254',dns:'8.8.8.8'} } }) : 'fixture');
         }, close() {} }; }
       };` }));
@@ -135,14 +272,150 @@ try {
       await page.waitForURL(origin + '/index.html#bookmark');
     }
     await page.goto(origin + '/index.html');
+    if (monitoringOnly) {
+      await checkMonitoringFlows(page, responses['/api/v1/cube/cluster/config']);
+      assert.deepEqual(errors, [], 'monitoring flows have no runtime exceptions');
+      console.log(product + ': initial monitoring deployment and reconfiguration confirmation passed');
+      await page.close();
+      continue;
+    }
     await page.waitForFunction((count) => document.querySelectorAll('.ct-status-card').length === count, expectedCards);
     assert.ok(await page.locator('.ct-status-card').evaluateAll((cards) => cards.every((card) => {
       const items = [...card.querySelectorAll('.ct-status-card__info-grid > .ct-status-card__info-item')];
       return items.length > 0 && items.every((item) => getComputedStyle(item).borderTopWidth === '1px');
     })), 'each status card groups information into bordered boxes');
+    if (product === 'hci') {
+      const overview = page.locator('.ct-deploy-details');
+      if (!await overview.evaluate(node => node.open)) await overview.locator('summary').click();
+      await overview.getByRole('button',{name:'관리 도구',exact:true}).click();
+      await page.getByRole('menuitem',{name:'외부 GFS2 스토리지 추가',exact:true}).click();
+      await page.getByRole('dialog',{name:'외부 GFS2 스토리지 추가 마법사',exact:true}).waitFor();
+      await page.reload();
+      await page.waitForFunction(count => document.querySelectorAll('.ct-status-card').length === count, expectedCards);
+
+      const storageCard = page.locator('.ct-status-card').filter({hasText:'스토리지센터 클러스터 상태'});
+      await storageCard.getByText('풀별 용량', {exact:true}).waitFor();
+      const singleHeight = (await storageCard.boundingBox()).height;
+      await page.evaluate(() => {
+        const responses = window.__responses;
+        responses['/api/v1/cube/deploy/status'].data.raw.gfs_configure = 'true';
+        const gfs = responses['/api/v1/cube/gfs/resource/status'].val;
+        gfs.nodes_info = ['ablecube1','ablecube2','ablecube3'].map(name => ({name, online:'true'}));
+        gfs.resources.gfs_mount_resources = gfs.resources.gfs_mount_resources.filter(row => row.node_name !== 'ablecube3');
+        const disks = responses['/api/v1/cube/gfs/disk/status'].val.blockdevices;
+        Object.assign(disks.find(disk => disk.mountpoint === '/mnt/glue-gfs-1'),
+          {used:'88.14 GiB', available:'83.75 TiB', usage_percentage:'0.10%'});
+        disks.push(...Array.from({length:8}, (_,index) => ({...disks[0], mountpoint:`/mnt/fixture-gfs-${index + 3}`})));
+      });
+      await page.getByRole('button',{name:'상태 새로고침',exact:true}).click();
+      const hci = storageCard.getByRole('button',{name:/HCI 스토리지.*정상/});
+      const gfs = storageCard.getByRole('button',{name:/VM 스토리지.*경고/});
+      await hci.waitFor();
+      await gfs.waitFor();
+      if (!await overview.evaluate(node => node.open)) await overview.locator('summary').click();
+      await overview.getByText('ABLESTACK-HCI + ABLESTACK-VM',{exact:true}).waitFor();
+      assert.equal(await page.locator('.ct-status-card').count(), expectedCards);
+      const hciHeight = (await storageCard.boundingBox()).height;
+      assert.ok(Math.abs(singleHeight - hciHeight) < 2, 'hybrid summary preserves the HCI card height');
+      await gfs.click();
+      const gfsRegion = storageCard.getByRole('region',{name:'VM 스토리지 상세'});
+      await gfsRegion.getByText('스토리지 용량',{exact:true}).waitFor();
+      await gfsRegion.getByRole('button',{name:'/mnt/glue-gfs-1',exact:true}).waitFor();
+      assert.equal(await gfsRegion.locator('.ct-status-card__info-item').filter({hasText:'GFS2 마운트 장치 상태'})
+        .getByText('경고',{exact:true}).count(), 1);
+      const storageDetails = gfsRegion.locator('details').filter({hasText:'스토리지 클러스터 상세'});
+      const detailsToggle = storageDetails.getByText('스토리지 클러스터 상세',{exact:true});
+      const detailLabels = ['펜스 장치 상세', '잠금 장치 상세', 'GFS2 마운트 장치 상세'];
+      assert.ok(await storageDetails.evaluate(node => node === node.parentElement.lastElementChild));
+      for (const label of detailLabels) assert.equal(await storageDetails.getByText(label,{exact:true}).isVisible(),false);
+      await detailsToggle.click();
+      for (const label of detailLabels) await storageDetails.getByText(label,{exact:true}).waitFor();
+      assert.equal((await storageCard.boundingBox()).height, hciHeight, 'opening GFS2 details does not resize the card');
+      await detailsToggle.press('Enter');
+      assert.equal(await storageDetails.evaluate(node => node.open),false);
+      assert.equal(await gfsRegion.getByText('GFS2 마운트 장치 상태',{exact:true}).isVisible(),true);
+      assert.equal(await gfsRegion.getByText('10개',{exact:true}).count(),1);
+      assert.equal(await hci.getAttribute('aria-pressed'),'false');
+      assert.equal(await gfs.getAttribute('aria-pressed'),'true');
+      assert.equal(await storageCard.getByText('풀별 용량',{exact:true}).isVisible(),false);
+      assert.ok(await gfsRegion.evaluate(node => node.scrollHeight > node.clientHeight));
+      assert.equal((await storageCard.boundingBox()).height, hciHeight, 'switching views does not resize the card');
+      await gfsRegion.getByRole('button',{name:'/mnt/glue-gfs-1',exact:true}).click();
+      const mountInfo = page.getByRole('dialog',{name:'GFS 디스크 정보',exact:true});
+      await mountInfo.getByText('88.14 GiB 사용 중 / 83.75 TiB 남음 / 사용률 0.10 %',{exact:true}).waitFor();
+      await page.keyboard.press('Escape');
+      await hci.click();
+      await storageCard.getByText('풀별 용량',{exact:true}).waitFor();
+      console.log('hci: hybrid product type and independent Glue/GFS2 health with fixed card size passed');
+      await page.reload();
+      await page.waitForFunction(count => document.querySelectorAll('.ct-status-card').length === count, expectedCards);
+    }
+    if (supportsExistingCenter) {
+      const url = 'https://mold.example.test:18443';
+      await page.evaluate((vm) => {
+        window.__externalCenterFixture = true;
+        const status = window.__responses['/api/v1/cube/deploy/status'].data;
+        Object.assign(status, {stage:'cloud_vm_deploy', message_key:'cloud_vm_not_deployed',available_actions:['deploy_cloud_vm']});
+        if (!vm) Object.assign(status.raw, {scvm_status:'running',scvm_group_ready:true,scvm_bootstrap_status:'true',sc_status:'HEALTH_OK'});
+        Object.assign(status.raw, {ccvm_status:'not deployed',ccvm_bootstrap_status:'false',wall_monitoring_status:'false'});
+        window.__centerPopupUrls = [];
+        window.open = (url) => { window.__centerPopupUrls.push(url); return {opener:null}; };
+      }, product === 'ablestack-vm');
+      await page.getByRole('button',{name:'상태 새로고침',exact:true}).click();
+      await page.locator('.ct-deploy-ribbon__actions--primary').getByRole('button',{name:'클라우드센터 가상머신 배포',exact:true}).click();
+      const wizard = page.getByRole('dialog',{name:'클라우드센터 가상머신 배포 마법사'});
+      await wizard.getByRole('button',{name:'기존 클라우드센터 연결',exact:true}).click();
+      const settings = page.getByRole('dialog',{name:'기존 클라우드센터 연결',exact:true});
+      await settings.getByLabel('기존 클라우드센터 HTTPS 주소').fill(url);
+      await settings.getByLabel('운영 클러스터 이름').fill('Mold 운영 HCI');
+      await settings.getByRole('button',{name:'기존 클라우드센터 연결',exact:true}).click();
+      await settings.waitFor({state:'hidden'});
+      const cards = page.locator('.ct-status-card').filter({hasText:'Mold 운영 HCI'});
+      await cards.nth(1).waitFor();
+      assert.equal(await cards.count(),2);
+      assert.equal(await cards.locator('.ct-status-card__dropdown').count(),0);
+      assert.equal(await cards.getByText('이 항목의 상태 조회와 제어는 운영 클러스터에서 진행합니다.',{exact:true}).count(),
+        product === 'hci' ? 2 : 1);
+      if (product === 'ablestack-vm') {
+        const host = cards.filter({hasText: '호스트 클러스터 상태'});
+        await host.getByText('노드 구성', {exact:true}).waitFor();
+        await host.getByText('클러스터 상세', {exact:true}).click();
+        await host.getByText('호스트 펜싱 장치', {exact:true}).waitFor();
+        assert.equal(await host.getByText('CCVM 실행', {exact:true}).count(), 0);
+        assert.equal(await page.getByText('GFS 디스크 상태', {exact:true}).count(), 1);
+      }
+      assert.equal(await page.getByRole('button',{name:'백업·복원',exact:true}).count(),0);
+      await page.getByRole('button',{name:'클라우드센터',exact:true}).click();
+      await page.waitForFunction((url) => window.__centerPopupUrls.includes(url),new URL(url).href);
+      await page.locator('.ct-deploy-ribbon__actions--primary').getByRole('button',{name:'기존 Mold에 클러스터 등록',exact:true}).click();
+      const registration = page.getByRole('dialog',{name:'기존 Mold에 클러스터 등록',exact:true});
+      assert.equal(await registration.getByRole('link',{name:'기존 클라우드센터 열기'}).getAttribute('href'),new URL(url).href);
+      const confirm = registration.getByRole('button',{name:'등록 완료',exact:true});
+      assert.equal(await confirm.isDisabled(),true);
+      await registration.getByRole('checkbox',{name:'기존 Mold에서 이 클러스터의 등록을 확인했습니다.'}).check();
+      await confirm.click();
+      await registration.waitFor({state:'hidden'});
+      const summary = page.getByText('ABLESTACK 클러스터 요약',{exact:true});
+      await summary.waitFor();
+      const monitoring = page.locator('.ct-deploy-ribbon__actions--connection').getByRole('button',{name:'모니터링센터',exact:true});
+      if (!await monitoring.isVisible()) await summary.click();
+      await monitoring.click();
+      await page.waitForFunction(() => window.__centerPopupUrls.includes('https://mold.example.test:18081/'));
+      assert.equal(await cards.getByText('Mold 등록',{exact:true}).count(),0);
+      assert.equal(await cards.getByText('운영자가 등록을 확인했습니다.',{exact:true}).count(),0);
+      assert.equal(await page.evaluate(() => window.__requests.some(({request})=>request.method==='POST' &&
+        (request.path.includes('/ccvm/') || request.path.startsWith('/api/v1/mold/')))),false);
+      assert.deepEqual(errors, [], 'external Mold has no runtime exceptions');
+      console.log(product + ': existing Mold selection, status, shortcut, and registration passed');
+      if (externalCenterOnly) {
+        await page.close();
+        continue;
+      }
+      await page.reload();
+    }
     if (product === 'filesystem' || product === 'ablestack-vm') {
       const mounts = page.locator('.ct-status-card__mount-capacity-list');
-      await mounts.getByText('마운트별 용량', { exact: true }).waitFor();
+      await mounts.getByText('스토리지 용량', { exact: true }).waitFor();
       assert.equal(await mounts.evaluate((list) => list.closest('.ct-status-card__info-item') !== null), false);
     }
     if (product === 'hci') {
@@ -153,10 +426,6 @@ try {
         ['ROOT 디스크 사용량', 'NFS 디스크 사용량', 'Wall 디스크 사용량']);
       const storageVm = page.locator('.ct-status-card').filter({ hasText: '스토리지센터 가상머신 상태' });
       await storageVm.getByText('ROOT 디스크 사용량', { exact: true }).waitFor();
-      const hostCluster = page.locator('.ct-status-card').filter({ hasText: '호스트 클러스터 상태' });
-      const hostInfo = hostCluster.locator('.ct-status-card__info-grid > .ct-status-card__info-item');
-      assert.deepEqual(await hostInfo.locator('.ct-status-card__info-label').allTextContents(),
-        ['클러스터 상태', '노드 구성', 'CCVM 실행 노드', '클러스터 마스터 노드(DC)']);
     }
     assert.equal(await page.getByRole('button', { name: '카드 메뉴 열기' }).count(), product === 'scvm' ? 0 : expectedCards, 'host status card operation menus are available');
     await page.getByRole('button', { name: '라이선스 관리', exact: true }).click();
@@ -195,9 +464,13 @@ try {
         return Math.abs((bounds.top + bounds.bottom - text.top - text.bottom) / 2) < 1;
       })), 'shortcut labels are vertically centered');
       const clusterStatus = overview.locator('.ct-deploy-ribbon__cluster-status');
+      if (product === 'ablestack-vm') {
+        const storage = clusterStatus.locator('div').filter({has: page.getByText('스토리지 클러스터 상태',{exact:true})});
+        await storage.getByText('정상',{exact:true}).waitFor();
+      }
       assert.deepEqual(await clusterStatus.locator('dd').allTextContents(),
-        ['hci', 'filesystem'].includes(product) ? ['Health OK', 'Health OK', 'Running', 'Running'] :
-          product === 'standalone' ? ['Running'] : ['Health OK', 'Running']);
+        ['hci', 'filesystem'].includes(product) ? ['정상', '정상', '실행 중', '실행 중'] :
+          product === 'standalone' ? ['실행 중'] : ['정상', '정상', '실행 중']);
       assert.equal(await overview.locator('.ct-deploy-ribbon__stage-list').count(), 0);
       assert.equal(await overview.getByText('실행 가능한 작업', {exact: true}).count(), 0);
       assert.equal(await page.getByLabel('배포·운영 작업', {exact: true}).count(), 0);
@@ -211,16 +484,19 @@ try {
       const glueUpdate = managementMenu.getByRole('menuitem', {name: '전체 호스트 Glue 설정 업데이트', exact: true});
       const sshPort = managementMenu.getByRole('menuitem', {name: 'SSH 포트 변경', exact: true});
       const monitoringUpdate = managementMenu.getByRole('menuitem', {name: '모니터링센터 수집 정보 업데이트', exact: true});
+      const monitoringReconfigure = managementMenu.getByRole('menuitem', {name: '모니터링센터 다시 구성', exact: true});
       const shutdown = managementMenu.getByRole('menuitem', {name: '전체 시스템 자동 종료', exact: true});
       const removeHost = managementMenu.getByRole('menuitem', {name: 'Cube 호스트 제거', exact: true});
       assert.deepEqual(await managementMenu.getByRole('heading').allTextContents(), [
         '설정·라이선스', '보안', '업데이트',
-        ...(hasHostCluster ? ['모니터링'] : []),
+        ...(product === 'hci' ? ['스토리지'] : []),
+        '모니터링',
         ...(hasSystemManagement ? ['시스템 관리'] : []),
       ]);
       assert.equal(await glueUpdate.count(), hasSystemManagement ? 1 : 0);
       assert.equal(await sshPort.count(), hasHostCluster ? 1 : 0);
       assert.equal(await monitoringUpdate.count(), hasHostCluster ? 1 : 0);
+      assert.equal(await monitoringReconfigure.count(), 1);
       if (hasSystemManagement) {
         await page.evaluate(() => {
           window.__responses['/api/v1/cube/gfs/manage'] = {
@@ -284,13 +560,155 @@ try {
       if (hasHostCluster) {
         const hostCard = page.locator('.ct-status-card').filter({hasText: '호스트 클러스터 상태'});
         await hostCard.getByText('Host Cluster', {exact: true}).waitFor();
-        await hostCard.getByText('호스트 클러스터 상태가 Health OK입니다.', {exact: true}).waitFor();
+        await hostCard.getByText('호스트 클러스터 상태가 정상입니다.', {exact: true}).waitFor();
+        const hostSummary = hostCard.locator('.ct-status-card__host-summary').first();
+        assert.deepEqual(await hostSummary.locator('.ct-status-card__info-label').allTextContents(),
+          ['클러스터 상태', '온라인 노드', 'CCVM 상태']);
+        await hostSummary.getByText('3 / 3', {exact: true}).waitFor();
+        await hostSummary.getByText('실행 중', {exact: true}).waitFor();
+        const nodes = hostCard.getByRole('table', {name: '노드 구성'});
+        await nodes.getByText('ablecube3', {exact: true}).waitFor();
+        assert.deepEqual(await nodes.getByRole('columnheader').allTextContents(), ['호스트명', '클러스터 IP', '상태', '역할']);
+        const firstNodeIp = product === 'ablestack-vm' ? '10.10.31.1' : '100.100.12.1';
+        assert.deepEqual(await nodes.getByRole('row').filter({hasText: 'ablecube1'}).getByRole('cell').allTextContents(),
+          ['ablecube1', firstNodeIp, '온라인', 'CCVM 실행']);
+        await nodes.getByRole('row').filter({hasText: 'ablecube2'}).getByText('클러스터 마스터(DC)', {exact: true}).waitFor();
+
+        const hostDetails = hostCard.locator('.ct-status-card__host-details');
+        assert.equal(await hostDetails.evaluate(element => element.open), false);
+        const detailsToggle = hostDetails.locator('summary');
+        await detailsToggle.click();
+        assert.deepEqual(await hostDetails.locator('.ct-status-card__info-label').allInnerTexts(),
+          ['클러스터 리소스 관리 (Pacemaker)', '클러스터 통신 (Corosync)', '장애 호스트 격리 (펜싱)']);
+        assert.equal(await hostDetails.getByText('등록된 펜싱 장치 없음', {exact: true}).count(), 0);
+        if (product === 'ablestack-vm') {
+          await hostDetails.getByText('활성화', {exact: true}).waitFor();
+          await hostDetails.getByRole('heading', {name: '호스트 펜싱 장치', exact: true}).waitFor();
+          const fencing = hostDetails.getByRole('table', {name: '호스트 펜싱 장치', exact: true});
+          assert.deepEqual(await fencing.getByRole('columnheader').allTextContents(), ['펜싱 장치', '에이전트', '실행 호스트', '상태']);
+          assert.deepEqual(await fencing.getByRole('row').filter({hasText: 'fence-ablecube1'}).getByRole('cell').allTextContents(),
+            ['fence-ablecube1', 'fence_ipmilan', 'ablecube2', '실행 중']);
+        } else {
+          await hostDetails.getByText('비활성화', {exact: true}).waitFor();
+          assert.equal(await hostDetails.getByRole('table', {name: '호스트 펜싱 장치', exact: true}).count(), 0);
+        }
+        await detailsToggle.click();
+
+        if (product === 'hci') {
+          const endpoint = '/api/v1/cube/infrastructure/status';
+          const initial = responses[endpoint];
+          const fixtureNodes = Array.from({length: 10}, (_, index) => ({
+            name: `ablecube${index + 1}`, hostname: `ablecube${index + 1}`,
+            ip: `100.100.12.${index + 1}`, online: true,
+          }));
+          const setNodeCount = async (count) => {
+            const selected = fixtureNodes.slice(0, count);
+            const val = {...initial.val, nodes: selected, online_nodes: selected.map(({name}) => name)};
+            await page.evaluate(({endpoint, val}) => { window.__responses[endpoint] = {code: 200, val}; }, {endpoint, val});
+            await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+            await hostSummary.getByText(`${count} / ${count}`, {exact: true}).waitFor();
+          };
+          const viewport = page.viewportSize();
+          await page.setViewportSize({width: 2234, height: 1050});
+          const nodeTableContainer = nodes.locator('..');
+          const waitForBottom = () => page.waitForFunction(() => {
+            const element = document.querySelector('.ct-status-card__host-table--scrollable');
+            return element.scrollHeight - element.clientHeight - element.scrollTop <= 1;
+          });
+          const readWindow = () => nodeTableContainer.evaluate(element => {
+            const table = element.querySelector('table');
+            const header = table.tHead.getBoundingClientRect();
+            const bottom = element.getBoundingClientRect().top + element.clientTop + element.clientHeight;
+            const fullyVisibleRows = Array.from(table.tBodies[0].rows).filter(row => {
+              const rect = row.getBoundingClientRect();
+              return rect.top >= header.bottom - 1 && rect.bottom <= bottom + 1;
+            });
+            const card = element.closest('.ct-status-card');
+            return {
+              visible: fullyVisibleRows.map(row => row.cells[0].textContent),
+              scroll: element.scrollHeight - element.clientHeight,
+              header: header.top,
+              details: card.querySelector('.ct-status-card__host-details').getBoundingClientRect().top,
+              footer: card.querySelector('.ct-status-card__footer').getBoundingClientRect().top,
+            };
+          });
+
+          await setNodeCount(5);
+          const fiveNodes = await readWindow();
+          assert.equal(fiveNodes.visible.length, 5);
+          assert.equal(fiveNodes.scroll, 0);
+          for (const count of [6, 10]) {
+            await setNodeCount(count);
+            await nodeTableContainer.hover();
+            const top = await readWindow();
+            assert.deepEqual(top.visible, fixtureNodes.slice(0, 5).map(({name}) => name));
+            assert.ok(top.scroll > 0);
+            await page.mouse.wheel(0, 1000);
+            await waitForBottom();
+            const end = await readWindow();
+            assert.equal(end.visible.at(-1), `ablecube${count}`);
+            assert.ok(Math.abs(end.header - top.header) <= 1);
+            assert.equal(end.details, top.details);
+            assert.equal(end.footer, top.footer);
+          }
+
+          await page.setViewportSize({width: 430, height: 900});
+          await nodeTableContainer.evaluate(element => { element.scrollTop = 0; });
+          await nodes.getByRole('columnheader', {name: '호스트명'}).waitFor();
+          await nodeTableContainer.focus();
+          await page.keyboard.press('End');
+          await waitForBottom();
+          assert.equal((await readWindow()).visible.at(-1), 'ablecube10');
+
+          await page.setViewportSize({width: 2234, height: 1050});
+          await detailsToggle.click();
+          await page.evaluate(() => document.documentElement.classList.add('pf-v6-theme-dark'));
+          await nodeTableContainer.evaluate(element => { element.scrollTop = 0; });
+          await hostCard.screenshot({path: path.join(captures, 'host-nodes-scroll-top.png')});
+          await nodeTableContainer.evaluate(element => { element.scrollTop = element.scrollHeight; });
+          await hostCard.screenshot({path: path.join(captures, 'host-nodes-scroll-bottom.png')});
+          await page.evaluate(() => document.documentElement.classList.remove('pf-v6-theme-dark'));
+
+          await page.evaluate(({endpoint, initial}) => { window.__responses[endpoint] = initial; }, {endpoint, initial});
+          await page.setViewportSize(viewport);
+          await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+          await hostSummary.getByText('3 / 3', {exact: true}).waitFor();
+          await ensureOverviewOpen();
+        }
+
         await hostCard.getByRole('button', {name: '카드 메뉴 열기'}).click();
         const hostMenu = page.locator('.ct-status-card__dropdown').filter({hasText: '클라우드센터 클러스터 클린업'});
         await hostMenu.waitFor();
         assert.equal(await hostMenu.getByText(/SSH (포트|Port) 변경|모니터링센터 수집 정보 업데이트/).count(), 0);
-        await page.keyboard.press('Escape');
-        await hostMenu.waitFor({state: 'hidden'});
+        if (product === 'hci') {
+          await page.evaluate(() => { window.__ccvmLifecycleFixture = true; });
+          const start = hostMenu.getByRole('menuitem', {name: '클라우드센터VM 시작', exact: true});
+          const stop = hostMenu.getByRole('menuitem', {name: '클라우드센터VM 정지', exact: true});
+          assert.equal(await start.isDisabled(), true);
+          await stop.click();
+          const stopDialog = page.getByRole('dialog', {name: '클라우드센터VM 정지', exact: true});
+          await stopDialog.getByRole('button', {name: '실행', exact: true}).click();
+          await stopDialog.getByRole('button', {name: '완료', exact: true}).click();
+          await hostCard.getByText('호스트 클러스터 상태가 경고입니다.', {exact: true}).waitFor();
+          await hostSummary.locator('.ct-card-dot-status--red').getByText('정지', {exact: true}).waitFor();
+          await hostCard.getByRole('button', {name: '카드 메뉴 열기'}).click();
+          assert.equal(await start.isEnabled(), true);
+          assert.equal(await stop.isDisabled(), true);
+          await start.click();
+          const startDialog = page.getByRole('dialog', {name: '클라우드센터VM 시작', exact: true});
+          await startDialog.getByRole('button', {name: '실행', exact: true}).click();
+          await startDialog.getByRole('button', {name: '완료', exact: true}).click();
+          await hostCard.getByText('호스트 클러스터 상태가 정상입니다.', {exact: true}).waitFor();
+          const actions = await page.evaluate(() => {
+            delete window.__ccvmLifecycleFixture;
+            return window.__requests.filter(({request}) => request.path === '/api/v1/cube/ccvm/lifecycle')
+              .map(({request}) => request.body.action);
+          });
+          assert.deepEqual(actions, ['stop', 'start']);
+        } else {
+          await page.keyboard.press('Escape');
+          await hostMenu.waitFor({state: 'hidden'});
+        }
       }
       if (product === 'hci') {
         await menuTrigger.click();
@@ -299,58 +717,91 @@ try {
         const reportType = captureReport.locator('#capture-report-type');
         const reportHostCount = captureReport.locator('#capture-report-host-count');
         const firstCubeAddress = captureReport.locator('#capture-report-cube-1-address');
-        await captureReport.getByText('Glue', {exact: true}).waitFor();
+        const cubePasswordMode = captureReport.getByRole('combobox', {name: 'Cube 비밀번호 입력 방식'});
+        const reportAdvanced = captureReport.locator('.ct-capture-report__advanced');
+        const advancedToggle = reportAdvanced.locator(':scope > summary');
+        const reportPassword = (target) => captureReport.locator('#capture-report-' + target + '-password');
+        await page.waitForFunction(() => document.querySelector('#capture-report-cube-1-address')?.value === '10.10.12.1' &&
+          document.querySelector('#capture-report-glue-address')?.value === '10.10.12.10');
+        assert.equal(await reportAdvanced.evaluate((node) => node.open), false);
+        assert.equal(await captureReport.locator('#capture-report-directory').isVisible(), false);
+        assert.equal(await captureReport.locator('#capture-report-common-username').isVisible(), false);
         assert.equal(await reportHostCount.inputValue(), '3');
-        await reportHostCount.fill('2');
-        assert.equal(await reportHostCount.evaluate(input => input.validity.rangeUnderflow), true);
+        assert.equal(await reportHostCount.evaluate(input => input.readOnly), true);
+        assert.equal(await cubePasswordMode.inputValue(), 'shared');
+        assert.equal(await reportPassword('common').isVisible(), true);
+        assert.equal(await reportPassword('cube-1').count(), 0);
+        for (const index of [1, 2, 3]) {
+          const address = captureReport.locator('#capture-report-cube-' + index + '-address');
+          assert.equal(await address.inputValue(), '10.10.12.' + index);
+          assert.equal(await address.evaluate(input => input.readOnly), true);
+        }
+        assert.equal(await captureReport.locator('#capture-report-mold-address').inputValue(), '10.10.31.10');
+        assert.equal(await captureReport.locator('#capture-report-wall-address').inputValue(), '10.10.31.10');
+        for (const center of ['glue', 'mold', 'wall']) {
+          assert.equal(await captureReport.locator('#capture-report-' + center + '-username').inputValue(), 'ablestack');
+        }
+        await page.screenshot({path: path.join(captures, 'capture-report-basic.png')});
+        for (const target of ['common', 'glue', 'mold', 'wall']) await reportPassword(target).fill('fixture-' + target);
+        await captureReport.getByRole('button', {name: '보고서 생성', exact: true}).click();
+        await captureReport.getByRole('link', {name: 'PPTX 다운로드', exact: true}).waitFor();
+        await captureReport.getByRole('link', {name: 'Word 다운로드', exact: true}).waitFor();
+        const basicRequest = await page.evaluate(() => window.__captureReportRequest);
+        assert.equal(basicRequest.output_directory, '/var/lib/ablestack/reports');
+        assert.equal(basicRequest.config.operator, undefined);
+        assert.equal(basicRequest.config.hosts.length, 3);
+        assert.equal(basicRequest.config.hosts[0].ip, '10.10.12.1');
+        assert.deepEqual(basicRequest.config.hosts.map(host => host.account), ['cockpit', 'cockpit', 'cockpit']);
+        assert.equal(basicRequest.config.accounts.cockpit.password, 'fixture-common');
+        assert.equal(basicRequest.config.services.glue.ip, '10.10.12.10');
+        assert.equal(basicRequest.config.services.glue.port, 18443);
+        assert.equal(basicRequest.config.services.mold.ip, '10.10.31.10');
+        assert.equal(basicRequest.config.services.wall.ip, '10.10.31.10');
+        await captureReport.getByRole('button', {name: '닫기', exact: true}).click();
+        await captureReport.waitFor({state: 'hidden'});
+
+        await menuTrigger.click();
+        await managementMenu.getByRole('menuitem', {name: '구축 결과 보고서 생성', exact: true}).click();
+        await page.waitForFunction(() => document.querySelector('#capture-report-cube-1-address')?.value === '10.10.12.1');
+        await cubePasswordMode.selectOption('individual');
+        assert.equal(await reportAdvanced.evaluate((node) => node.open), false);
+        assert.equal(await reportPassword('common').count(), 0);
+        for (const index of [1, 2, 3]) await reportPassword('cube-' + index).fill('fixture-host-' + index);
+        await advancedToggle.click();
+        await page.screenshot({path: path.join(captures, 'capture-report-advanced.png')});
+        assert.equal(await reportHostCount.inputValue(), '3');
         const reportTls = captureReport.locator('#capture-report-common-tls');
         assert.equal(await reportTls.isChecked(), true);
         await reportTls.uncheck();
-        await reportType.selectOption('standalone');
-        assert.equal(await reportHostCount.inputValue(), '1');
-        assert.equal(await reportHostCount.evaluate(input => input.readOnly), true);
-        assert.equal(await captureReport.getByText('Glue', {exact: true}).count(), 0);
-        assert.equal(await captureReport.locator('#capture-report-common-account').count(), 0);
-        assert.equal(await captureReport.locator('#capture-report-master').count(), 0);
-        await firstCubeAddress.fill('192.0.2.11');
-        await reportType.selectOption('hci');
-        assert.equal(await reportHostCount.inputValue(), '3');
-        assert.equal(await captureReport.locator('#capture-report-cube-3-address').count(), 1);
-        assert.equal(await firstCubeAddress.inputValue(), '192.0.2.11');
-        await reportType.selectOption('standalone');
-        assert.equal(await reportHostCount.inputValue(), '1');
-        assert.equal(await captureReport.locator('#capture-report-cube-2-address').count(), 0);
-        assert.equal(await firstCubeAddress.inputValue(), '192.0.2.11');
+        assert.equal(await reportType.locator('option[value="standalone"]').isDisabled(), true);
         await reportType.selectOption('vm');
-        assert.equal(await reportHostCount.inputValue(), '1');
-        assert.equal(await reportHostCount.evaluate(input => input.validity.rangeUnderflow), false);
-        await reportHostCount.fill('0');
-        assert.equal(await reportHostCount.evaluate(input => input.validity.rangeUnderflow), true);
-        await reportHostCount.fill('2');
-        assert.equal(await reportHostCount.inputValue(), '2');
-        await captureReport.locator('#capture-report-common-account').uncheck();
-        assert.equal(await captureReport.locator('#capture-report-common-password').count(), 0);
+        assert.equal(await reportHostCount.inputValue(), '3');
+        assert.equal(await firstCubeAddress.inputValue(), '10.10.12.1');
+        assert.equal(await captureReport.locator('#capture-report-glue-address').count(), 0);
+        await captureReport.locator('summary').filter({hasText: /^Cube 접속 설정$/}).click();
         await captureReport.locator('#capture-report-project').fill('Fixture Site');
         await captureReport.locator('#capture-report-operator').fill('Fixture Operator');
         await captureReport.locator('#capture-report-directory').fill('/var/tmp/fixture report');
         await captureReport.locator('#capture-report-master').selectOption('1');
-        await firstCubeAddress.fill('192.0.2.11');
-        await captureReport.locator('#capture-report-cube-1-password').fill('fixture-host-1');
         await captureReport.locator('summary').filter({hasText: /^ablecube2$/}).click();
-        await captureReport.locator('#capture-report-cube-2-address').fill('192.0.2.12');
-        await captureReport.locator('#capture-report-cube-2-password').fill('fixture-host-2');
         assert.equal(await captureReport.locator('#capture-report-cube-2-tls').isChecked(), false);
         await captureReport.locator('#capture-report-cube-2-tls').check();
-        await captureReport.getByText('Mold', {exact: true}).click();
         await captureReport.locator('#capture-report-mold-address').fill('192.0.2.32');
         await captureReport.locator('#capture-report-mold-password').fill('fixture-mold');
-        await captureReport.getByText('Wall', {exact: true}).click();
-        assert.equal(await captureReport.locator('#capture-report-wall-address').count(), 0);
+        await captureReport.locator('#capture-report-wall-address').fill('192.0.2.33');
+        await captureReport.locator('#capture-report-wall-username').fill('wall-operator');
+        await captureReport.locator('summary').filter({hasText: /^센터 접속 설정$/}).click();
+        await captureReport.locator('summary').filter({hasText: /^Wall$/}).click();
+        assert.equal(await captureReport.locator('#capture-report-wall-address').inputValue(), '192.0.2.33');
         await captureReport.locator('#capture-report-wall-use-password-env').check();
         assert.equal(await captureReport.locator('#capture-report-wall-password').count(), 0);
         await captureReport.locator('#capture-report-wall-password-env').fill('FIXTURE_WALL_PASSWORD');
+        await page.evaluate(() => { window.__failWordRead = true; });
         await captureReport.getByRole('button', {name: '보고서 생성', exact: true}).click();
         await captureReport.getByRole('heading', {name: /일부 화면 캡처에 실패했습니다/}).waitFor();
+        const retryReportFile = captureReport.getByRole('button', {name: '파일 다시 읽기', exact: true});
+        await retryReportFile.waitFor();
+        assert.equal(await captureReport.getByRole('link', {name: 'Word 다운로드', exact: true}).count(), 0);
         const captureRequest = await page.evaluate(() => window.__captureReportRequest);
         assert.equal(captureRequest.output_directory, '/var/tmp/fixture report');
         assert.equal(captureRequest.config.deployment_type, 'vm');
@@ -358,8 +809,12 @@ try {
         assert.equal(captureRequest.config.operator, 'Fixture Operator');
         assert.equal(captureRequest.config.accounts.cockpit_1.password, 'fixture-host-1');
         assert.equal(captureRequest.config.accounts.cockpit_2.password, 'fixture-host-2');
-        assert.deepEqual(captureRequest.config.accounts.wall, {username: 'admin', password_env: 'FIXTURE_WALL_PASSWORD'});
-        assert.deepEqual(captureRequest.config.hosts.map(host => host.allow_untrusted_tls), [false, true]);
+        assert.equal(captureRequest.config.accounts.cockpit_3.password, 'fixture-host-3');
+        assert.deepEqual(captureRequest.config.accounts.wall, {username: 'wall-operator', password_env: 'FIXTURE_WALL_PASSWORD'});
+        assert.deepEqual(captureRequest.config.hosts.map(host => host.allow_untrusted_tls), [false, true, false]);
+        assert.deepEqual(captureRequest.config.hosts.map(host => host.ip), ['10.10.12.1', '10.10.12.2', '10.10.12.3']);
+        assert.equal(captureRequest.config.services.mold.ip, '192.0.2.32');
+        assert.equal(captureRequest.config.services.wall.ip, '192.0.2.33');
         assert.equal(captureRequest.config.services.wall.settle_seconds, 4);
         assert.equal(captureRequest.config.services.glue, undefined);
         const [pptx] = await Promise.all([
@@ -367,11 +822,18 @@ try {
           captureReport.getByRole('link', {name: 'PPTX 다운로드', exact: true}).click(),
         ]);
         assert.equal(pptx.suggestedFilename(), 'fixture-report.pptx');
+        await retryReportFile.click();
+        const [docx] = await Promise.all([
+          page.waitForEvent('download'),
+          captureReport.getByRole('link', {name: 'Word 다운로드', exact: true}).click(),
+        ]);
+        assert.equal(docx.suggestedFilename(), 'fixture-report.docx');
         await captureReport.getByRole('button', {name: '닫기', exact: true}).click();
         await captureReport.waitFor({state: 'hidden'});
 
         await menuTrigger.click();
         await managementMenu.getByRole('menuitem', {name: '구축 결과 보고서 생성', exact: true}).click();
+        await advancedToggle.click();
         await captureReport.locator('#capture-report-source').selectOption('existing');
         assert.equal(await reportType.count(), 0);
         assert.equal(await captureReport.getByRole('heading', {name: '센터 접속 정보'}).count(), 0);
@@ -472,7 +934,7 @@ try {
         await page.keyboard.press('Escape');
         await managementMenu.waitFor({state: 'hidden'});
         if (product === 'hci' && missing === 'wall_monitoring_status') {
-          await page.locator('.ct-status-card__footer').getByText('클라우드센터 가상머신이 배포되었습니다.', {exact: true}).waitFor();
+          await page.locator('.ct-status-card__footer').getByText('클라우드센터 가상머신이 실행 중입니다.', {exact: true}).waitFor();
           const current = page.locator('.ct-deploy-ribbon__stage--current').filter({hasText: '모니터링센터 구성'});
           await current.waitFor();
           const completed = page.locator('.ct-deploy-ribbon__stage--done');
@@ -516,16 +978,56 @@ try {
         await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
         await overviewToggle.filter({hasText: 'ABLESTACK 클러스터 요약'}).waitFor();
         await ensureOverviewOpen();
-        await clusterStatus.getByText('Stopped', {exact: true}).waitFor();
-        assert.deepEqual(await clusterStatus.locator('dd').allTextContents(), ['Health Warn', 'Health Err', 'Stopped', 'Running']);
+        await clusterStatus.locator('.ct-card-dot-status--red').getByText('정지', {exact: true}).waitFor();
+        const scvmCard = page.locator('.ct-status-card').filter({hasText: '스토리지센터 가상머신 상태'});
+        await scvmCard.locator('.ct-card-dot-status--red').getByText('정지', {exact: true}).waitFor();
+        assert.deepEqual(await clusterStatus.locator('dd').allTextContents(), ['경고', '오류', '정지', '실행 중']);
         const cardFooters = page.locator('.ct-status-card__footer');
         for (const message of [
-          '스토리지센터 클러스터 상태가 Health Warn입니다.',
-          '호스트 클러스터 상태가 Health Err입니다.',
-          '스토리지센터 가상머신이 Stopped 상태입니다.',
-          '클라우드센터 가상머신이 Running 상태입니다.',
+          '스토리지센터 클러스터 상태가 경고입니다.',
+          '호스트 클러스터 상태가 오류입니다.',
+          '스토리지센터 가상머신이 정지 상태입니다.',
+          '클라우드센터 가상머신이 실행 중입니다.',
         ]) {
           await cardFooters.getByText(message, {exact: true}).waitFor();
+        }
+        const glueCard = page.locator('.ct-status-card').filter({hasText: '스토리지센터 클러스터 상태'});
+        const glueStatus = glueCard.locator('.ct-health-status .ct-card-dot-status--orange');
+        await glueStatus.filter({hasText: '경고'}).waitFor();
+        const toggleMaintenance = async (actionLabel) => {
+          await glueCard.getByRole('button', {name: '카드 메뉴 열기'}).click();
+          await page.getByRole('menuitem', {name: '유지보수 모드 ' + actionLabel, exact: true}).click();
+          const modal = page.getByRole('dialog', {name: '스토리지 클러스터 유지보수 모드 변경', exact: true});
+          await modal.getByRole('button', {name: '변경', exact: true}).click();
+          await modal.getByRole('button', {name: '완료', exact: true}).click();
+        };
+        await toggleMaintenance('설정');
+        await glueStatus.filter({hasText: '유지보수 모드'}).waitFor();
+        await clusterStatus.getByText('유지보수 모드', {exact: true}).waitFor();
+        await glueCard.getByRole('button', {name: '스토리지 클러스터 Health 상세 보기'}).waitFor();
+        await glueCard.locator('.ct-status-card__footer').getByText('스토리지센터 클러스터 상태가 유지보수 모드입니다.').waitFor();
+        await toggleMaintenance('해제');
+        await glueStatus.filter({hasText: '경고'}).waitFor();
+        await clusterStatus.getByText('경고', {exact: true}).waitFor();
+
+        const ccvmCard = page.locator('.ct-status-card').filter({hasText: '클라우드센터 가상머신 상태'});
+        const ccvmSummary = clusterStatus.locator('div').filter({hasText: '클라우드센터 가상머신 상태'});
+        for (const [state, label, footer, color] of [
+          ['shut off', '정지', '정지 상태입니다.', 'red'],
+          ['in shutdown', '종료 중', '종료 중입니다.', 'orange'],
+          ['paused', '일시 정지', '일시 정지 상태입니다.', 'orange'],
+          ['pmsuspended', '절전 상태', '절전 상태입니다.', 'orange'],
+          ['idle', '유휴 상태', '유휴 상태입니다.', 'orange'],
+          ['crashed', '비정상 종료', '비정상 종료 상태입니다.', 'orange'],
+        ]) {
+          await page.evaluate(value => {
+            window.__responses['/api/v1/cube/ccvm/status'].data.State = value;
+          }, state);
+          await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+          await ensureOverviewOpen();
+          await ccvmSummary.locator(`.ct-card-dot-status--${color}`).getByText(label, {exact: true}).waitFor();
+          await ccvmCard.locator(`.ct-card-dot-status--${color}`).getByText(label, {exact: true}).waitFor();
+          await ccvmCard.locator('.ct-status-card__footer').getByText('클라우드센터 가상머신이 ' + footer, {exact: true}).waitFor();
         }
         await page.evaluate(() => {
           const raw = window.__responses['/api/v1/cube/deploy/status'].data.raw;
@@ -533,11 +1035,12 @@ try {
           window.__responses['/api/v1/cube/gluecluster/status'].cluster_status = 'HEALTH_OK';
           window.__responses['/api/v1/cube/infrastructure/status'].val.health = 'ok';
           window.__responses['/api/v1/cube/scvm/status'].data.scvm_status = 'running';
+          window.__responses['/api/v1/cube/ccvm/status'].data.State = 'running';
         });
         await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
         await overviewToggle.filter({hasText: 'ABLESTACK 클러스터 요약'}).waitFor();
         await ensureOverviewOpen();
-        await clusterStatus.getByText('Health OK', {exact: true}).first().waitFor();
+        await clusterStatus.getByText('정상', {exact: true}).first().waitFor();
         await page.screenshot({path: path.join(captures, 'cluster-summary.png'), fullPage: true});
         await page.setViewportSize({width: 2234, height: 960});
         await page.evaluate(() => document.documentElement.classList.add('pf-v6-theme-dark'));
@@ -1321,7 +1824,7 @@ try {
       await page.keyboard.press('Escape');
       await simulateScvmStatus('shut off');
       await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
-      await scvmCard.getByText('스토리지센터 가상머신이 Stopped 상태입니다.', {exact: true}).waitFor();
+      await scvmCard.getByText('스토리지센터 가상머신이 정지 상태입니다.', {exact: true}).waitFor();
       await openScvmMenu();
       assert.equal(await scvmDeploy.count(), 0, 'a stopped VM is still registered');
       await scvmDelete.click();
@@ -1334,6 +1837,27 @@ try {
       await scvmCard.getByText('미배포', {exact: true}).waitFor();
       const scvmChoice = page.getByRole('dialog', {name: '스토리지센터VM 배포 방식 선택'});
       const freshWizard = page.getByRole('dialog', {name: '스토리지센터 가상머신 배포 마법사', exact: true});
+      const recoveryOverview = page.locator('.ct-deploy-details');
+      const showScvmStage = async (message, scvmStatus, actions) => {
+        await page.evaluate(({status, message, scvmStatus, actions}) => {
+          Object.assign(status.data, {message_key: message, available_actions: actions});
+          Object.assign(status.data.raw, {scvm_status: scvmStatus, scvm_group_ready: scvmStatus === 'running', scvm_bootstrap_status: 'false'});
+          window.__responses['/api/v1/cube/deploy/status'] = status;
+        }, {status: completedStatus, message, scvmStatus, actions});
+        await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+      };
+      await showScvmStage('storage_vm_recovery_required', 'not deployed', ['recover_storage_vm']);
+      await recoveryOverview.getByRole('button', {name: '기존 VM 복구 또는 새 VM 배포', exact: true}).click();
+      assert.equal(await recoveryOverview.getByRole('button', {name: '스토리지센터', exact: true}).count(), 0);
+      await scvmChoice.getByRole('button', {name: '기존 VM 복구', exact: true}).waitFor();
+      await scvmChoice.getByRole('button', {name: '새 VM 배포', exact: true}).waitFor();
+      await scvmChoice.getByRole('button', {name: '취소', exact: true}).click();
+      await showScvmStage('storage_vm_not_configured', 'running', ['configure_storage_vm']);
+      await recoveryOverview.getByRole('button', {name: '스토리지센터 구성', exact: true}).waitFor();
+      assert.equal(await recoveryOverview.getByRole('button', {name: '스토리지센터', exact: true}).count(), 0);
+      await page.evaluate((status) => { window.__responses['/api/v1/cube/deploy/status'] = status; }, completedStatus);
+      await page.getByRole('button', {name: '상태 새로고침', exact: true}).click();
+      await recoveryOverview.locator('summary').filter({hasText: 'ABLESTACK 클러스터 요약'}).waitFor();
       const backupNotice = freshWizard.locator('.pf-v6-c-alert__title').filter({hasText: '복구에 필요한 VM 설정 또는 시스템 디스크를 찾을 수 없어 새 VM 배포로 진행합니다.'});
       const closeFreshWizard = async () => {
         await freshWizard.getByRole('button', {name: 'Close', exact: true}).click();
@@ -1490,7 +2014,9 @@ try {
       await fallback.waitFor();
       assert.equal(await fallback.getAttribute('href'), cloudCenterUrl, 'popup blocking leaves a direct link');
       await page.evaluate(() => { window.__permission.allowed = false; window.__permission.callbacks.forEach((callback) => callback()); });
-      await page.getByText('Cockpit에서 관리자 접근을 활성화해 주세요.').waitFor();
+      const accessWarning = page.locator('.pf-v6-c-alert__title').filter({ hasText: '관리자 접근을 활성화해 주세요.' });
+      await accessWarning.waitFor();
+      assert.equal((await accessWarning.innerText()).trim().split('\n').at(-1), '관리자 접근을 활성화해 주세요.');
       assert.equal(await page.locator('.ct-status-card').count(), 0, 'revoked access removes all status cards');
     }
     if (product === 'standalone') {

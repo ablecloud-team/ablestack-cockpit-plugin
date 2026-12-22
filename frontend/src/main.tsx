@@ -19,7 +19,7 @@ function Main() {
     return () => permission.removeEventListener('changed', changed);
   }, []);
   if (allowed === null) return <Bullseye><Spinner aria-label="관리자 권한 확인 중" /></Bullseye>;
-  if (!allowed) return <Alert variant="warning" title="Cockpit에서 관리자 접근을 활성화해 주세요." />;
+  if (!allowed) return <Alert variant="warning" title="관리자 접근을 활성화해 주세요." />;
   return <App />;
 }
 

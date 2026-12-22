@@ -31,13 +31,21 @@ def os_version():
 
 
 def mold_version(adapter):
-    package = adapter.command(
-        ['aspkg', '-q', '--qf', '%{VERSION}\t%{RELEASE}\n', '--', 'cloudstack-common'],
-        timeout=5, record=False,
-    ).strip()
+    for name in ('mold-common', 'cloudstack-common'):
+        try:
+            package = adapter.command(
+                ['aspkg', '-q', '--qf', '%{VERSION}\t%{RELEASE}\n', '--', name],
+                timeout=5, record=False,
+            ).strip()
+        except RuntimeError:
+            if name == 'mold-common':
+                continue
+            raise
+        if package:
+            break
     version, separator, release = package.partition('\t')
     if not separator or not version or not release or '\n' in package:
-        raise ValueError('cloudstack-common 패키지에서 Mold 버전을 읽지 못했습니다.')
+        raise ValueError(f'{name} 패키지에서 Mold 버전을 읽지 못했습니다.')
     # Keep the build timestamp and omit the RPM rebuild number.
     release = re.sub(r'(?<=\d{12})\.\d+$', '', release)
     return f'{version}-{release}'

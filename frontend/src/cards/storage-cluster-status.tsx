@@ -18,6 +18,10 @@ import {
 import ClvmDiskActionModal from "./clvm-disk-action-modal";
 import type { ClvmDiskAction } from "./clvm-disk-action-modal";
 import StorageClusterHealthChecksModal from "./storage-cluster-health-checks-modal";
+import { GfsResourceDetails, GfsResourceSummary } from "./gfs-resource-status";
+import { GfsMountCapacityList } from "./gfs-disk-status";
+import GfsMountInfoModal, { type GfsMountInfo } from "./gfs-mount-info-modal";
+import { STATUS_LOADING_LABEL, STATUS_UNKNOWN_LABEL } from "./status-loading";
 import WwnListModal from "./wwn-list-modal";
 import CheckedConfirmActionModal from "../components/common/CheckedConfirmActionModal";
 import MaintenanceModeConfirmModal from "../components/common/MaintenanceModeConfirmModal";
@@ -25,6 +29,8 @@ import type { MaintenanceModeAction } from "../components/common/MaintenanceMode
 import ActionProgressModal from "../components/common/ActionProgressModal";
 import type { ActionProgressPhase } from "../components/common/ActionProgressModal";
 import { useStatusPolling } from "../hooks/useStatusPolling";
+import { fetchGfsResourceStatus, GFS_RESOURCE_STATUS_FALLBACK } from "../services/api/gfs-resource-status";
+import { fetchGfsDiskStatus, GFS_DISK_STATUS_FALLBACK } from "../services/api/gfs-disk-status";
 import {
   fetchStorageClusterStatus,
   STORAGE_CLUSTER_STATUS_FALLBACK,
@@ -46,8 +52,9 @@ import {
   type ClvmDisk,
 } from "../services/api/card-actions";
 import {
-  DotStatus,
   clusterStatusMeta,
+  DotStatus,
+  storageClusterStatusMeta,
   InfoGrid,
   InfoItem,
   StatusCardFooter,
@@ -56,9 +63,18 @@ import {
 } from "./status-card-layout";
 import "./status-card.scss";
 
-export default function StorageClusterStatus({ pollingEnabled = true, readOnly = false, showCurrentStatus = false }: { pollingEnabled?: boolean; readOnly?: boolean; showCurrentStatus?: boolean }) {
+interface StorageClusterStatusProps {
+  pollingEnabled?: boolean;
+  readOnly?: boolean;
+  onMaintenanceChange?: (active: boolean) => void;
+  externalGfs?: { resourcePolling: boolean; diskPolling: boolean };
+}
+
+export default function StorageClusterStatus({ pollingEnabled = true, readOnly = false, onMaintenanceChange, externalGfs }: StorageClusterStatusProps) {
+  const [selectedStorage, setSelectedStorage] = React.useState<"hci" | "gfs">("hci");
+  const [selectedGfsMount, setSelectedGfsMount] = React.useState<GfsMountInfo | null>(null);
+  const storagePanelsId = React.useId();
   const [isOpen, setIsOpen] = React.useState(false);
-  const [isMaintenance, setIsMaintenance] = React.useState(false);
   const [maintenanceModeToConfirm, setMaintenanceModeToConfirm] =
     React.useState<MaintenanceModeAction | null>(null);
   const [maintenanceProgress, setMaintenanceProgress] = React.useState<{
@@ -96,14 +112,14 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
     message: string;
   }>({ isOpen: false, title: "", phase: "running", message: "" });
 
-  const handleStatusLoad = React.useCallback((nextData: StorageClusterStatusData) => {
-    setIsMaintenance(nextData.maintenanceStatus);
-  }, []);
+  const handleStatusLoad = React.useCallback((status: StorageClusterStatusData) => {
+    onMaintenanceChange?.(status.uiMaintenanceActive);
+  }, [onMaintenanceChange]);
   const handleStatusError = React.useCallback((error: unknown) => {
     console.error("storage cluster status API error:", error);
-    setIsMaintenance(false);
-  }, []);
-  const { data, isCollecting, refresh } = useStatusPolling({
+    onMaintenanceChange?.(false);
+  }, [onMaintenanceChange]);
+  const { data, isCollecting, hasResolved, refresh } = useStatusPolling({
     fetcher: fetchStorageClusterStatus,
     fallback: STORAGE_CLUSTER_STATUS_FALLBACK,
     enabled: pollingEnabled,
@@ -111,11 +127,38 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
     onError: handleStatusError,
   });
 
-  const statusMeta = clusterStatusMeta(data.clusterStatus, isCollecting);
+  const gfsResources = useStatusPolling({
+    fetcher: fetchGfsResourceStatus,
+    fallback: GFS_RESOURCE_STATUS_FALLBACK,
+    enabled: externalGfs?.resourcePolling ?? false,
+  });
+  const gfsDisks = useStatusPolling({
+    fetcher: fetchGfsDiskStatus,
+    fallback: GFS_DISK_STATUS_FALLBACK,
+    enabled: externalGfs?.diskPolling ?? false,
+  });
+
+  const hciLoading = externalGfs ? pollingEnabled && !hasResolved : isCollecting;
+  const statusMeta = storageClusterStatusMeta(data.clusterStatus, data.uiMaintenanceActive, hciLoading);
+  const gfsLoading = Boolean(externalGfs?.resourcePolling && !gfsResources.hasResolved);
+  const gfsStatusMeta = clusterStatusMeta(gfsResources.data.clusterStatus, gfsLoading);
+  const gfsMountCount = externalGfs?.diskPolling && !gfsDisks.hasResolved ? STATUS_LOADING_LABEL
+    : gfsDisks.data.mode === "N/A" ? STATUS_UNKNOWN_LABEL : `${gfsDisks.data.mountDetails.length}개`;
+  const showGfs = Boolean(externalGfs && selectedStorage === "gfs");
 
   const isClusterUnknown = data.clusterStatus === "N/A" || data.clusterStatus === "";
   const canOpenHealthChecks =
-    !isCollecting && !isClusterUnknown && data.clusterStatus !== "HEALTH_OK";
+    !hciLoading && !isClusterUnknown && data.clusterStatus !== "HEALTH_OK";
+  const healthCheckButton = canOpenHealthChecks && (
+    <Button
+      variant="plain"
+      aria-label="스토리지 클러스터 Health 상세 보기"
+      className="ct-health-detail-button"
+      onClick={() => setIsHealthChecksModalOpen(true)}
+    >
+      <SearchIcon aria-hidden="true" />
+    </Button>
+  );
 
   const onSelect = () => setIsOpen(false);
 
@@ -143,12 +186,8 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
     });
 
     try {
-      await updateStorageClusterMaintenanceMode(mode);
-      sessionStorage.setItem(
-        "storage_cluster_maintenance_status",
-        String(isNextMaintenance)
-      );
-      setIsMaintenance(isNextMaintenance);
+      await updateStorageClusterMaintenanceMode(mode, "manual");
+      refresh();
       setMaintenanceProgress({
         isOpen: true,
         phase: "success",
@@ -190,7 +229,7 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
     });
 
     try {
-      await runMultipathSync(action);
+      await runMultipathSync(action, Boolean(externalGfs));
 
       setMultipathProgress({
         isOpen: true,
@@ -325,14 +364,14 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
               <DropdownList>
                 <DropdownGroup label="운영 모드" className="ct-status-card__menu-group">
                   <DropdownItem
-                    isDisabled={isMaintenance}
+                    isDisabled={data.uiMaintenanceActive}
                     onClick={() => openMaintenanceModeModal("set")}
                   >
                     유지보수 모드 설정
                   </DropdownItem>
 
                   <DropdownItem
-                    isDisabled={!isMaintenance}
+                    isDisabled={!data.maintenanceStatus && !data.uiMaintenanceActive}
                     onClick={() => openMaintenanceModeModal("unset")}
                   >
                     유지보수 모드 해제
@@ -382,83 +421,121 @@ export default function StorageClusterStatus({ pollingEnabled = true, readOnly =
       >
         <CardTitle>
           <StatusCardHeading
-            icon={<span className="ct-status-card__emoji" aria-hidden="true">🗄</span>}
             title="스토리지센터 클러스터 상태"
-            subtitle="Glue Cluster"
+            subtitle={externalGfs ? "Glue · GFS2" : "Glue Cluster"}
             tone="storage"
           />
         </CardTitle>
       </CardHeader>
 
       <CardBody>
-        <InfoGrid>
-          <InfoItem label="클러스터 상태">
-              <span className="ct-health-status">
-                <DotStatus tone={statusMeta.color}>
-                  {statusMeta.label}
-                </DotStatus>
-                {canOpenHealthChecks ? (
-                  <Button
-                    variant="plain"
-                    aria-label="스토리지 클러스터 Health 상세 보기"
-                    className="ct-health-detail-button"
-                    onClick={() => setIsHealthChecksModalOpen(true)}
-                  >
-                    <SearchIcon aria-hidden="true" />
-                  </Button>
-                ) : null}
-              </span>
-          </InfoItem>
-          <InfoItem label="스토리지 풀">{data.storagePools}</InfoItem>
-          <InfoItem label="게이트웨이" full>{data.gatewayStatus}</InfoItem>
-          <InfoItem label="관리데몬" full>{data.daemonStatus}</InfoItem>
-          <InfoItem label="디스크" full>{data.diskStatus}</InfoItem>
-        </InfoGrid>
-
-        <StorageCapacitySummary
-          replicaSize={data.replicaSize}
-          total={data.storageTotalCapacity}
-          usable={data.storageUsableCapacity}
-          available={data.storageAvailableCapacity}
-          used={data.storageUsedCapacity}
-          usagePercentage={data.storageUsagePercentage}
-        />
-        {data.poolCapacities.length > 0 && (
-          <details className="ct-status-card__pool-capacity">
-            <summary>풀별 용량</summary>
-            <div className="ct-status-card__pool-capacity-scroll">
-              <table aria-label="풀별 용량">
-                <thead>
-                  <tr>
-                    <th scope="col">풀 이름</th>
-                    <th scope="col">보호 방식</th>
-                    <th scope="col">저장량</th>
-                    <th scope="col">추가 쓰기 가능 용량</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.poolCapacities.map((pool) => (
-                    <tr key={pool.name}>
-                      <th scope="row">{pool.name}</th>
-                      <td>{pool.protection}</td>
-                      <td>{pool.stored}</td>
-                      <td>{pool.available}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        {externalGfs && (
+          <div className="ct-status-card__info-grid" role="group" aria-label="스토리지 상세 전환">
+            <div className="ct-storage-status-option">
+              <button
+                type="button" aria-pressed={!showGfs} aria-controls={`${storagePanelsId}-hci`}
+                className="ct-status-card__info-item ct-storage-status-option__button"
+                onClick={() => setSelectedStorage("hci")}
+              >
+                <span className="ct-status-card__info-label">HCI 스토리지 (Glue)</span>
+                <DotStatus tone={statusMeta.color}>{statusMeta.label}</DotStatus>
+              </button>
+              {healthCheckButton}
             </div>
-          </details>
+            <button
+              type="button" aria-pressed={showGfs} aria-controls={`${storagePanelsId}-gfs`}
+              className="ct-status-card__info-item ct-storage-status-option__button"
+              onClick={() => setSelectedStorage("gfs")}
+            >
+              <span className="ct-status-card__info-label">VM 스토리지 (GFS2)</span>
+              <DotStatus tone={gfsStatusMeta.color}>{gfsStatusMeta.label}</DotStatus>
+            </button>
+          </div>
         )}
+
+        <div className="ct-storage-status-panels">
+          <div id={`${storagePanelsId}-hci`} className="ct-storage-status-panel" aria-hidden={showGfs}>
+            <InfoGrid>
+              {!externalGfs && <>
+                <InfoItem label="클러스터 상태">
+                  <span className="ct-health-status">
+                    <DotStatus tone={statusMeta.color}>
+                      {statusMeta.label}
+                    </DotStatus>
+                    {healthCheckButton}
+                  </span>
+                </InfoItem>
+                <InfoItem label="스토리지 풀">{data.storagePools}</InfoItem>
+              </>}
+              <InfoItem label="게이트웨이" full>{data.gatewayStatus}</InfoItem>
+              {externalGfs && <InfoItem label="스토리지 풀">{data.storagePools}</InfoItem>}
+              <InfoItem label="관리데몬" full={!externalGfs}>{data.daemonStatus}</InfoItem>
+              <InfoItem label="디스크" full>{data.diskStatus}</InfoItem>
+            </InfoGrid>
+
+            <StorageCapacitySummary
+              replicaSize={data.replicaSize}
+              total={data.storageTotalCapacity}
+              usable={data.storageUsableCapacity}
+              available={data.storageAvailableCapacity}
+              used={data.storageUsedCapacity}
+              usagePercentage={data.storageUsagePercentage}
+            />
+            {data.poolCapacities.length > 0 && (
+              <details className="ct-status-card__pool-capacity">
+                <summary>풀별 용량</summary>
+                <div className="ct-status-card__pool-capacity-scroll">
+                  <table aria-label="풀별 용량">
+                    <thead>
+                      <tr>
+                        <th scope="col">풀 이름</th>
+                        <th scope="col">보호 방식</th>
+                        <th scope="col">저장량</th>
+                        <th scope="col">추가 쓰기 가능 용량</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.poolCapacities.map((pool) => (
+                        <tr key={pool.name}>
+                          <th scope="row">{pool.name}</th>
+                          <td>{pool.protection}</td>
+                          <td>{pool.stored}</td>
+                          <td>{pool.available}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            )}
+          </div>
+          {externalGfs && (
+            <div
+              id={`${storagePanelsId}-gfs`} className="ct-storage-status-panel ct-storage-status-panel--gfs"
+              hidden={!showGfs} tabIndex={0} role="region" aria-label="VM 스토리지 상세"
+            >
+              <GfsResourceSummary data={gfsResources.data} isCollecting={gfsLoading} />
+              <InfoGrid>
+                <InfoItem label="외부 스토리지 연결">{gfsDisks.data.mode}</InfoItem>
+                <InfoItem label="GFS2 마운트 수">{gfsMountCount}</InfoItem>
+              </InfoGrid>
+              <GfsMountCapacityList mounts={gfsDisks.data.mountDetails} onMountSelect={setSelectedGfsMount} />
+              <GfsResourceDetails data={gfsResources.data} />
+            </div>
+          )}
+        </div>
       </CardBody>
 
       <StatusCardFooter
-        name="스토리지센터 클러스터"
+        name={showGfs ? "VM 스토리지 클러스터" : externalGfs ? "HCI 스토리지 클러스터" : "스토리지센터 클러스터"}
         kind="cluster"
-        status={statusMeta}
-        isCollecting={isCollecting}
-        showCurrentStatus={showCurrentStatus}
+        status={showGfs ? gfsStatusMeta : statusMeta}
+        isCollecting={showGfs ? gfsLoading : hciLoading}
       />
+
+      {externalGfs && (
+        <GfsMountInfoModal isOpen={selectedGfsMount !== null} mountInfo={selectedGfsMount} onClose={() => setSelectedGfsMount(null)} />
+      )}
 
       <MaintenanceModeConfirmModal
         isOpen={maintenanceModeToConfirm !== null}

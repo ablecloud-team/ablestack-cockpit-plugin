@@ -40,31 +40,45 @@ def run_report(config_file, output_directory, executable, operator=None):
 
         previous = signal.signal(signal.SIGTERM, cancel)
         try:
-            last_line = ''
+            last_line = previous_line = ''
             for line in process.stdout:
                 if line.strip():
-                    last_line = line.rstrip('\r\n')
-            return process.wait(), last_line
+                    previous_line, last_line = last_line, line.rstrip('\r\n')
+            return process.wait(), last_line, previous_line
         finally:
             signal.signal(signal.SIGTERM, previous)
 
 
-def report_result(report_path, output_directory, status):
+def report_file(report_path, directory, suffix, document_part):
+    label = suffix[1:].upper()
+    report = Path(report_path)
+    if not report.is_absolute() or report.suffix.lower() != suffix:
+        raise ValueError(f'보고서 도구가 {label} 생성 경로를 반환하지 않았습니다.')
+    report = report.resolve()
+    if not report.is_relative_to(directory) or not report.is_file():
+        raise ValueError(f'지정한 저장 경로에서 생성된 {label}를 찾을 수 없습니다.')
+    try:
+        with ZipFile(report) as document:
+            document.getinfo(document_part)
+    except (BadZipFile, KeyError):
+        raise ValueError(f'생성된 파일이 올바른 {label}가 아닙니다.') from None
+    return {'path': str(report), 'filename': report.name, 'size': report.stat().st_size}
+
+
+def report_result(report_path, output_directory, status, word_path=''):
     if status not in (0, 1) or not report_path:
         raise ValueError('보고서 생성에 실패했습니다. 입력과 보고서 도구의 설치 상태를 확인해 주세요.')
-    report = Path(report_path)
-    if not report.is_absolute() or report.suffix.lower() != '.pptx':
-        raise ValueError('보고서 도구가 PPTX 생성 경로를 반환하지 않았습니다.')
-    report = report.resolve()
-    if not report.is_relative_to(output_directory) or not report.is_file():
-        raise ValueError('지정한 저장 경로에서 생성된 PPTX를 찾을 수 없습니다.')
-    try:
-        with ZipFile(report) as presentation:
-            presentation.getinfo('ppt/presentation.xml')
-    except (BadZipFile, KeyError):
-        raise ValueError('생성된 파일이 올바른 PPTX가 아닙니다.') from None
+    result = report_file(report_path, output_directory, '.pptx', 'ppt/presentation.xml')
+    result['partial'] = status == 1
 
-    return {'path': str(report), 'filename': report.name, 'size': report.stat().st_size, 'partial': status == 1}
+    # v1.4.6 prints the Word path immediately before the PowerPoint path.
+    word = Path(word_path)
+    if word.is_absolute() and word.suffix.lower() == '.docx':
+        try:
+            result['word'] = report_file(word, Path(result['path']).parent, '.docx', 'word/document.xml')
+        except (ValueError, OSError):
+            result['word_error'] = '생성된 Word 보고서를 확인할 수 없습니다. 호스트의 저장 경로를 확인해 주세요.'
+    return result
 
 
 def generate_report(request, executable=CAPTURE_REPORT):
@@ -110,14 +124,14 @@ def generate_report(request, executable=CAPTURE_REPORT):
 
     if config_path is not None:
         # The collector resolves relative evidence paths from the original site's directory.
-        status, report_path = run_report(config_path, output_directory, executable, operator)
+        status, report_path, word_path = run_report(config_path, output_directory, executable, operator)
     else:
         with tempfile.TemporaryDirectory(prefix='ablestack-capture-report-') as private_dir:
             config_file = Path(private_dir) / 'config.json'
             config_file.touch(mode=0o600)
             config_file.write_text(json.dumps(config, ensure_ascii=False), encoding='utf-8')
-            status, report_path = run_report(config_file, output_directory, executable, operator)
-    return report_result(report_path, output_directory, status)
+            status, report_path, word_path = run_report(config_file, output_directory, executable, operator)
+    return report_result(report_path, output_directory, status, word_path)
 
 
 def main():

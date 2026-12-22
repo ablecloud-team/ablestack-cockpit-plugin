@@ -14,6 +14,7 @@ import {
   ExclamationTriangleIcon,
   InfoCircleIcon,
 } from "@patternfly/react-icons";
+import { clusterStatusMeta, formatStorageUsage } from "./status-card-layout";
 
 export interface GfsMountInfo {
   mountPath: string;
@@ -44,24 +45,21 @@ function statusMeta(status: string) {
 
   if (normalizedStatus.includes("ok")) {
     return {
-      label: "Health OK",
-      color: "green" as const,
+      ...clusterStatusMeta("HEALTH_OK"),
       icon: <CheckCircleIcon />,
     };
   }
 
   if (normalizedStatus.includes("warn")) {
     return {
-      label: "Health Warn",
-      color: "orange" as const,
+      ...clusterStatusMeta("HEALTH_WARN"),
       icon: <ExclamationTriangleIcon />,
     };
   }
 
   if (normalizedStatus.includes("err") || normalizedStatus.includes("error")) {
     return {
-      label: "Health Err",
-      color: "red" as const,
+      ...clusterStatusMeta("HEALTH_ERR"),
       icon: <ExclamationCircleIcon />,
     };
   }
@@ -90,8 +88,7 @@ export default function GfsMountInfoModal({
     ["디스크 장치명", diskDevice],
     ["볼륨 그룹", mountInfo.volumeGroup || mountInfo.physicalVolume],
     ["스토리지 용량", mountInfo.totalCapacity || mountInfo.diskSize],
-    ["사용량", `${renderValue(mountInfo.usedCapacity)} / ${renderValue(mountInfo.usagePercentage)}`],
-    ["사용 가능 용량", mountInfo.availableCapacity],
+    ["사용량", formatStorageUsage(mountInfo.usedCapacity, mountInfo.availableCapacity, mountInfo.usagePercentage)],
   ];
   const status = statusMeta(mountInfo.status);
   const resourceStatus = mountInfo.resourceStatus.filter((line) => line && line !== "N/A");

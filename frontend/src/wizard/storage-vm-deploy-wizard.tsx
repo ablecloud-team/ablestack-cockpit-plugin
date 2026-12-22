@@ -36,6 +36,7 @@ import { fetchClusterConfigProfile } from "../services/api/cluster-config";
 import { fetchNicInventory, fetchStorageVmDiskInventory, managementBridgeSelection, type InventorySelectOption } from "../services/api/inventory";
 import { fetchCurrentHostname } from "../services/host";
 import { selectionPrompt } from "../utils/selection";
+import { VM_CPU_OPTIONS, VM_MEMORY_OPTIONS } from "./vm-compute-options";
 import StorageBondSettingsModal, {
   BOND_MODE_LABELS, STORAGE_NETWORK_LABELS, defaultStorageBond, storageBondRequest, type StorageBondRole,
 } from "./storage-vm-bond-settings";
@@ -99,7 +100,9 @@ interface ClusterHostRow {
 interface StorageVmDeployWizardModalProps {
   isOpen: boolean;
   missingOnly?: boolean;
+  joinExistingCluster?: boolean;
   restoreUnavailable?: boolean;
+  usesExistingCenter?: boolean;
   onClose: () => void;
 }
 
@@ -133,7 +136,9 @@ const requireIpv4OrCidr = (value: string, label: string) => {
 export default function StorageVmDeployWizardModal({
   isOpen,
   missingOnly = false,
+  joinExistingCluster = false,
   restoreUnavailable = false,
+  usesExistingCenter = false,
   onClose,
 }: StorageVmDeployWizardModalProps) {
   const [cpu, setCpu] = React.useState(DEFAULT_CPU);
@@ -523,7 +528,7 @@ export default function StorageVmDeployWizardModal({
 
   const buildHostsPreview = () => {
     const lines: string[] = [];
-    lines.push(`${ccvmMgmtIp} ccvm-mngt ccvm`);
+    if (!usesExistingCenter) lines.push(`${ccvmMgmtIp} ccvm-mngt ccvm`);
     hosts.slice(0, hostCount).forEach((row, index) => {
       const hostIndex = index + 1;
       lines.push(`${row.hostIp}\t${row.hostName}${row.hostName === currentHostname ? "\tablecube" : ""}`);
@@ -631,7 +636,7 @@ export default function StorageVmDeployWizardModal({
       ? requireIpv4OrCidr(replicaIp, cnIpLabel)
       : requireIpv4Cidr(replicaIp, cnIpLabel);
     if (replicaIpMessage) return replicaIpMessage;
-    const ccvmIpMessage = requireIpv4(ccvmMgmtIp, "CCVM 관리 IP");
+    const ccvmIpMessage = usesExistingCenter ? "" : requireIpv4(ccvmMgmtIp, "CCVM 관리 IP");
     if (ccvmIpMessage) return ccvmIpMessage;
 
     const duplicateProfileIpMessage = duplicateMessage(
@@ -646,7 +651,7 @@ export default function StorageVmDeployWizardModal({
     );
     if (duplicateProfileIpMessage) return duplicateProfileIpMessage;
     const duplicateVmIpMessage = duplicateMessage(
-      [getIpFromCidr(mgmtIp), getIpFromCidr(storageIp), getIpFromCidr(replicaIp), ccvmMgmtIp],
+      [getIpFromCidr(mgmtIp), getIpFromCidr(storageIp), getIpFromCidr(replicaIp), usesExistingCenter ? "" : ccvmMgmtIp],
       "가상머신 네트워크 정보에 중복된 IP가 존재합니다."
     );
     if (duplicateVmIpMessage) return duplicateVmIpMessage;
@@ -687,7 +692,7 @@ export default function StorageVmDeployWizardModal({
 			mode: "partial",
 			only: ["scvm_prepare"],
 			target_hostnames: [hostKey],
-			join_existing_scvm_cluster: isAdditionalHost || missingOnly,
+			join_existing_scvm_cluster: isAdditionalHost || joinExistingCluster,
 			update_system_profile: !isAdditionalHost && !missingOnly,
 			...(missingOnly ? { scvm_missing_only: true } : {}),
 			scvm_by_host: { [hostKey]: xmlRequest },
@@ -747,8 +752,27 @@ export default function StorageVmDeployWizardModal({
 		};
 	}, [deployError, deployJobId, isDeployFinished]);
 
-	const deployStepStatus = (name: string) => deployJob?.steps.find((step) => step.name === name)?.status
-		|| (deployError ? "failed" : isDeployStarted ? "running" : "pending");
+  const deployPhases = [
+    { id: "initialize", label: missingOnly ? "현재 호스트의 VM 등록 여부 확인" : "스토리지센터 가상머신 초기화 작업" },
+    { id: "cloudinit", label: "가상머신 초기 설정 이미지 생성" },
+    { id: "configure", label: "스토리지센터 가상머신 구성" },
+    { id: "deploy", label: "스토리지센터 가상머신 배포" },
+  ];
+  const deployStep = deployJob?.steps.find((step) => step.name === "scvm_prepare");
+  const activeDeployPhase = Math.max(0, deployPhases.findIndex(({ id }) => id === deployStep?.phase));
+  const deployPhaseStatus = (index: number) => {
+    if (isDeployFinished || deployStep?.status === "succeeded" || index < activeDeployPhase) return "succeeded";
+    if (index > activeDeployPhase) return "pending";
+    if (deployError || deployStep?.status === "failed" || deployStep?.status === "cancelled") return "failed";
+    return deployStep?.status === "running" ? "running" : "pending";
+  };
+  const deploySummary = isDeployFinished || deployStep?.status === "succeeded"
+    ? "스토리지센터 가상머신 배포를 완료했습니다."
+    : deployError || deployStep?.status === "failed" || deployStep?.status === "cancelled"
+      ? `스토리지센터 가상머신 배포가 ${activeDeployPhase + 1}단계에서 중단되었습니다.`
+      : deployStep?.status === "running"
+        ? `스토리지센터 가상머신을 배포 중입니다. 전체 ${deployPhases.length}단계 중 ${activeDeployPhase + 1}단계 진행 중입니다.`
+        : "스토리지센터 가상머신 배포를 준비하고 있습니다.";
 
   const wizardFooter = (
     activeStep: any,
@@ -912,8 +936,9 @@ export default function StorageVmDeployWizardModal({
                       value={cpu}
                       onChange={(_event, value) => setCpu(String(value))}
                     >
-                      <FormSelectOption value="8" label="8 vCore" />
-                      <FormSelectOption value="16" label="16 vCore" />
+                      {VM_CPU_OPTIONS.map(({ value, label }) => (
+                        <FormSelectOption key={value} value={value} label={label} />
+                      ))}
                     </FormSelect>
                   </FormGroup>
                   <FormGroup label="Memory" isRequired fieldId="storage-vm-memory">
@@ -922,10 +947,9 @@ export default function StorageVmDeployWizardModal({
                       value={memory}
                       onChange={(_event, value) => setMemory(String(value))}
                     >
-                      <FormSelectOption value="16" label="16 GiB" />
-                      <FormSelectOption value="32" label="32 GiB" />
-                      <FormSelectOption value="48" label="48 GiB" />
-                      <FormSelectOption value="64" label="64 GiB" />
+                      {VM_MEMORY_OPTIONS.map(({ value, label }) => (
+                        <FormSelectOption key={value} value={value} label={label} />
+                      ))}
                     </FormSelect>
                   </FormGroup>
                   <FormGroup label="ROOT Disk" fieldId="storage-vm-root-disk">
@@ -944,7 +968,7 @@ export default function StorageVmDeployWizardModal({
                     디스크의 수 및 가용량에 따라 적정하게 선택해야 합니다.
                   </Content>
                   <Content component="p">
-                    가상머신이 컨트롤 할 호스트의 디스크가 10개 이내이면 8 vCore를, 그 이상이면 16 vCore를 선택하십시오.
+                    가상머신이 컨트롤 할 호스트의 디스크가 10개 이내이면 8 vCore를, 그 이상이면 16 vCore 이상을 선택하십시오.
                     메모리는 컨트롤할 호스트의 디스크 용량이 10TB 이내이면 16GiB를, 10 ~ 30 TB이면 32GiB를,
                     30TB를 초과하면 64GiB를 선택해야 합니다.
                   </Content>
@@ -1269,7 +1293,7 @@ export default function StorageVmDeployWizardModal({
                   onChange={(_event, value) => setReplicaIp(value)}
                 />
               </FormGroup>
-              <FormGroup label="CCVM 관리 IP" isRequired fieldId="storage-vm-ccvm-ip">
+              {!usesExistingCenter && <FormGroup label="CCVM 관리 IP" isRequired fieldId="storage-vm-ccvm-ip">
                 <TextInput
                   id="storage-vm-ccvm-ip"
                   value={ccvmMgmtIp}
@@ -1277,7 +1301,7 @@ export default function StorageVmDeployWizardModal({
                   isDisabled={hostsFileMode === "existing"}
                   onChange={(_event, value) => setCcvmMgmtIp(value)}
                 />
-              </FormGroup>
+              </FormGroup>}
             </Form>
           </div>
         </WizardStep>
@@ -1390,10 +1414,10 @@ export default function StorageVmDeployWizardModal({
 	                          {cnIpLabel} : {replicaIp || "미입력"}
 	                        </DescriptionListDescription>
 	                      </DescriptionListGroup>
-                      <DescriptionListGroup>
+                      {!usesExistingCenter && <DescriptionListGroup>
                         <DescriptionListTerm>CCVM 관리 IP</DescriptionListTerm>
                         <DescriptionListDescription>{ccvmMgmtIp}</DescriptionListDescription>
-                      </DescriptionListGroup>
+                      </DescriptionListGroup>}
                     </DescriptionList>
                   </div>
                 )}
@@ -1407,31 +1431,17 @@ export default function StorageVmDeployWizardModal({
           <div className="ct-storage-vm-wizard__content">
             <TaskProgress />
             <Content>
-              <Content component="p">
-                스토리지센터 가상머신을 배포 중입니다. 전체 4단계 중 4단계 진행 중입니다.
-              </Content>
+              <Content component="p">{deploySummary}</Content>
             </Content>
-	            <div className="ct-storage-vm-wizard__status-list">
-			  <div className={wizardStatusRowClass(deployStepStatus("scvm_prepare"))}>
-				<WizardStepStatusLabel status={deployStepStatus("scvm_prepare")} />
-				<span className="ct-wizard-status-row__text">{missingOnly ? "현재 호스트의 VM 등록 여부 확인" : "스토리지센터 가상머신 초기화 작업"}</span>
-              </div>
-			  <div className={wizardStatusRowClass(deployStepStatus("scvm_prepare"))}>
-				<WizardStepStatusLabel status={deployStepStatus("scvm_prepare")} />
-                <span className="ct-wizard-status-row__text">cloudinit iso 파일 생성</span>
-              </div>
-			  <div className={wizardStatusRowClass(deployStepStatus("scvm_prepare"))}>
-				<WizardStepStatusLabel status={deployStepStatus("scvm_prepare")} />
-                <span className="ct-wizard-status-row__text">스토리지센터 가상머신 구성</span>
-			  </div>
-			  <div className={wizardStatusRowClass(deployStepStatus("scvm_prepare"))}>
-				<WizardStepStatusLabel
-				  status={deployStepStatus("scvm_prepare")}
-				  ariaLabel="스토리지센터 가상머신 배포 진행 중"
-				/>
-				<span className="ct-wizard-status-row__text">스토리지센터 가상머신 배포</span>
-			  </div>
-			</div>
+            <div className="ct-storage-vm-wizard__status-list">
+              {deployPhases.map(({ id, label }, index) => {
+                const status = deployPhaseStatus(index);
+                return <div key={id} className={wizardStatusRowClass(status)}>
+                  <WizardStepStatusLabel status={status} ariaLabel={`${label} 진행 중`} />
+                  <span className="ct-wizard-status-row__text">{label}</span>
+                </div>;
+              })}
+            </div>
 			{deployError && <Alert isInline variant="danger" title="SCVM 배포 실패">{deployError}</Alert>}
           </div>
         </WizardStep>
@@ -1454,6 +1464,9 @@ export default function StorageVmDeployWizardModal({
                     <Content component="li">스토리지 디바이스 및 스토리지 풀 생성</Content>
                   </Content>
                 </>
+              )}
+              {joinExistingCluster && !isAdditionalHost && (
+                <Content component="p">스토리지센터 대시보드에서 새 SCVM을 기존 Glue 클러스터에 연결해 주세요.</Content>
               )}
               {(!missingOnly || isAdditionalHost) && (
                 <>

@@ -1,7 +1,7 @@
 // Run with: node tests/test_system_update_fallback.js
 // Cockpit commands and DOM updates are simulated; no update script is executed.
 async function testSystemUpdateFallback(source) {
-  const names = ['cloudstack-common', 'cloudstack-agent', 'cloudstack-management', 'cloudstack-usage', 'cloudstack-ui'];
+  const names = ['mold-common', 'mold-agent', 'mold-management', 'mold-usage', 'mold-ui'];
   const tests = [];
   function assert(condition, message) {
     if (!condition) throw new Error(message);
@@ -16,7 +16,10 @@ async function testSystemUpdateFallback(source) {
   function fixture(options = {}) {
     const calls = [];
     const elements = new Map();
-    const records = names.map((name) => ({ name, version: '2.0-1', arch: 'noarch', path: '/mnt/iso/rpms/' + name + '.rpm' }));
+    const records = names.map((name) => {
+      const rpmName = options.legacy ? name.replace(/^mold-/, 'cloudstack-') : name;
+      return { name: rpmName, version: '2.0-1', arch: 'noarch', path: '/mnt/iso/rpms/' + rpmName + '.rpm' };
+    });
     let executions = 0;
     function $(selector) {
       if (!elements.has(selector)) elements.set(selector, {
@@ -57,7 +60,9 @@ async function testSystemUpdateFallback(source) {
           return [record.name, record.version, record.arch].join('\t') + '\n';
         }
         if (options.uninstalled) throw new Error('not installed');
-        return (args[args.length - 1] === 'cloudstack-common' ? (options.installedVersion || '1.0-1') : '9.9-1') + '\n';
+        const commonName = options.legacy ? 'cloudstack-common' : 'mold-common';
+        if (args[args.length - 1] !== commonName) throw new Error('not installed');
+        return (options.installedVersion || '1.0-1') + '\n';
       }
       if (args[0] === '/bin/bash' && args[3] === 'mold-iso-info') {
         return ['/mnt/iso/rpms', ...records.map((record) => record.path), ''].join('\0');
@@ -100,10 +105,10 @@ async function testSystemUpdateFallback(source) {
     assert(!f.calls.some((args) => ['rpm', 'aspkg'].includes(args[0])), 'no RPM requirement for all');
   });
   test('Mold label and versions use common VERSION-RELEASE without epoch or architecture', async () => {
-    const current = '4.23.0.0-Mold.Europa.202609111701.1';
-    const target = '4.23.0.0-Mold.Europa.202609141701.1';
+    const current = '4.23.0.0-Europa.202612181729.1';
+    const target = '4.23.0.0-Europa.202701020945.2';
     const f = fixture({ type: 'mold', installedVersion: current });
-    f.records.find((pkg) => pkg.name === 'cloudstack-common').version = target;
+    f.records.find((pkg) => pkg.name === 'mold-common').version = target;
     f.api.clearSystemUpdateLoadedInfo();
     assert(f.$('#system-update-version-label').text() === 'Mold', 'label on type selection');
     const info = await f.api.loadSystemUpdateInfoFallback('/mnt/iso', 'mold');
@@ -112,9 +117,18 @@ async function testSystemUpdateFallback(source) {
     assert(f.$('#system-update-current-ablestack-version').text() === current, 'installed common version');
     assert(f.$('#system-update-target-ablestack-version').text() === target, 'ISO common version');
     const query = f.calls.find((args) => args.includes('-q'));
-    assert(query[query.length - 1] === 'cloudstack-common', 'query common package');
+    assert(query[query.length - 1] === 'mold-common', 'query common package');
     assert(query[query.indexOf('--qf') + 1] === '%{VERSION}-%{RELEASE}\n', 'query VERSION-RELEASE only');
     assert(!f.calls.some((args) => args.some((arg) => arg.includes('EPOCHNUM'))), 'no epoch in version query');
+  });
+  test('Mold fallback supports a legacy ISO and installed cloudstack-common', async () => {
+    const f = fixture({ legacy: true });
+    const info = await f.api.loadSystemUpdateInfoFallback('/mnt/iso', 'mold');
+    assert(info.current_mold_version === '1.0-1', 'legacy installed version');
+    assert(info.target_mold_version === '2.0-1', 'legacy ISO version');
+    assert(info.mold_packages.every((pkg) => pkg.name.startsWith('cloudstack-')), 'legacy package names');
+    assert(f.calls.filter((args) => args.includes('-q')).map((args) => args.at(-1)).join() ===
+      'mold-common,cloudstack-common', 'preferred and fallback package queries');
   });
   test('Full update still rejects absent or empty KS versions', async () => {
     await rejects(() => fixture().api.loadSystemUpdateInfoFallback('/mnt/iso', 'all'), /ks/);
@@ -123,11 +137,11 @@ async function testSystemUpdateFallback(source) {
   test('Unified RPM info displays explicit role lists and package count', async () => {
     const f = fixture();
     f.api.updateSystemUpdateInfo({update_type:'all',rpm_only:true,package_count:2,
-      role_packages:{host:['cloudstack-agent.noarch','curl.noarch'],scvm:[],ccvm:['curl.noarch']}});
+      role_packages:{host:['mold-agent.noarch','curl.noarch'],scvm:[],ccvm:['curl.noarch']}});
     assert(f.$('#system-update-version-label').text() === 'RPM', 'RPM label');
     assert(f.$('#system-update-target-ablestack-version').text() === '2개', 'RPM count');
     const text = f.$('#system-update-role-packages').text();
-    assert(text.includes('HOST: cloudstack-agent.noarch, curl.noarch'), 'host plan');
+    assert(text.includes('HOST: mold-agent.noarch, curl.noarch'), 'host plan');
     assert(text.includes('SCVM: 대상 없음 · 생략'), 'empty SCVM plan');
     f.api.clearSystemUpdateLoadedInfo();
     assert(f.$('#system-update-role-packages').text() === '', 'plan clears with old info');
@@ -135,7 +149,7 @@ async function testSystemUpdateFallback(source) {
   test('Mold rejects missing package headers despite expected filenames', async () => {
     const f = fixture();
     f.records[4].name = 'unrelated-package';
-    await rejects(() => f.api.loadSystemUpdateInfoFallback('/mnt/iso', 'mold'), /cloudstack-ui/);
+    await rejects(() => f.api.loadSystemUpdateInfoFallback('/mnt/iso', 'mold'), /mold-ui/);
   });
   test('Mold rejects duplicate package headers', async () => {
     const f = fixture();

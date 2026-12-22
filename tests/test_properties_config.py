@@ -76,6 +76,20 @@ class PropertyUpgradeTests(unittest.TestCase):
         self.assertEqual(self.read('nested/new.json'), {'added': True})
         self.assertEqual(stat.S_IMODE((self.live / 'nested/new.json').stat().st_mode), 0o644)
 
+    def test_upgrade_removes_retired_gfs_keys_and_preserves_other_configuration(self):
+        defaults = json.loads((REPO / 'tools/properties/ablestack.json').read_text())
+        retired = {'stripe_size_kib': 512, 'stripe_size_kib_description': 'old',
+                   'max_filesystem_size_tb': 80, 'max_filesystem_size_tb_description': 'old'}
+        self.write(self.defaults, 'ablestack.json', defaults)
+        self.write(self.live, 'ablestack.json', {'gfs': {**retired, 'journal_size_mb': 256, 'custom': 'retained'},
+                                                'bootstrap': {'scvm': 'true'}, 'deployment_identity': {'scvm': 'fsid'}})
+        self.capture()
+        self.merge()
+        saved = self.read('ablestack.json')
+        self.assertEqual(saved['gfs'], {**defaults['gfs'], 'journal_size_mb': 256, 'custom': 'retained'})
+        self.assertEqual(saved['bootstrap']['scvm'], 'true')
+        self.assertEqual(saved['deployment_identity']['scvm'], 'fsid')
+
     def test_consecutive_updates_preserve_all_existing_values(self):
         self.write(self.live, 'ablestack.json', {'completed': True})
         for version in (2, 3):

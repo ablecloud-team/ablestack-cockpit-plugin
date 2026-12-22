@@ -43,14 +43,14 @@ class VersionTests(unittest.TestCase):
         self.primary.write_text('NAME="ABLESTACK"\nPRETTY_NAME="ABLESTACK Europa"\n')
         adapter = SimpleNamespace(command=Mock(side_effect=[
             '5.14.0-fixture\n', RuntimeError('package ablecube is not installed'),
-            '4.23.0.0\tMold.Europa.202611251209.1\n',
+            '4.23.0.0\tEuropa.202612181729.1\n',
         ]))
         result = versions.version_info(adapter)
         self.assertEqual(result['code'], 200)
         self.assertEqual(result['os_version'], 'ABLESTACK Europa')
         self.assertEqual(result['kernel_version'], '5.14.0-fixture')
         self.assertEqual(result['cockpit_version'], '')
-        self.assertEqual(result['mold_version'], '4.23.0.0-Mold.Europa.202611251209')
+        self.assertEqual(result['mold_version'], '4.23.0.0-Europa.202612181729')
         self.assertEqual(result['errors'], {'cockpit_version': 'package ablecube is not installed'})
         self.assertTrue(all(call.kwargs == {'timeout': 5, 'record': False} for call in adapter.command.call_args_list))
 
@@ -72,7 +72,8 @@ class VersionTests(unittest.TestCase):
     def test_kernel_query_failure_keeps_pretty_name_and_rpm_metadata(self):
         self.primary.write_text('PRETTY_NAME="ABLESTACK Europa v4.10.0"\n')
         adapter = SimpleNamespace(command=Mock(side_effect=[
-            RuntimeError('uname failed'), 'ablecube-fixture\n', RuntimeError('cloudstack-common is not installed'),
+            RuntimeError('uname failed'), 'ablecube-fixture\n', RuntimeError('mold-common is not installed'),
+            RuntimeError('cloudstack-common is not installed'),
         ]))
         result = versions.version_info(adapter)
         self.assertEqual(result['os_version'], 'ABLESTACK Europa v4.10.0')
@@ -86,6 +87,14 @@ class VersionTests(unittest.TestCase):
             ['aspkg', '-q', '--qf', '%{VERSION}\t%{RELEASE}\n', '--', 'cloudstack-common'],
             timeout=5, record=False,
         )
+
+    def test_mold_version_can_read_the_legacy_common_package(self):
+        adapter = SimpleNamespace(command=Mock(side_effect=[
+            RuntimeError('mold-common is not installed'), '4.23.0.0\tMold.Europa.202611251209.1\n',
+        ]))
+        self.assertEqual(versions.mold_version(adapter), '4.23.0.0-Mold.Europa.202611251209')
+        self.assertEqual([call.args[0][-1] for call in adapter.command.call_args_list],
+                         ['mold-common', 'cloudstack-common'])
 
 
 if __name__ == '__main__':

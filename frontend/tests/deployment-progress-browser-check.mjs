@@ -40,13 +40,24 @@ const page=await browser.newPage({viewport:{width:1440,height:1100}});
 page.setDefaultTimeout(15000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 try {
-for(const kind of ['ablestack-hci','ablestack-vm','ablestack-standalone']){
+const scenarios=[
+  {kind:'ablestack-hci',failure:'cube2 호스트의 pcsd 서비스가 실행 중이 아닙니다 (inactive).'},
+  {kind:'ablestack-hci',failure:'cube3 호스트의 pcsd 연결에 실패했습니다. TCP 2224 연결을 확인해 주세요.'},
+  ...['ablestack-hci','ablestack-vm','ablestack-standalone'].map(kind=>({kind})),
+];
+for(const {kind,failure} of scenarios){
   await page.goto('about:blank');
   await page.goto(pathToFileURL(path.join(output,'index.html')).href+'?kind='+kind);
   const dialog=page.getByRole('dialog',{name:'클라우드센터 가상머신 배포 마법사',exact:true});
   const next=dialog.getByRole('button',{name:'다음',exact:true});
   await dialog.waitFor();await next.click();
   if(kind==='ablestack-vm')await next.click();
+  const cpu=dialog.locator('#cloud-vm-cpu');
+  const memory=dialog.locator('#cloud-vm-memory');
+  assert.deepEqual(await cpu.locator('option').allTextContents(),['8 vCore','16 vCore','32 vCore']);
+  assert.deepEqual(await memory.locator('option').allTextContents(),['16 GiB','32 GiB','64 GiB']);
+  await cpu.selectOption('32');
+  await memory.selectOption('64');
   await next.click();
   await dialog.locator('#cloud-vm-mgmt-bridge').click();
   await dialog.getByRole('option',{name:/^bridge0 \(/}).click();
@@ -54,11 +65,27 @@ for(const kind of ['ablestack-hci','ablestack-vm','ablestack-standalone']){
   await dialog.getByRole('button',{name:'구성',exact:true}).click();
   await page.getByRole('dialog',{name:'클라우드센터 가상머신 배포 진행 확인',exact:true}).getByRole('button',{name:'실행',exact:true}).click();
   await page.waitForFunction(()=>window.__active==='a'.repeat(32));
+  const ccvmDefinition=await page.evaluate(()=>window.__requests.find(request=>request.path==='/api/v1/cube/ccvm/create').body);
+  assert.deepEqual([ccvmDefinition.cpu,ccvmDefinition.memory],[32,64]);
+  const seed=dialog.locator('.ct-wizard-status-row').filter({hasText:'가상머신 초기 설정 이미지 생성'});
+  await seed.getByText('완료',{exact:true}).waitFor();
   const setup=dialog.locator('.ct-wizard-status-row').filter({hasText:'OS 이미지 적재 및 가상머신 시작'});
   const license=dialog.locator('.ct-wizard-status-row').filter({hasText:'가상머신 초기 설정 확인 및 라이선스 등록'});
   await setup.getByText('진행 중',{exact:true}).waitFor();
   await license.getByText('대기',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>window.__requests.some(request=>request.path==='/api/v1/cube/license/apply')),false,'guest registration waits for image transfer');
+  if(failure){
+    await page.evaluate(message=>{
+      const job=window.__jobs[window.__active];
+      Object.assign(job,{status:'failed',message,logs:['클라우드센터 고가용성 호스트를 확인합니다.']});
+    },failure);
+    await setup.getByText('실패',{exact:true}).waitFor();
+    await dialog.getByText('클라우드센터 가상머신 배포에 실패했습니다: '+failure).waitFor();
+    assert.equal(await license.getByText('대기',{exact:true}).count(),1);
+    assert.equal(await dialog.getByRole('progressbar',{name:'CCVM 이미지를 RBD로 변환'}).count(),0);
+    assert.equal(await page.evaluate(()=>window.__requests.some(request=>request.path==='/api/v1/cube/license/apply')),false);
+    continue;
+  }
   const storage=kind==='ablestack-hci'?'RBD':kind==='ablestack-vm'?'GFS2':'로컬 볼륨';
   await dialog.getByText(new RegExp('OS 이미지를 '+storage)).waitFor();
   const imageLabel={
@@ -123,6 +150,7 @@ for(const kind of ['ablestack-hci','ablestack-vm','ablestack-standalone']){
   console.log(kind+': image transfer, guest registration and license-only retry passed');
 }
 assert.deepEqual(errors,[]);
+console.log('HCI preflight failures show the affected host and reason without starting guest registration.');
 console.log('Screenshots: '+output);
 }catch(error){await page.screenshot({path:path.join(output,'failed.png'),fullPage:true}).catch(()=>{});console.error((await page.locator('body').innerText()).slice(-3500));console.error('Screenshots: '+output);throw error;
 }finally{await browser.close();}

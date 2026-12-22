@@ -80,7 +80,6 @@ def offMaintenance():
         else :
             ret = createReturn(code=500, val='unset noout ERROR', retname='Maintenance Mode Off')
             
-        ret = createReturn(code=200, val='success', retname='Maintenance Mode Off')
     except Exception as e:
         ret = createReturn(code=500, val='ERROR', retname='Maintenance Mode Off')        
     return print(json.dumps(json.loads(ret), indent=4))

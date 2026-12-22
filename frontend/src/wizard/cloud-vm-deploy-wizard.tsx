@@ -40,6 +40,7 @@ import {
 import { fetchNicInventory, managementBridgeSelection, type InventorySelectOption } from "../services/api/inventory";
 import { fetchCurrentHostname } from "../services/host";
 import { selectionPrompt } from "../utils/selection";
+import { VM_CPU_OPTIONS, VM_MEMORY_OPTIONS } from "./vm-compute-options";
 import "./cloud-vm-deploy-wizard.scss";
 import {
   duplicateMessage,
@@ -87,6 +88,7 @@ interface CloudVmDeployWizardModalProps {
   onClose: () => void;
   clusterType?: ClusterType;
   onCompleted?: () => void;
+  onUseExternal?: () => void;
 }
 
 const DEFAULT_HOSTS: ClusterHostRow[] = [
@@ -101,17 +103,7 @@ const DEFAULT_HOSTS: ClusterHostRow[] = [
 ];
 
 const ROOT_DISK = "650 GiB (THIN Provisioning)";
-
-const CPU_OPTIONS: SelectOption[] = [
-  { value: "8", label: "8 vCore" },
-  { value: "16", label: "16 vCore" },
-];
-
-const MEMORY_OPTIONS: SelectOption[] = [
-  { value: "16", label: "16 GiB" },
-  { value: "32", label: "32 GiB" },
-  { value: "64", label: "64 GiB" },
-];
+const DEFAULT_CLUSTER_SENSITIVITY = "30";
 
 const EMPTY_BRIDGE_OPTIONS: InventorySelectOption[] = [
   { value: "", label: selectionPrompt("Bridge") },
@@ -126,8 +118,9 @@ export default function CloudVmDeployWizardModal({
   onClose,
   clusterType = "ablestack-hci",
   onCompleted,
+  onUseExternal,
 }: CloudVmDeployWizardModalProps) {
-  const [clusterSensitivity, setClusterSensitivity] = React.useState("5");
+  const [clusterSensitivity, setClusterSensitivity] = React.useState(DEFAULT_CLUSTER_SENSITIVITY);
   const [cpu, setCpu] = React.useState("8");
   const [memory, setMemory] = React.useState("16");
   const [mgmtBridge, setMgmtBridge] = React.useState("");
@@ -176,7 +169,7 @@ export default function CloudVmDeployWizardModal({
         : "호스트 상태 체크",
     },
     { id: "initialize", label: "클라우드센터 초기화" },
-    { id: "cloudinit", label: "cloudinit.iso 생성" },
+    { id: "cloudinit", label: "가상머신 초기 설정 이미지 생성" },
     { id: "xml", label: "클라우드센터 가상머신 생성" },
     { id: "setup", label: "OS 이미지 적재 및 가상머신 시작" },
     { id: "license", label: "가상머신 초기 설정 확인 및 라이선스 등록" },
@@ -188,7 +181,7 @@ export default function CloudVmDeployWizardModal({
   }, []);
 
   const resetState = React.useCallback(() => {
-    setClusterSensitivity("5");
+    setClusterSensitivity(DEFAULT_CLUSTER_SENSITIVITY);
     setCpu("8");
     setMemory("16");
     setMgmtBridge("");
@@ -469,7 +462,7 @@ export default function CloudVmDeployWizardModal({
     const guidance: Record<CloudVmDeployStep, string> = {
       health: "호스트와 필요한 스토리지의 연결 상태를 확인하고 있습니다.",
       initialize: "이전 클라우드센터 가상머신 설정을 정리하고 배포를 준비하고 있습니다.",
-      cloudinit: "저장된 네트워크와 초기 설정 정보로 cloudinit.iso를 생성하고 있습니다.",
+      cloudinit: "네트워크와 접속 정보가 담긴 가상머신 초기 설정 이미지를 생성하고 있습니다.",
       xml: "CPU, 메모리, 네트워크 설정으로 가상머신 정의를 생성하고 있습니다.",
       setup: clusterType === "ablestack-vm"
         ? "OS 이미지를 GFS2 공유 볼륨에 복사하고 가상머신을 시작합니다."
@@ -677,6 +670,22 @@ export default function CloudVmDeployWizardModal({
                   필요한 정보를 먼저 준비하십시오. 정보가 준비되었다면 "다음" 버튼을 눌러 클라우드센터 VM 배포를 시작합니다.
                 </Content>
               </Content>
+              {onUseExternal && (
+                <section className="ct-cloud-vm-wizard__existing-center" aria-labelledby="cloud-vm-existing-center-title">
+                  <Title id="cloud-vm-existing-center-title" headingLevel="h2" size="lg">기존 클라우드센터 사용</Title>
+                  <Content>
+                    <Content component="p">
+                      다른 클러스터에서 운영 중인 클라우드센터(Mold)에 연결하면, 이 클러스터의 클라우드센터 가상머신 배포와 구성을 건너뜁니다.
+                    </Content>
+                    <Content component="ol">
+                      <Content component="li">기존 클라우드센터의 HTTPS 주소를 입력합니다.</Content>
+                      <Content component="li">기존 Mold의 Zone에 이 클러스터를 별도로 추가하고, 호스트와 기본 스토리지를 등록합니다.</Content>
+                      <Content component="li">ABLESTACK 마법사에서 ‘등록 완료’를 눌러 연결을 마칩니다.</Content>
+                    </Content>
+                  </Content>
+                  <Button variant="secondary" onClick={onUseExternal}>기존 클라우드센터 연결</Button>
+                </section>
+              )}
             </div>
           </WizardStep>
 
@@ -741,7 +750,7 @@ export default function CloudVmDeployWizardModal({
                   <Form className="ct-cloud-vm-wizard__section ct-cloud-vm-wizard__form-horizontal" isHorizontal>
                     <FormGroup label="CPU" isRequired fieldId="cloud-vm-cpu">
                       <FormSelect id="cloud-vm-cpu" value={cpu} onChange={(_event, value) => setCpu(String(value))}>
-                        {CPU_OPTIONS.map((option) => (
+                        {VM_CPU_OPTIONS.map((option) => (
                           <FormSelectOption key={option.value} value={option.value} label={option.label} />
                         ))}
                       </FormSelect>
@@ -752,7 +761,7 @@ export default function CloudVmDeployWizardModal({
                         value={memory}
                         onChange={(_event, value) => setMemory(String(value))}
                       >
-                        {MEMORY_OPTIONS.map((option) => (
+                        {VM_MEMORY_OPTIONS.map((option) => (
                           <FormSelectOption key={option.value} value={option.value} label={option.label} />
                         ))}
                       </FormSelect>
@@ -772,7 +781,7 @@ export default function CloudVmDeployWizardModal({
                       클라우드센터 VM의 Compute 자원은 클라우드센터가 관리해야 할 호스트의 수에 따라 탄력적으로 선택합니다.
                     </Content>
                     <Content component="p">
-                      가상머신이 컨트롤 할 호스트의 수가 10개 미만이면 8 vCore를, 그 이상이면 16 vCore를 선택하십시오.
+                      가상머신이 컨트롤 할 호스트의 수가 10개 미만이면 8 vCore를, 그 이상이면 16 vCore 이상을 선택하십시오.
                       메모리는 컨트롤할 호스트의 수가 10개 미만이면 16 GiB를, 10 ~ 20개 이면 32 GiB를, 21개 이상이면 64 GiB를 선택해야 합니다.
                     </Content>
                     <Content component="p">
@@ -1058,11 +1067,11 @@ export default function CloudVmDeployWizardModal({
                         )}
                         <DescriptionListGroup>
                           <DescriptionListTerm>CPU</DescriptionListTerm>
-                          <DescriptionListDescription>{selectedResourceLabel(CPU_OPTIONS, cpu)}</DescriptionListDescription>
+                          <DescriptionListDescription>{selectedResourceLabel(VM_CPU_OPTIONS, cpu)}</DescriptionListDescription>
                         </DescriptionListGroup>
                         <DescriptionListGroup>
                           <DescriptionListTerm>Memory</DescriptionListTerm>
-                          <DescriptionListDescription>{selectedResourceLabel(MEMORY_OPTIONS, memory)}</DescriptionListDescription>
+                          <DescriptionListDescription>{selectedResourceLabel(VM_MEMORY_OPTIONS, memory)}</DescriptionListDescription>
                         </DescriptionListGroup>
                         <DescriptionListGroup>
                           <DescriptionListTerm>ROOT Disk Size</DescriptionListTerm>

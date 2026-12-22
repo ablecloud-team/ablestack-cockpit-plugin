@@ -18,24 +18,26 @@ before(async () => {
     export { fetchNicInventory, fetchStorageVmDiskInventory, managementBridgeSelection } from './src/services/api/inventory.ts';
     export { fetchUiFeatures, isClusterTypeVisible } from './src/services/api/system-config.ts';
     export { fetchVersionUpdateInfo, runVersionUpdate, fetchVersionUpdateLog } from './src/services/api/version-update.ts';
-    export { fetchGfsStripeSize, saveGfsStripeSize, createGfsStorage } from './src/services/api/gfs-manage.ts';
-    export { fetchClusterConfigDocument } from './src/services/api/cluster-config.ts';
+    export { createGfsStorage } from './src/services/api/gfs-manage.ts';
+    export { fetchClusterConfigDocument, fetchClusterConfigProfile } from './src/services/api/cluster-config.ts';
     export { fetchDiskInitializationInventory, initializeDisks } from './src/services/api/disk-initialize.ts';
-    export { buildCaptureReport, buildExistingCaptureReport, createReportDraft } from './src/services/api/capture-report.ts';
+    export { buildCaptureReport, buildExistingCaptureReport, createReportDraft, glueReportAddress } from './src/services/api/capture-report.ts';
   `);
 });
 
 test('capture report settings follow product, host-account and CCVM choices', () => {
-  const draft = services.createReportDraft('ablestack-hci');
+  const draft = services.createReportDraft('ablestack-hci', {
+    hosts: [1, 2, 3].map((index) => ({hostname: 'ablecube' + index, ablecube: '192.0.2.' + (index + 10)})),
+  });
   draft.project = 'Fixture Site';
   draft.operator = 'Fixture Operator';
   draft.hosts.forEach((host, index) => {
-    host.endpoint.address = '192.0.2.' + (index + 10);
     host.account.password = 'fixture-password-' + index;
   });
   draft.cockpit.password = 'fixture-shared-password';
   draft.services.glue.endpoint.address = '192.0.2.31';
   draft.services.mold.endpoint.address = '192.0.2.32';
+  draft.services.wall.endpoint.source = 'ccvm';
   Object.values(draft.services).forEach((service) => { service.account.password = 'fixture-service-password'; });
   draft.masterHost = 2;
   draft.evidence = [{ category: '설치', name: '확인', png: '/var/tmp/fixture.png', note: '' }];
@@ -86,6 +88,39 @@ test('capture report settings follow product, host-account and CCVM choices', ()
 
   assert.throws(() => services.buildCaptureReport({ ...draft, hosts: [] }), /Standalone.*1대/);
   assert.throws(() => services.buildCaptureReport({ ...draft, hosts: twoHosts }), /Standalone.*1대/);
+});
+
+test('capture report uses saved Cube management IPs and independent center credentials', async () => {
+  const hosts = [1, 2, 3].map((index) => ({hostname: 'ablecube22-' + index, ablecube: '10.10.22.' + index,
+    ablecubePn: '100.100.22.' + index}));
+  handler = ({path}) => {
+    assert.equal(path, '/api/v1/cube/cluster/config');
+    return {clusterConfig: {type: 'ablestack-hci', ccvm: {ip: '10.10.22.10'}, hosts}};
+  };
+  const profile = await services.fetchClusterConfigProfile();
+  const draft = services.createReportDraft('ablestack-vm', profile);
+  assert.equal(draft.deployment, 'hci');
+  assert.equal(services.createReportDraft('ablestack-hci', {...profile, hosts: profile.hosts.slice(0, 1)}).hosts.length, 1);
+  assert.equal(services.createReportDraft('ablestack-hci').hosts.length, 0);
+  assert.equal(draft.services.mold.endpoint.address, '10.10.22.10');
+  assert.equal(draft.services.wall.endpoint.address, '10.10.22.10');
+  draft.cockpit.password = 'cube-fixture';
+  Object.assign(draft.services.glue.endpoint, services.glueReportAddress('https://10.10.22.13:18444/'));
+  for (const kind of ['glue', 'mold', 'wall']) {
+    assert.equal(draft.services[kind].account.username, 'ablestack');
+    draft.services[kind].account.password = 'fixture-' + kind;
+  }
+  draft.services.wall.endpoint.address = '10.10.22.30';
+  draft.services.wall.account.username = 'wall-operator';
+  const {config} = services.buildCaptureReport(draft);
+  assert.deepEqual(config.hosts.map(({name, ip}) => ({hostname: name, ablecube: ip})),
+    hosts.map(({hostname, ablecube}) => ({hostname, ablecube})));
+  assert.equal(config.ccvm_ip, '10.10.22.10');
+  assert.equal(config.services.glue.ip, '10.10.22.13');
+  assert.equal(config.services.glue.port, 18444);
+  assert.equal(config.services.mold.ip, '10.10.22.10');
+  assert.equal(config.services.wall.ip, '10.10.22.30');
+  assert.deepEqual(config.accounts.wall, {username: 'wall-operator', password: 'fixture-wall'});
 });
 
 test('capture report can run with the host site file and an optional operator override', () => {
@@ -166,27 +201,15 @@ test('cluster profile download rejects missing cluster type or hosts', async () 
   }
 });
 
-test('GFS stripe choice loads, saves numerically and follows the selected disks into creation', async () => {
-  let saved = 128;
-  handler = (request) => {
-    assert.equal(request.path, '/api/v1/cube/gfs/manage');
-    const body = request.body;
-    if (body.action === 'set-gfs-settings') saved = body.stripe_size_kib;
-    if (body.action === 'create-gfs') {
-      assert.deepEqual(body.disks, ['/dev/sdb', '/dev/sdc', '/dev/sdd']);
-      assert.equal(body.stripe_size_kib, 512);
-      return {code: 200};
-    }
-    return {code: 200, val: {stripe_size_kib: saved}};
+test('GFS creation sends all selected disks without optional storage geometry', async () => {
+  handler = ({path, body}) => {
+    assert.equal(path, '/api/v1/cube/gfs/manage');
+    assert.equal(body.action, 'create-gfs');
+    assert.deepEqual(body.disks, ['/dev/sdb', '/dev/sdc', '/dev/sdd']);
+    assert.equal(Object.hasOwn(body, 'stripe_size_kib'), false);
+    return {code: 200};
   };
-  assert.equal(await services.fetchGfsStripeSize(), 128);
-  for (const size of [64, 128, 256, 512]) {
-    assert.equal(await services.saveGfsStripeSize(size), size);
-    assert.equal(await services.fetchGfsStripeSize(), size);
-  }
-  await services.createGfsStorage(['/dev/sdb', '/dev/sdc', '/dev/sdd'], 512);
-  handler = () => ({code: 500, val: 'GFS settings write failed'});
-  await assert.rejects(services.saveGfsStripeSize(256), /GFS settings write failed/);
+  await services.createGfsStorage(['/dev/sdb', '/dev/sdc', '/dev/sdd']);
 });
 
 test('disk initialization sends each selected identity and requires the exact warning phrase', async () => {
@@ -349,6 +372,17 @@ test('infrastructure card uses current DC and actual CCVM running node', async (
   assert.equal(result.clusterStatus, 'HEALTH_OK');
 });
 
+test('infrastructure status distinguishes a stopped CCVM from a missing resource', async () => {
+  const val = { health: 'warn', online_nodes: ['cube1'], offline_nodes: [],
+    ccvm_running_node: '', current_dc: 'cube1', resource_started: false };
+  handler = () => ({ code: 200, val });
+  assert.equal((await services.fetchCloudClusterStatus()).resourceStatus, 'N/A');
+  handler = () => ({ code: 200, val: { ...val, ccvm_role: 'Stopped' } });
+  const stopped = await services.fetchCloudClusterStatus();
+  assert.equal(stopped.clusterStatus, 'HEALTH_WARN');
+  assert.equal(stopped.resourceStatus, '정지');
+});
+
 test('bridge jobs return the actual final result after polling', async () => {
   let polls = 0;
   handler = (request) => request.path.endsWith('/_tasks/fixture')
@@ -441,9 +475,17 @@ test('existing configuration files with no UI flags hide optional products', asy
     const features = await services.fetchUiFeatures();
     assert.equal(services.isClusterTypeVisible('powerflex', features), false);
     assert.equal(services.isClusterTypeVisible('ablestack-hci-filesystem', features), false);
+    assert.equal(features.vmStorageSinglePath, false);
     for (const type of ['ablestack-hci', 'ablestack-vm', 'ablestack-standalone']) {
       assert.equal(services.isClusterTypeVisible(type, features), true);
     }
+  }
+});
+
+test('VM single-path storage requires an explicit JSON true value', async () => {
+  for (const value of [true, false, 'true', null]) {
+    handler = () => ({code: 200, val: {ui: {vm_storage_single_path: value}}});
+    assert.equal((await services.fetchUiFeatures()).vmStorageSinglePath, value === true);
   }
 });
 
