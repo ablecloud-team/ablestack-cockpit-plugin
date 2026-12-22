@@ -449,8 +449,7 @@ class RpmUpgradeTests(unittest.TestCase):
                             expected['added_in_3.0'] = True
                         self.assertEqual(json.loads((live / "tools/properties" / name).read_text()), expected)
                     self.assertEqual((live / "index.js").read_text(), f"code {version}\n")
-                    self.assertEqual((live / "tools/properties/new.json").read_text(),
-                                     '{"new": true}\n')
+                    self.assertEqual(json.loads((live / "tools/properties/new.json").read_text()), {"new": True})
                     self.assertEqual(state.read_text(), "runtime state\n")
                     self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o600)
                     self.assertEqual(registration.read_text(), '{"private_registration":true}\n')
