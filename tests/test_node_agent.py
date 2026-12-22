@@ -16,13 +16,16 @@ from unittest.mock import patch
 
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "tools/node-agent"))
-import agent
-import client
-import config
-import operations
-import provision
-import transfer
+# The agent and the React bridge use separate process entry points and each
+# has its own operations module. Keep the agent's imports local to this suite.
+with patch.object(sys, "path", [str(REPO / "tools/node-agent"), *sys.path]), patch.dict(sys.modules):
+    sys.modules.pop("operations", None)
+    import agent
+    import client
+    import config
+    import operations
+    import provision
+    import transfer
 
 
 class NodeAgentTests(unittest.TestCase):
