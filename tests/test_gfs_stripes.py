@@ -38,6 +38,9 @@ class GfsStripeTests(unittest.TestCase):
         self.module.run_command = Mock(side_effect=self.command)
         self.module.connect_to_host = Mock(return_value=Mock())
         self.module.get_lv_path = Mock(return_value='/dev/vg_test/lv_test')
+        identify = patch.object(self.module.writesame, 'identify', return_value=(None, ''))
+        self.identify = identify.start()
+        self.addCleanup(identify.stop)
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -139,6 +142,14 @@ class GfsStripeTests(unittest.TestCase):
         self.assertEqual(result['code'], 200, result)
         self.assertIn('pvcreate -ff --yes /dev/sdb1', [cmd for cmd, _ in self.commands])
         self.assertIn('pvcreate -ff --yes /dev/sdc1', [cmd for cmd, _ in self.commands])
+
+    def test_writesame_preflight_failure_stops_before_partitioning(self):
+        self.identify.return_value = ('naa.test', 'mpath-test')
+        with patch.object(self.module.writesame, 'protect_luns', side_effect=ValueError('missing path')):
+            result = self.create(['/dev/disk/by-id/dm-uuid-mpath-test'], 128)
+        self.assertEqual(result['code'], 500)
+        self.assertIn('missing path', result['val'])
+        self.assertEqual(self.commands, [])
 
     def test_settings_cli_reads_and_writes_without_running_storage_commands(self):
         for arguments, expected in ((['--get-gfs-settings'], 128),
