@@ -84,6 +84,8 @@ subjectAltName = @alt_names
 [alt_names]
 IP.1 = 10.10.22.10
 DNS.1 = keycloak.example.com
+DNS.2 = ccvm
+DNS.3 = ccvm-mngt
 EOF
 
 openssl req -new -nodes -newkey rsa:2048 \
